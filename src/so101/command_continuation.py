@@ -27,6 +27,7 @@ VIEW_ROOM = 1.3  # Times the pixels that the check asks for.
 VIEW_EFFORT = np.array([1., 1., 1., .7, .5])  # Of turning each joint: the wrist moves the hand less than the shoulder does.
 RISES = (0., .01, .02, .035, .05, .07)  # Metres above the higher end of a way.
 FREE_AFTER = .25  # Share of a way after which nothing may be touched any more that was touched at its start.
+SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke within which fingers may brush loose pieces.
 CRUISE = .006  # Least height of a carried piece above the table.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
@@ -113,6 +114,9 @@ def ways(arm, start, speed, end, limits, free, last=False):
         above = move_hand(arm, end, (0., 0., rise))
         if above is not None:
             routes.append((rise, [start, np.r_[above, end[5]], end]))
+        raised = move_hand(arm, start, (0., 0., rise))
+        if raised is not None:  # Straight up before anything else, for a hand between pieces.
+            routes.append((rise, [start, np.r_[raised, start[5]], end]))
         top = max(sites[0][2], sites[1][2]) + rise
         first, second = move_hand(arm, start, (0., 0., top - sites[0][2])), move_hand(arm, end, (0., 0., top - sites[1][2]))
         if first is not None and second is not None:
@@ -212,14 +216,15 @@ class View(Going):
         arm, demo, start, limits = self.arm, self.demo, self.recorder.request.copy(), self.trial.limits
         centre, fovy = demo.centre(), demo.plan['fovy']
         turn = turned_by(math.atan2(centre[1], centre[0]), math.atan2(*arm.site(start)[:2][::-1]))
+        nears = [start[:5] + [pan, 0., 0., *shift] for shift in ((0, 0), (0, .4), (0, -.4), (.35, 0), (-.35, 0), (.35, .6), (-.35, -.6), (-.35, .6), (.35, -.6)) for pan in (0., turn)]  # Of the wrist's bend and roll.
+        there = arm.ik([*centre[:2] * (1 - .02 / np.linalg.norm(centre[:2])), centre[2] + .06], math.atan2(centre[1], centre[0]), arm.home)
+        nears += [near for near in (there,) if near is not None]  # For a hand far away or turned aside: right over the piece.
         ends = []
-        for pan in (0., turn):
-            for shift in ((0, 0), (0, .4), (0, -.4), (.35, 0), (-.35, 0), (.35, .6), (-.35, -.6), (-.35, .6), (.35, -.6)):  # Of the wrist's bend and roll.
-                near = start[:5] + [pan, 0., 0., *shift]
-                for distance in (None, .078, .09, .105, .125) if shift == (0, 0) else (None, .085, .11):
-                    end = look_at(arm, centre, fovy, limits, near, distance)
-                    if end is not None and not any(np.abs(end - other).max() < .03 for other in ends):
-                        ends.append(end)
+        for near in nears:
+            for distance in (None, .078, .09, .105, .125) if np.array_equal(near[3:], start[3:5]) or near is there else (None, .085, .11):
+                end = look_at(arm, centre, fovy, limits, near, distance)
+                if end is not None and not any(np.abs(end - other).max() < .03 for other in ends):
+                    ends.append(end)
         if not ends:
             raise planner.NoPlan('no joints from which the piece is in the middle')
         ends = [end for end in ends if not arm.hits(end, self.pieces) and arm.camera_clear([end], self.pieces)]
@@ -230,8 +235,9 @@ class View(Going):
         if not ends:
             raise planner.NoPlan('piece is hidden or too small')
         ends = sorted(ends, key=lambda end: hand_way(arm, [start, end]))[:8]
-        close = arm.hits(start, self.pieces)  # Within a millimetre of one. The engine tells whether the hand gets away without touching it.
-        free = lambda q, u: close and u < FREE_AFTER or not arm.hits(q, self.pieces) and arm.camera_clear([q], self.pieces)
+        close, tight = arm.hits(start, self.pieces), arm.hits(start, self.pieces, touch=True)  # The engine tells whether a hand this near gets away without touching anything.
+        free = lambda q, u: (u < FREE_AFTER and (tight or close and not arm.hits(q, self.pieces, touch=True))
+                             or not arm.hits(q, self.pieces)) and (u < FREE_AFTER and close or arm.camera_clear([q], self.pieces))
         found = [(*way, end) for end in ends for way in ways(arm, start, self.speed, end, limits, free)[:2]]
         if not found:
             raise planner.NoPlan('no free way')
@@ -299,8 +305,8 @@ class Place(Going):
 
     def finish(self):
         """After ``pick``, which replaces the recorder's: carry the piece to the goal."""
-        self.demo.plan['goal'] = np.asarray(self.trial.goal, float)
         self.demo.pick()
+        self.demo.plan['goal'] = np.asarray(self.trial.goal, float)
         self.speed = np.zeros(6)
         return self.carry()
 
@@ -477,16 +483,22 @@ class Push(Going):
             stroke, shift = demo.again(goal)
             if stroke is not None and shift is not None:
                 on_table.append((hand_way(arm, [start, *shift]) + far, 'along the table', stroke, shift))
+        site_now, tight = arm.site(start)[:3], arm.hits(start, self.pieces, touch=True)  # As behind a piece it has just pushed.
 
-        def free(q, u):
-            if u < FREE_AFTER and self.touches:
-                return True
-            soft = u < FREE_AFTER or u > .85
-            return not arm.hits(q, self.pieces, touch=soft) and arm.camera_clear([q], self.pieces)
+        def free_to(end):
+            there = arm.site(end)[:3]
+
+            def free(q, u):
+                if u < FREE_AFTER and (tight or self.touches):
+                    return True
+                site = arm.site(q)[:3]  # Near both ends the fingers may brush loose pieces, as they may in recordings.
+                soft = np.linalg.norm(site - site_now) < SOFT_START or np.linalg.norm(site - there) < SOFT_END
+                return not arm.hits(q, self.pieces, touch=bool(soft)) and arm.camera_clear([q], self.pieces)
+            return free
         for quarter in (1, -1, 0, 2):
             stroke = planner.next_stroke(arm, points, centre, goal, (start, arm.home), self.pieces, quarters=(quarter,))
             if stroke is not None:
-                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free, last=True)[:3]:
+                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True)[:3]:
                     (above if rise else on_table).append((length + far, 'from above' if rise else 'straight', stroke, way))
         groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above))]
         if not any(groups):
@@ -516,7 +528,7 @@ class Push(Going):
 
 def pushes(begin, pressed=False, **_):
     first, why = Push(begin()), None
-    if pressed:
+    if pressed and first.recorder.request[5] > CLOSED + .05:
         why = 'the jaws hold the piece'
     elif planner.covered(first.demo.scene, first.demo.target):
         why = 'something lies on top of the piece'
