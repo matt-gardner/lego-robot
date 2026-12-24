@@ -18,7 +18,7 @@ from so101.pile_catalog import digest, publish_catalog
 from so101.pile_state import load_pile
 from so101.trajectory_data import load_trajectory, save_trajectory
 
-ROBOT = Path('/mnt/dockyard/lego-robot-data/data/robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json')
+ROBOT = Path(os.environ.get('SO101_DATA', '/mnt/dockyard/lego-robot-data/data')) / 'robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 FLAT = [1., 0., 0., 0.]
 WHEELS = ROBOT.parents[1] / 'engine'
 

@@ -760,6 +760,7 @@ class WristView:
 
         self.mj = mujoco
         spec = mujoco.MjSpec.from_string(arm.robot.doc['mjcf_source'])
+        spec.meshdir = os.environ.get('SO101_ROBOT_ASSETS', spec.meshdir)  # The robot file names the folder where its meshes once lay.
         flags = dict(contype=0, conaffinity=0, group=1)
         for i, raw in enumerate(scene.parts):
             body = spec.worldbody.add_body(name=f'piece{i}', mocap=True)
@@ -785,6 +786,15 @@ class WristView:
 
     def pixels(self, q, poses, target):
         """Visible target pixels in a 640x480 frame. The camera's own housing is not an obstacle."""
+        return 16 * int((self.first_seen(q, poses) == self.model.body(f'piece{target}').id).sum())
+
+    def all_pixels(self, q, poses):
+        """``pixels`` of every piece."""
+        seen = np.bincount(self.first_seen(q, poses), minlength=self.model.nbody)
+        return [16 * int(seen[self.model.body(f'piece{i}').id]) for i in range(len(self.mocap))]
+
+    def first_seen(self, q, poses):
+        """The body that each ray meets first; 0, the world, also stands for none."""
         self.data.qpos[self.joints] = q
         self.data.mocap_pos[self.mocap], self.data.mocap_quat[self.mocap] = poses[:, :3], poses[:, 3:]
         self.mj.mj_fwdPosition(self.model, self.data)
@@ -792,7 +802,7 @@ class WristView:
         hit, distance = np.full(len(self.rays), -1, np.int32), np.zeros(len(self.rays))
         self.mj.mj_multiRay(self.model, self.data, self.data.cam_xpos[self.camera], (self.rays @ turn.T).ravel(), np.array([1, 1, 1, 0, 0, 0], np.uint8),
                             True, self.model.body('camera_mount').id, hit, distance, None, len(self.rays), 10.)
-        return 16 * int(((hit >= 0) & (self.model.geom_bodyid[hit] == self.model.body(f'piece{target}').id)).sum())
+        return np.where(hit >= 0, self.model.geom_bodyid[hit], 0)
 
     def fewest_pixels(self, shots, target):
         """The smallest number of visible pixels among ``(joints, piece poses)`` moments."""
@@ -809,13 +819,23 @@ class WristViewAside:
         self.arm, self.scene = arm, scene
 
     def fewest_pixels(self, shots, target):
+        return self._aside(lambda view: view.fewest_pixels(shots, target))
+
+    def each_pixels(self, shots, target):
+        """``pixels`` of every one of ``(joints, piece poses)``."""
+        return self._aside(lambda view: [view.pixels(q, poses, target) for q, poses in shots])
+
+    def all_pixels(self, q, poses):
+        return self._aside(lambda view: view.all_pixels(q, poses))
+
+    def _aside(self, question):
         read, write = os.pipe()
         child = os.fork()
         if not child:
             status = 1
             try:
                 os.close(read)
-                os.write(write, str(WristView(self.arm, self.scene).fewest_pixels(shots, target)).encode())
+                os.write(write, json.dumps(question(WristView(self.arm, self.scene))).encode())
                 status = 0
             except BaseException:
                 traceback.print_exc()
@@ -826,7 +846,7 @@ class WristViewAside:
             text = answer.read()
         if os.waitpid(child, 0)[1] or not text:
             raise RuntimeError('the camera check failed in its own process')
-        return int(text)
+        return json.loads(text)
 
 
 def camera_fovy(arm):

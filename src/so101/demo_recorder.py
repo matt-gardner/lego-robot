@@ -457,8 +457,14 @@ class Demonstration:
         recorder.hold(.3)
         if np.linalg.norm(self.in_hand() - held) > .01:
             raise Failed('piece was dropped')
+        return self.set_down(lambda stop: recorder.move(down, 2., stop=stop), heading)
+
+    def set_down(self, lower, heading):
+        """Bring the held piece down onto the table with ``lower(stop)``, let go of it, and go home. The hand is turned to ``heading``."""
+        arm, recorder = self.arm, self.recorder
         on_table = lambda: any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
-        if self.phase('place').move(down, 2., stop=on_table):
+        self.phase('place')
+        if lower(on_table):
             recorder.request = np.r_[np.asarray(self.world.joints())[:5], CLOSED]
         recorder.hold(.3)
         self.phase('release').move([np.r_[recorder.request[:5], arm.opened]], .8)
@@ -495,13 +501,20 @@ class Demonstration:
         good = error <= 10 and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0 and along <= planner.CARRIED_ALONG * 1e3
         return good, dict(goal_error_mm=error, height_mm=height, tilt_deg=self.tilt(), rest_motion_mm=moved, carried_along_mm=along)
 
-    def push(self):
-        """Slide the piece to the goal in one steered stroke. Only if that fails, start again: round it on the table, or else from above."""
-        recorder, goal, first = self.recorder, np.asarray(self.plan['goal']), self.centre()
+    def push(self, reach=None, speed=0., first=None):
+        """Slide the piece to the goal in one steered stroke. Only if that fails, start again: round it on the table, or else from above.
+
+        A hand that is not at home brings itself to the first stroke with ``reach()`` and starts it at ``speed``;
+        ``first`` is then where the piece's centre was before anything pushed it.
+        """
+        recorder, goal = self.recorder, np.asarray(self.plan['goal'])
+        first = self.centre() if first is None else first
         stroke, shift, idle = self.plan, None, 0
         self.ends, self.lifts = [], 0
         for attempt in range(PUSH_STROKES):
-            if shift is None:
+            if reach and not attempt:
+                reach()
+            elif shift is None:
                 self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
                 self.phase('descend').move(stroke['path'][:1], 1.5)
                 recorder.hold(.2)
@@ -509,7 +522,7 @@ class Demonstration:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
                 self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
             before = self.centre()
-            self.ends.append(self.slide(stroke))
+            self.ends.append(self.slide(stroke, 0. if attempt else speed))
             recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2)  # Its target runs ahead of the hand; without this it would creep on.
             recorder.hold(.2)
             self.strokes = attempt + 1
@@ -551,14 +564,14 @@ class Demonstration:
         if q is not None:
             self.phase('retract').move([np.r_[q, CLOSED]], 1.2)
 
-    def slide(self, stroke):
-        """Push along ``stroke`` toward its aim, steering by where the piece really is. Returns why it ended."""
+    def slide(self, stroke, speed=0.):
+        """Push along ``stroke`` toward its aim, steering by where the piece really is. Returns why it ended. ``speed`` is the hand's at the start."""
         recorder, arm, aim = self.phase('push'), self.arm, stroke['aim']
         face = lambda pose: pose[:2] + (rotation(pose[3:]) @ planner.JAW_FACE)[:2]
         here, heading = arm.site(recorder.request), stroke['heading']
         jaws, z, start = face(here), arm.site(stroke['path'][0])[2], self.centre()[:2]
         way = facing = math.atan2(*(aim - start)[::-1])
-        speed, gone, met, trail, rise = 0., 0., False, [], max(0., here[2] - z)
+        gone, met, trail, rise = 0., False, [], max(0., here[2] - z)
         while True:
             centre, there = self.centre()[:2], arm.site(self.world.joints())
             hand = face(there)

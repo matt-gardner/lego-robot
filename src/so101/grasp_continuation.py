@@ -252,6 +252,14 @@ class Continuation:
         meets = self.arm.contact(site[:3], rotation(site[3:]), cKDTree(demo.points()))
         return meets is not None and joints[5] >= meets
 
+    def fit(self, obstacles, option, joints):
+        """``fit``, which other commands narrow to grasps they can go on from."""
+        return fit(self.arm, obstacles, option, joints)
+
+    def finish(self):
+        """What follows once a way is chosen, and the recorder's verdict."""
+        return self.demo.grasp()
+
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
         demo, recorder = self.demo, self.recorder
@@ -282,7 +290,7 @@ class Continuation:
             pose = np.r_[option[1], quaternion(option[2])]
             if any(np.linalg.norm(pose[:3] - old[:3]) < APART[0] * len(skip) and turn_between(pose[3:], np.asarray(old)[3:]) < APART[1] * len(skip) for old in skip):
                 continue
-            grasp = fit(arm, obstacles, option, joints)
+            grasp = self.fit(obstacles, option, joints)
             if grasp is None:
                 why = 'no room for the hand' if why.startswith('no g') else why
                 continue
@@ -307,7 +315,7 @@ class Continuation:
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
         obstacles, found, looked = Obstacles(demo.scene, demo.target), [], 0
         for option in nearest_grasps(arm, demo.scene, demo.target, arm.site(joints), joints):
-            grasp = fit(arm, obstacles, option, joints)
+            grasp = self.fit(obstacles, option, joints)
             if grasp is None:
                 continue
             ways = [(rise, *way) for rise in RISES if (way := small_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, rise)) is not None]
@@ -373,7 +381,7 @@ class Continuation:
                 demo.pick = self.pick
                 report.update(grasp=plan['pose'].tolist(), cost_mm=plan['cost'] * 1e3, bend_mm=plan['bend'] * 1e3, opened=plan['opened'], way_s=len(plan['way']) * DT,
                               grasp_joints=[*map(float, plan['at']), plan['opened']])
-            success, measured = demo.grasp()
+            success, measured = self.finish()
             report.update({key: float(value) for key, value in measured.items()}, success=bool(success), why=None if success else 'not held')
         except planner.NoPlan as error:
             return dict(report, success=False, no_plan=True, why=f'no plan: {error}')
@@ -403,13 +411,13 @@ def demo_joints(demo):
     return demo.world.joints()
 
 
-def small_move(begin, toward, pressed):
+def small_move(begin, toward, pressed, make=Continuation):
     """The shortest way that works. Yields everything tried, the chosen one last.
 
     A way's length is known before it is tried and pushing only adds to it. So once one has worked, only shorter ones
     than its length with pushing are still worth trying.
     """
-    first = Continuation(begin(), toward, pressed)
+    first = make(begin(), toward, pressed)
     first.loosen()
     first.look()
     best, failed, tried = None, [], 0
@@ -422,7 +430,7 @@ def small_move(begin, toward, pressed):
         if any(plan['bend'] <= rise and np.linalg.norm(plan['pose'][:3] - pose[:3]) < APART[0] and turn_between(plan['pose'][3:], pose[3:]) < APART[1] for rise, pose in failed):
             continue  # Hardly different from one that failed. The same grasp from higher up is.
         tried += 1
-        going = Continuation(begin(), toward, pressed)
+        going = make(begin(), toward, pressed)
         report = going.run('small move', plan=plan)
         if not report['success']:
             failed.append((plan['bend'], plan['pose']))
@@ -439,19 +447,20 @@ def small_move(begin, toward, pressed):
         yield dict(kind='small move', success=False, no_plan=True, why='no plan: no free small move'), first
 
 
-def corrections(begin, toward, tries=4, pressed=False, closing=False):
+def corrections(begin, toward, tries=4, pressed=False, closing=False, make=Continuation):
     """Try to finish the grasp from one moment. Yields ``(report, continuation)`` for everything tried, ending with the one to take if any worked.
 
     ``begin()`` gives a fresh episode standing at that moment. Each kind that applies gets up to ``tries`` different grasps.
     ``pressed``: both jaws press on the piece. ``closing``: the other hand means to close its jaws right now.
+    ``make`` may be a ``Continuation`` that goes on after the grasp.
     """
-    first = Continuation(begin(), toward, pressed)
+    first = make(begin(), toward, pressed)
     kinds = ['carry on'] if pressed or closing and first.surrounds() else []
     kinds += ['small move', 'back up'] if first.touches else ['straight', 'small move', 'back up']
     for kind in kinds:
         if kind == 'small move':
             first, worked = None, False
-            for report, going in small_move(begin, toward, pressed):
+            for report, going in small_move(begin, toward, pressed, make):
                 yield report, going
                 worked = report['success']
             if worked:
@@ -460,7 +469,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False):
         for height in BACK_UP if kind == 'back up' else (None,):
             skip = []
             for _ in range(1 if kind == 'carry on' else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
-                going, first = first or Continuation(begin(), toward, pressed), None
+                going, first = first or make(begin(), toward, pressed), None
                 report = going.run(kind, skip, height=height)
                 yield report, going
                 if report['success']:
