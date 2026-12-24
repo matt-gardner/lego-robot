@@ -132,7 +132,7 @@ class Panel:
 
 
 def fixed_starts(recordings, commands=('grasp', 'view', 'place')):
-    """Validation starts that never change: late on the path, late 10 mm beside it, and the whole motion."""
+    """Validation starts that never change: late on the path, late 10 and 20 mm beside it, and the whole motion."""
     from so101.off_path import beside_path
     from so101.policy_trial import start_tick
 
@@ -141,25 +141,31 @@ def fixed_starts(recordings, commands=('grasp', 'view', 'place')):
         command = trajectory.command['phrase']
         if command not in commands:
             continue
-        for before in dict(grasp=(1.5, 2.5), view=(2.,), place=(0., 1.))[command]:
+        times = dict(grasp=(1.5, 2.5), view=(2.,), place=(0., 1.))[command]
+        for before in times:
             late = dict(phase=LAST_ACTION[command], offset_s=-before)
-            rows[f'{trajectory.doc["recording_id"]}-{before:g}'] = trajectory, late, f'{command} {before:g} s before'
-            if before and command != 'place':
+            try:
                 frame = int(np.searchsorted(trajectory.observation_ticks, start_tick(trajectory, **late)))
-                change, why = beside_path(trajectory, frame, .01, int(trajectory.doc['recording_sha256'][:8], 16))
+            except ValueError:
+                continue  # The recording is shorter than that.
+            rows[f'{trajectory.doc["recording_id"]}-{before:g}'] = trajectory, late, f'{command} {before:g} s before'
+            if command == 'place' or before != times[-1]:
+                continue
+            for size in (10, 20):
+                change, why = beside_path(trajectory, frame, size / 1e3, int(trajectory.doc['recording_sha256'][:8], 16))
                 if not why:
-                    rows[f'{trajectory.doc["recording_id"]}-{before:g}-10mm'] = trajectory, dict(late, joint_offset=change.tolist()), f'{command} {before:g} s before, 10 mm beside'
+                    rows[f'{trajectory.doc["recording_id"]}-{before:g}-{size}mm'] = trajectory, dict(late, joint_offset=change.tolist()), f'{command} {before:g} s before, {size} mm beside'
         rows[f'{trajectory.doc["recording_id"]}-whole'] = trajectory, dict(WHOLE), f'{command} whole'
     return rows
 
 
 class Evaluation:
-    def __init__(self, folder, recordings, seeds=2):
+    def __init__(self, folder, recordings, commands, seeds=2):
         from so101.episode_client import EpisodeClient
         from so101.rollout_policy import Known
 
         self.client, self.seeds, self.kind, self.known, self.refused = EpisodeClient(folder), seeds, {}, {}, {}
-        self.info, wanted = self.client.hello(), fixed_starts(recordings)
+        self.info, wanted = self.client.hello(), fixed_starts(recordings, commands)
         if self.info['mode'] != 'evaluation':
             raise SystemExit('the evaluation server must run in evaluation mode')
         for name, (trajectory, late, _) in wanted.items():
@@ -251,9 +257,9 @@ def main():
         return [trajectory for trajectory in found if len(trajectory.parts) < SMALL and (trajectory.doc.get('engine') or {}).get('settings')]
 
     renders = Renders(args.render_workers, config, normalization)
-    sft = SftBatches(args.data.absolute() / 'sft', policy, config, normalization)
+    sft = SftBatches(args.data.absolute() / 'sft', policy, config, normalization, off_path=.5)  # As in the SFT runs.
     panel = Panel(root, config, normalization, args.output)
-    evaluation = Evaluation(args.eval_server, small(True)) if args.eval_server else None
+    evaluation = Evaluation(args.eval_server, small(True), (args.command,)) if args.eval_server else None
     learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(acting.observation(samples)), sft.loss, args.learning_rate,
                       most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed)
     curriculum = Curriculum([], {args.command: Front(args.front, dict(grasp=4.5, place=3., view=2.9)[args.command])}, args.seed)
@@ -267,9 +273,16 @@ def main():
         with (args.output / name).open('a') as file:
             file.write(json.dumps(row) + '\n')
         print(json.dumps({key: value for key, value in row.items() if key != 'each'}), flush=True)
+        # The launcher copies this one to the dashboard.
+        rows = {kind: [json.loads(line) for line in (args.output / f'{kind}.jsonl').read_text().splitlines()] if (args.output / f'{kind}.jsonl').exists() else [] for kind in ('log', 'evaluations')}
+        summary = dict(kind='control' if args.control else 'rl', command=args.command, steps=[row for row in rows['log'] if 'learned_s' in row], evaluations=rows['evaluations'], notes=[row for row in rows['log'] if 'learned_s' not in row])
+        (args.output / 'summary.tmp').write_text(json.dumps(summary))
+        (args.output / 'summary.tmp').replace(args.output / 'summary.json')
 
     def evaluate(update):
-        row = dict(update=update, learned_s=learned, sft_error=panel.error(policy)['arm_degrees'], front=curriculum.fronts[args.command].before_s)
+        errors = panel.error(policy)
+        row = dict(update=update, learned_s=learned, sft_error=errors['arm_degrees'], sft_error_by_command={name: value['arm_degrees'] for name, value in errors['by_command'].items()},
+                   front=curriculum.fronts[args.command].before_s)
         if evaluation:
             row.update(evaluation.run(acting, renders, f'v{update}-{int(time.time())}'), refused=len(evaluation.refused))
         save_entity_checkpoint(args.output / f'weights-{update}', policy, config, source, normalization, exist_ok=True)
@@ -327,8 +340,8 @@ def main():
                 if error > args.most_error * start_error:
                     why = f'the SFT validation error rose from {start_error:.2f} to {error:.2f} degrees'
                     break
-            if due or not args.control and update % 5 == 0:
-                save()
+            if due or not args.control:
+                save()  # Every update, since one takes minutes and a stop may come at any time.
         else:
             why = 'all updates done'
         save()
