@@ -380,3 +380,44 @@ def test_live_inputs_equal_the_training_dataset(lego_data, box_sights):  # noqa:
     joints = saved['joint_positions_rad'][:5]
     np.testing.assert_allclose(decode_joints(encode_joints(joints, saved.joint_limits), saved.joint_limits), joints, atol=1e-6)
 
+
+
+class StuckWorld(FakeWorld):
+    """Something is in the arm's way: it never moves, whatever it is told."""
+
+    def __init__(self):
+        super().__init__(lambda tick: ([0., 0., REST], []))
+
+    def arm_gravity_torque(self, request):
+        return [.05] * 6, 1.
+
+    def control(self, target):
+        self.told = list(target)
+
+
+def test_the_order_does_not_run_away_from_a_stuck_arm():
+    limit, orders = np.radians([9., 7., 6., 9., 28.]), {}
+    for name, value in (('free', None), ('limited', limit)):
+        recorder = demo_recorder.Recorder(StuckWorld(), 0, 'grasp')
+        assert recorder.lead_limit is None  # Off unless asked for.
+        recorder.lead_limit = value
+        for _ in range(20):  # As a policy does: a little further than the last applied target each time.
+            last = recorder.applied[-1] if recorder.applied else np.zeros(6)
+            recorder.request = last + .1
+            recorder.tick()
+        orders[name] = recorder.applied[-1]
+        np.testing.assert_array_equal(recorder.world.told, recorder.applied[-1])  # What is logged is what the arm got.
+    assert (orders['free'] > 1.9).all()
+    np.testing.assert_allclose(orders['limited'][:5], limit)
+    assert orders['limited'][5] > 1.9  # The gripper presses as before.
+    recorder.request = np.full(6, -.01)
+    recorder.tick()
+    np.testing.assert_allclose(recorder.applied[-1][:5], .04)  # Back at once, with the lead against gravity.
+
+
+def test_the_limit_needs_five_positive_numbers():
+    from so101.episodes import PreparedStart
+
+    for wrong in ([1, 2, 3], [1, 2, 3, 4, 0], [1, 2, 3, 4, float('nan')]):
+        with pytest.raises(ValueError, match='five arm joints'):
+            PreparedStart(None, None, {}, lead_limit_deg=wrong)

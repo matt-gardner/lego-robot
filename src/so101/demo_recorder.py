@@ -165,6 +165,9 @@ def build_world(robot, parts, poses, walls, saved=False):
 
 class Recorder:
     """Drives the arm with smooth joint motions and logs every control tick."""
+    # Radians by which the applied target of each of the five arm joints may be ahead of the measured joint; None: any.
+    # A policy's targets follow from the last applied one, so while the arm is stuck its order would run away from it.
+    lead_limit = None
 
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
@@ -246,6 +249,9 @@ class Recorder:
         gravity, stiffness = self.world.arm_gravity_torque(self.request.tolist())
         applied = self.request.copy()
         applied[:5] += np.asarray(gravity[:5]) / stiffness  # Servos sag without this lead.
+        if self.lead_limit is not None:  # Not the gripper: its lead is its grip.
+            measured = np.asarray(self.q[-1][:5], float)
+            applied[:5] = np.clip(applied[:5], measured - self.lead_limit, measured + self.lead_limit)
         self.world.control(applied.tolist())
         started = time.perf_counter()
         self.world.step(1)

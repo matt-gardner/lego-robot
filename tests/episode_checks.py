@@ -109,3 +109,18 @@ def test_a_start_whose_outcome_already_holds_is_refused(arm, recordings):  # noq
     with pytest.raises(AlreadyAchieved):
         PreparedStart(arm, recordings['grasp'], late)
     assert PreparedStart(arm, recordings['grasp'], late, allow_achieved=True).late['achieved_at_start']
+
+
+def test_a_limited_order_changes_nothing_in_free_motion_and_starts_only_with_the_episode(arm, recordings):  # noqa: F811
+    from so101.episodes import PreparedStart, Slot
+
+    saved = recordings['view']
+    free, wide = (PreparedStart(arm, saved, LATE['view'], lead_limit_deg=limit) for limit in (None, [90.] * 5))
+    assert play(Slot().begin(free), saved) == play(Slot().begin(wide), saved)
+    tight = PreparedStart(arm, saved, LATE['view'], lead_limit_deg=[.5] * 5)  # The recording itself is still judged, and brought here, without the limit.
+    np.testing.assert_array_equal(tight.trial.demo.recorder.applied, free.trial.demo.recorder.applied)
+    trial = Slot().begin(tight)
+    before = len(trial.demo.recorder.applied)
+    trial.run(np.tile(trial.observe()['joints'][-1] + [.5, .5, .5, .5, .5, 0.], (8, 1)))
+    q, applied = np.asarray(trial.demo.recorder.q), np.asarray(trial.demo.recorder.applied)
+    assert np.abs(applied[before:, :5] - q[before:len(applied), :5]).max() <= np.radians(.5) + 1e-9

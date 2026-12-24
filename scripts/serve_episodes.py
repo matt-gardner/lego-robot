@@ -65,7 +65,7 @@ def prepare(args, arm, store, info):
         check_pile(args.data, args.mode, trajectory)
         if trajectory.doc['robot_sha256'] != arm.robot.sha256:
             raise Refused('the recording is of another robot model')
-        start = PreparedStart(arm, trajectory, info['late'], info.get('limit_s'), build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+        start = PreparedStart(arm, trajectory, info['late'], info.get('limit_s'), lead_limit_deg=info.get('lead_limit_deg'), build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
         partial = store / f'.{name}.partial'
         with partial.open('wb') as file:
             ArmPickler(file, arm).dump(start)

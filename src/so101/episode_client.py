@@ -20,9 +20,11 @@ class EpisodeClient:
         """What the server says about itself: ``slots``, ``mode`` and ``engine``."""
         return receive(self.folder, 'ready', timeout)[0]
 
-    def add(self, start, trajectory, late, limit_s=None):
-        """Prepare a start named ``start``: a recording, ``pile/traj``, and a ``late`` moment as in ``PolicyTrial``. ``prepared`` tells when it is usable."""
-        self._change(dict(add=_name(start), trajectory=trajectory, late=late, limit_s=limit_s))
+    def add(self, start, trajectory, late, limit_s=None, lead_limit_deg=None):
+        """Prepare a start named ``start``: a recording, ``pile/traj``, and a ``late`` moment as in ``PolicyTrial``. ``prepared`` tells when it is usable.
+
+        ``lead_limit_deg``: how far the applied target of each arm joint may be ahead of the measured one, see ``PreparedStart``."""
+        self._change(dict(add=_name(start), trajectory=trajectory, late=late, limit_s=limit_s, **({} if lead_limit_deg is None else dict(lead_limit_deg=list(lead_limit_deg)))))
 
     def drop(self, start):
         """Forget a start. Episodes already running from it go on."""

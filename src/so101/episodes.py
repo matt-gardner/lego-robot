@@ -28,11 +28,17 @@ def _own(value):
 
 
 class PreparedStart:
-    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False, build=None):
+    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False, build=None, lead_limit_deg=None):
         """``late``, ``limit_s`` and ``build`` as for ``PolicyTrial``. With ``allow_achieved`` starts whose outcome already holds are kept, for measuring.
+
+        ``lead_limit_deg``, five numbers, keeps the applied arm targets that close to the measured joints in every
+        episode from this start, but not in the recording's own motion before it.
 
         In another build than the recording's own, its targets must still succeed from here.
         """
+        limit = None if lead_limit_deg is None else np.radians(np.asarray(lead_limit_deg, float))
+        if limit is not None and (limit.shape != (5,) or not (np.isfinite(limit) & (limit > 0)).all()):
+            raise ValueError('lead_limit_deg needs a positive number for each of the five arm joints')
         trial = PolicyTrial(arm, trajectory, limit_s, late, build)
         self.late = trial.outcome()['late_start']
         if self.late['achieved_at_start'] and not allow_achieved:
@@ -45,8 +51,12 @@ class PreparedStart:
             setattr(recorder, name, list(np.asarray(getattr(recorder, name), float)))
         recorder.start = np.asarray(recorder.start, float)
         recorder.world = trial.demo.world = None
-        self.trial = trial
-        if trial.own_build:
+        self.trial, self.lead_limit = trial, None  # The test below is of the recording as it is.
+        self._check(arm, trajectory, late, limit_s, build)
+        self.lead_limit = limit
+
+    def _check(self, arm, trajectory, late, limit_s, build):
+        if self.trial.own_build:
             return
         if any(self.late['joint_offset']):  # The recording's targets do not fit a shifted start, so test the same start without the shift.
             PreparedStart(arm, trajectory, {name: value for name, value in late.items() if name != 'joint_offset'}, limit_s, True, build)
@@ -72,6 +82,7 @@ class PreparedStart:
             for name, value in vars(thing).items():
                 setattr(thing, name, _own(value))
         trial.demo.world = trial.demo.recorder.world = world
+        trial.demo.recorder.lead_limit = self.lead_limit
         trial.demo.recorder.spent = 0.  # The physics time limit is for the episode, not for preparing it.
         return trial
 
