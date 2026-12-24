@@ -1279,6 +1279,12 @@ heavy jaws otherwise converges too slowly: its grip force jumps from tick to
 tick and it creeps in the hand. It costs time only while the arm touches
 something.
 
+`LEGOPHYS_GRIP_TOL=v` (off by default; 1e-3 is the tested value, from 0.6.22,
+only together with `LEGOPHYS_GRIP_SWEEPS=4`) ends the sweeps of a group the arm
+touches once a whole sweep changes no impulse by more than v x 2.67e-6 N s. A
+firmly held piece gets there after a few sweeps; a slipping or pushed one keeps
+all of them.
+
 ## Compiled MJCF scenes
 
 With the wheel installed, from the repository root:
