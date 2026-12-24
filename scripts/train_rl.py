@@ -6,7 +6,8 @@ usage: train_rl.py DATA WEIGHTS OUTPUT --server FOLDER [--eval-server FOLDER] [-
 DATA is only read. WEIGHTS is a folder with model.pt. FOLDER is the exchange folder of one ``serve_episodes.py``,
 in training mode for --server and evaluation mode for --eval-server. ``--control`` takes the same SFT steps and
 evaluations without any episodes, for the given time of learning. OUTPUT gets log.jsonl, evaluations.jsonl, the weights
-at every evaluation and a state from which the run continues when started again. A file OUTPUT/STOP ends it.
+at every evaluation and a state from which the run continues when started again. A file OUTPUT/STOP ends it. A file
+OUTPUT/PAUSE frees the GPU after the running update, once OUTPUT/PAUSED appears, until it is removed, at most 15 minutes.
 """
 import argparse
 from collections import Counter
@@ -14,9 +15,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import threading
 import time
 
 import numpy as np
+import psutil
 
 LAST_ACTION = dict(grasp='close', place='place', view='view')  # Pushes wait for a corrected engine.
 WHOLE = dict(phase='approach', offset_s=0.)
@@ -172,6 +175,44 @@ def fixed_starts(recordings, commands=('grasp', 'view', 'place')):
     return rows
 
 
+class Memory:
+    """The least memory the whole machine had available in each phase, looked at five times a second."""
+
+    def __init__(self):
+        self.name, self.least = 'start', {}
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _watch(self):
+        while True:
+            free, name = psutil.virtual_memory().available / 1e9, self.name
+            self.least[name] = min(self.least.get(name, free), free)
+            time.sleep(.2)
+
+    def phase(self, name):
+        self.name = name
+
+    def take(self):
+        found, self.least = self.least, {}
+        return {name: round(value, 1) for name, value in found.items()}
+
+
+def pause(output, note, longest=900.):
+    """While OUTPUT/PAUSE exists, at most ``longest`` seconds: give graphics memory back and leave the GPU to others."""
+    from so101.control_model.rl_update import tidy
+
+    if not (output / 'PAUSE').exists():
+        return
+    tidy(0)
+    began = time.time()
+    (output / 'PAUSED').write_text(time.strftime('%Y-%m-%d %H:%M:%S') + '\n')
+    note('log.jsonl', dict(paused=time.strftime('%Y-%m-%d %H:%M:%S')))
+    while (output / 'PAUSE').exists() and time.time() - began < longest:
+        time.sleep(1)
+    (output / 'PAUSE').unlink(missing_ok=True)
+    (output / 'PAUSED').unlink(missing_ok=True)
+    note('log.jsonl', dict(continued=time.strftime('%Y-%m-%d %H:%M:%S'), paused_s=time.time() - began))
+
+
 class Evaluation:
     def __init__(self, folder, recordings, commands, seeds=2):
         from so101.episode_client import EpisodeClient
@@ -275,13 +316,13 @@ def main():
         found = [load_trajectory(args.data / 'trajectories' / name) for name in sorted(rows)]
         return [trajectory for trajectory in found if len(trajectory.parts) < SMALL and (trajectory.doc.get('engine') or {}).get('settings')]
 
-    renders = Renders(args.render_workers, config, normalization)
+    renders, memory = Renders(args.render_workers, config, normalization), Memory()
     sft = SftBatches(args.data.absolute() / 'sft', policy, config, normalization, off_path=.5)  # As in the SFT runs.
     panel = Panel(root, config, normalization, args.output)
     evaluation = Evaluation(args.eval_server, small(True), (args.command,)) if args.eval_server else None
     learner = Learner(policy.parameters(), lambda samples: policy.model._rl_velocity_function(learning.observation(samples)), sft.loss, args.learning_rate,
                       most_change=args.most_change, batch=args.batch, device='mps', sft_share=args.sft_share, most_decisions=args.decisions, seed=args.seed,
-                      tries=4, rates=() if args.control else args.rates)
+                      tries=4, rates=() if args.control else args.rates, phase=lambda name: memory.phase(name))
 
     def fingerprint():
         """Of everything a restart must bring back exactly: weights, optimizer and curriculum."""
@@ -344,6 +385,7 @@ def main():
                 break
             update += 1
             row, now = dict(update=update), time.time()
+            memory.phase('collect')
             if args.control:
                 row.update(learner.sft_step())
             else:
@@ -359,7 +401,7 @@ def main():
                 again = time.time()
                 row.update(learner.update([group for _, group in groups], args.noise), learn_s=time.time() - again, refused=dict(stock.refused))
             learned += time.time() - now
-            row.update(learned_s=learned, process_peak_gb=sft.loader.pool.watch.data['peak_with_parent_bytes'] / 1e9)
+            row.update(learned_s=learned, least_available_gb=memory.take(), process_peak_gb=sft.loader.pool.watch.data['peak_with_parent_bytes'] / 1e9)
             note('log.jsonl', row)
             due = learned // (args.control / 4) > (learned - time.time() + now) // (args.control / 4) if args.control else update % args.evaluate_every == 0
             if due:
@@ -369,6 +411,7 @@ def main():
                     break
             if due or not args.control:
                 save()  # Every update, since one takes minutes and a stop may come at any time.
+            pause(args.output, note)
         else:
             why = 'all updates done'
         save()

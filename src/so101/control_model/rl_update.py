@@ -139,7 +139,8 @@ class Learner:
     """
 
     def __init__(self, parameters, velocity, sft_loss, learning_rate, clip=.2, most_change=.5, gradient_clip=1., batch=16, device='cpu', settle=3,
-                 sft_share=1., most_decisions=None, seed=0, tries=1, rates=()):
+                 sft_share=1., most_decisions=None, seed=0, tries=1, rates=(), phase=lambda name: None):
+        self.phase = phase  # Told the name of each part of an update as it begins.
         self.tries, self.rates = tries, tuple(rates)
         self.parameters = [parameter for parameter in parameters if parameter.requires_grad]
         self.velocity, self.sft_loss, self.clip, self.most_change = velocity, sft_loss, clip, most_change
@@ -198,6 +199,7 @@ class Learner:
             return dict(report, why='no group had both successes and failures')
         episodes = sum(int(bool(value)) for some in values for value in some)
         self.optimizer.zero_grad(set_to_none=True)
+        self.phase('gradient')
         tidy(0)  # What playing the episodes left behind.
         loss, before, peak, clock = 0., [], _held(), [time.perf_counter()]
         for velocity, path, steps, advantage in self._batches(rows, noise_scale):
@@ -209,6 +211,7 @@ class Learner:
         kept = [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
         self.optimizer.zero_grad(set_to_none=True)
         tidy()
+        self.phase('sft')
         sft = self.sft_loss()
         if sft.requires_grad:  # Otherwise its gradient is there already.
             sft.backward()
@@ -230,6 +233,7 @@ class Learner:
         total = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
         if not math.isfinite(total):
             raise FloatingPointError('the gradient is not finite')
+        self.phase('step_and_replay')
         old = [parameter.detach().clone() for parameter in self.parameters]
         memory = copy.deepcopy(self.optimizer.state_dict())
 
