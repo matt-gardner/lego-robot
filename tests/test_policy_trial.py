@@ -1,4 +1,5 @@
 """Closed-loop trials: measured by the recorder's checks, driven at 30 targets a second, fed the training inputs."""
+import json
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -94,6 +95,28 @@ def test_a_grasp_counts_once_the_piece_stayed_up_long_enough():
     again = play(trial('grasp', at((0, START, ()), (300, UP, (4, 5)), (900, START, ()), (1200, UP, (4, 5)))))
     assert again['success']
     assert play(trial('grasp', at((0, START, ()))))['furthest'] == 'never touched the piece'
+
+
+def test_a_grasp_recording_succeeds_once_its_piece_was_held_up_not_at_its_end():
+    from types import SimpleNamespace
+    from so101.policy_trial import recorded_success_tick
+
+    class Saved(dict):
+        observation_ticks = np.array([next_frame_tick(i) for i in range(240)])
+        command = dict(phrase='grasp', target_index=1)
+
+    height = np.zeros(240)
+    height[60:80], height[100:] = .02, np.linspace(.0101, .05, 140)  # First dropped again, then raised for good.
+    poses = np.zeros((240, 2, 7))
+    poses[:, 1, 2] = .3 + height
+    saved = Saved(body_poses_xyz_wxyz=poses)
+    assert recorded_success_tick(saved) == next_frame_tick(142)  # 1.4 s are 42 frames.
+    poses[120:, 1, 2] = .3
+    with pytest.raises(ValueError, match='never holds'):
+        recorded_success_tick(saved)
+    saved.command = dict(phrase='push', target_index=1)
+    with pytest.raises(ValueError, match='grasps'):
+        recorded_success_tick(saved)
 
 
 def test_a_placed_piece_must_have_been_lifted_and_be_let_go():
@@ -250,6 +273,44 @@ def test_several_servers_share_one_queue_and_an_error_ends_only_its_own_trial(tm
     with pytest.raises(TimeoutError):
         serve([('a', None)], [late], None, None, silence=.05)
     assert (late / 'STOP').exists()
+
+
+def test_late_starts_multiply_the_recordings_and_reach_the_server(tmp_path):
+    import threading
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+    from run_policy_trials import at_starts, late_start, listed_starts, serve
+    from so101.policy_trial import StillPlayer
+
+    made = [(name, SimpleNamespace(command=dict(phrase=command), doc=dict(pile_id='pile', trajectory_id=name))) for name, command in (('a', 'grasp'), ('b', 'push'), ('c', 'view'))]
+    queue = at_starts(made, [late_start(text) for text in ('grasp:close:-0.3', 'grasp:close:0', 'push:push:0:-1')])
+    assert [item[0] for item in queue] == ['a@close-0.3', 'a@close+0', 'b@push+0#-1'] and at_starts(made, None) is made
+    assert queue[2][2] == dict(phase='push', offset_s=0., occurrence=-1)
+    listed = [dict(recording=name, name='near', late=dict(phase='close', joint_offset=[.01] * 6)) for name in ('b', 'elsewhere')]
+    (tmp_path / 'starts.jsonl').write_text('\n'.join(map(json.dumps, listed)))
+    assert listed_starts(made, tmp_path / 'starts.jsonl') == [('b@near', made[1][1], listed[0]['late'])]
+    with pytest.raises(ValueError):
+        late_start('grasp:close')
+    asked = []
+
+    def physics():
+        send(tmp_path, 'ready')
+        while not (info := receive(tmp_path, 'start', timeout=20)[0]).get('finish'):
+            asked.append(info.get('late'))
+            for step in range(2):  # Held at the target applied before the handover, whatever is measured later.
+                send(tmp_path, f'seen-{step}', previous_applied=np.array([[np.nan] * 6, [1. + step] * 6]))
+                assert (receive(tmp_path, f'targets-{step}', timeout=20)[1]['targets'] == 1.).all()
+            send(tmp_path, 'result', dict(success=False))
+
+    thread = threading.Thread(target=physics)
+    thread.start()
+    rows = []
+    save = lambda trial, *_: rows.append(trial['ident'])
+    serve(queue, [tmp_path], lambda _: StillPlayer(), save, silence=20, stay=True)
+    assert thread.is_alive()  # The same server answers a second run.
+    serve([('plain', made[0][1])], [tmp_path], lambda _: StillPlayer(), save, silence=20)
+    thread.join(5)
+    assert not thread.is_alive() and asked == [item[2] for item in queue] + [None] and rows[-1] == 'plain'
 
 
 def test_recordings_for_different_engines_are_not_mixed():

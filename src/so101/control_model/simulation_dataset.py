@@ -17,8 +17,9 @@ from so101.control_model.command import (
 from so101.collection_sources import collection_sources
 from so101.simulation_corpus import load_catalog, validate_clean_expert
 from so101.episode_storage import EpisodeStorage
-from so101.sft_view import HISTORY, HORIZON, KIND, SftView, is_sft_view, starts
+from so101.sft_view import HISTORY, HORIZON, KIND, SftView, is_sft_view
 from so101.trajectory_data import encode_actions
+from .view_rows import RowReader, Rows, loaded, view_table
 
 
 class EntityTrajectoryDataset(Dataset):
@@ -61,6 +62,9 @@ class EntityTrajectoryDataset(Dataset):
         self.phase_prompts = phase_prompts
         self.episodes = []
         self.samples = []
+        self.first_frames = []  # Of an SFT view: each sample's source frame, known without its rows.
+        table = view_table(self.view)['segments'] if self.dense_live else None
+        reader = RowReader(self.view) if self.dense_live else None
         self.episode_sample_indices: list[list[int]] = []
         self.episode_focus_sample_indices: list[list[int]] = []
         self.task_episode_indices: dict[str, list[int]] = {}
@@ -79,7 +83,8 @@ class EntityTrajectoryDataset(Dataset):
             if source.resolve() in excluded:
                 continue
             if self.dense_live:
-                episode, rows = self.view.segment(source_key)
+                known = table[source_key]
+                episode, rows = known['episode'], Rows(reader, source_key, known['length'])
             else:
                 episode = json.loads(self.read_bytes(source, "episode.json"))
                 rows = None
@@ -89,7 +94,8 @@ class EntityTrajectoryDataset(Dataset):
                 continue
             if rows is None:
                 rows = [json.loads(line) for line in self.read_bytes(source, "frames.jsonl").splitlines()]
-            validate_clean_expert(episode, rows)
+            if not self.dense_live:  # Of a view this was checked for its table.
+                validate_clean_expert(episode, rows)
             if "initial_history_action" in episode:
                 initial_action = np.asarray(episode["initial_history_action"], dtype=np.float32)
                 if initial_action.shape != (6,) or not np.isfinite(initial_action).all():
@@ -106,7 +112,7 @@ class EntityTrajectoryDataset(Dataset):
                 )
             )):
                 raise ValueError(f"{source}: missing entity trajectory labels")
-            entity_count = len(rows[0]["command_roles"])
+            entity_count = known['entities'] if self.dense_live else len(rows[0]["command_roles"])
             if not 0 < entity_count <= max_entities or (not self.dense_live and any(
                 len(row[key]) != entity_count
                 for row in rows
@@ -121,8 +127,9 @@ class EntityTrajectoryDataset(Dataset):
                 raise ValueError(f"{source}: inconsistent command entities")
             if self.dense_live:
                 if (history_steps, horizon) != (HISTORY, HORIZON):raise ValueError('SFT view windows have fixed history and horizon')
-                indices=report['segments'][source_key]['offsets'];assert indices==sorted(set(indices)) and set(indices)<=set(starts(rows))
+                indices=report['segments'][source_key]['offsets']
                 if not indices:continue
+                self.first_frames.extend(known['frames'])
             else: indices=range(len(rows))
             episode_index = len(self.episodes)
             self.episodes.append((source, episode, rows))
@@ -152,7 +159,7 @@ class EntityTrajectoryDataset(Dataset):
                     "approach",
                     "descend",
                 }
-            self.episode_focus_sample_indices.append([
+            self.episode_focus_sample_indices.append([first_sample + n for n in known['focus']] if self.dense_live else [
                 first_sample + index
                 for index, frame in enumerate(indices)
                 if rows[frame].get("phase") in focus_phases
@@ -184,8 +191,9 @@ class EntityTrajectoryDataset(Dataset):
                 task_contrast_groups.setdefault(contrast_key, []).append(
                     episode_index
                 )
-            states.extend(row["state"] for row in rows)
-            actions.extend(row["action"] for row in rows)
+            if normalization is None:
+                states.extend(row["state"] for row in loaded(rows))
+                actions.extend(row["action"] for row in loaded(rows))
         if not self.samples:
             raise ValueError("Collection contains no samples")
         self.pair_groups_by_task: dict[str, list[list[int]]] = {}
@@ -279,6 +287,7 @@ class EntityTrajectoryDataset(Dataset):
     def __getitem__(self, item: int) -> dict[str, torch.Tensor | str]:
         episode_index, index = self.samples[item]
         source, episode, rows = self.episodes[episode_index]
+        rows = loaded(rows)
         history_indices = np.arange(index - self.history_steps + 1, index + 1).clip(0)
         future_indices = np.arange(index, index + self.horizon).clip(max=len(rows) - 1)
         box_indices = np.arange(index + 1, index + self.horizon + 1).clip(max=len(rows) - 1)

@@ -267,11 +267,12 @@ def supervised_batch_losses(
     obstacle_input_probability, action_coefficient, box_coefficient,
     offscreen_center_coefficient,
     micro_batch_size=16, accumulate_gradients=False, benchmark_profile=None,
-    window_seeds=None, sample_actions=False,
+    window_seeds=None, sample_actions=False, inputs_only=False,
 ):
     """Losses of one batch. ``window_seeds`` gives each window its own noise and returns a list, one
     loss dict per window, as if each had been a batch of one after seeding. ``sample_actions``
-    returns the normalized action chunks the policy would run from that noise instead."""
+    returns the normalized action chunks the policy would run from that noise instead, ``inputs_only``
+    what the model observes: the arguments of ``sample_actions_entity``."""
     if micro_batch_size <= 0 or micro_batch_size % 2:
         raise ValueError("Supervised microbatch size must be positive and even")
     tokenizer = policy.model.vlm_with_expert.processor.tokenizer
@@ -366,6 +367,8 @@ def supervised_batch_losses(
         entity_camera_position * depth_known.unsqueeze(-1),
         input_entity_mask, noise, flow_time,
     )
+    if inputs_only:
+        return (*inputs[:5], *inputs[6:16])
     benchmark_sync()
     if benchmark_profile is not None:
         benchmark_profile["preprocess_tokenize_other_transfer_seconds"] = time.perf_counter() - benchmark_started

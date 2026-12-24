@@ -33,6 +33,16 @@ class RecordedPlayer:
         return self.path[np.minimum(np.arange(self.seen - 1, self.seen + 49), len(self.path) - 1)]
 
 
+class StillPlayer:
+    """Does nothing: keeps the target that was applied last. A start where this succeeds says nothing about a policy."""
+
+    def observe(self, previous_applied, **_):
+        self.held = getattr(self, 'held', previous_applied[-1])
+
+    def targets(self):
+        return np.repeat(self.held[None], 50, axis=0)
+
+
 def next_frame_tick(frames):
     """The control tick at which the recorder takes observation number ``frames``, counted from zero."""
     return math.ceil(frames / FPS / DT - 1e-6)
@@ -53,6 +63,23 @@ def start_tick(trajectory, phase, offset_s=0., occurrence=0):
     if tick >= len(phases) or abs(tick - wanted) > 1 / FPS / DT:
         raise ValueError(f'{offset_s} s from {phase!r} is outside the recording')
     return tick
+
+
+def recorded_success_tick(trajectory):
+    """When a trial that moved exactly like this grasp recording would have ended as a success.
+
+    That is earlier than the recording's end, which completes the whole lift before it holds. Taken from the saved
+    poses at camera frames, where a trial is judged too.
+    """
+    if trajectory.command['phrase'] != 'grasp':
+        raise ValueError('only for grasps so far')
+    height, ticks = trajectory['body_poses_xyz_wxyz'][:, trajectory.command['target_index'], 2], trajectory.observation_ticks
+    up = height - height[0] >= LIFTED
+    for begin in np.flatnonzero(up & ~np.r_[False, up[:-1]]):
+        end = int(np.searchsorted(ticks, ticks[begin] + HOLD_TICKS['grasp']))
+        if end < len(ticks) and up[begin:end + 1].all():
+            return int(ticks[end])
+    raise ValueError('the recording never holds its piece raised for long enough')
 
 
 class PolicyTrial:

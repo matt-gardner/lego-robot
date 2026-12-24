@@ -1,5 +1,6 @@
 """The publisher's own judgement of each command, from saved motion, and removing recordings from the view."""
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -18,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 from correct_sft_view import remove
 
 BRICK = json.dumps(dict(shapes=[dict(kind='box', half_extents_m=[.016, .008, .005], pose=dict(xyz=[0, 0, 0], quat=[1, 0, 0, 0]))])).encode()
-DATA = Path('/Library/MgardnerWeb/private/data/lego-robot-data/data/trajectories')
+DATA = Path(os.environ.get('LEGO_DATA_ROOT', '/no-lego-data')) / 'data/trajectories'
 BAD = {  # Real recordings marked as successes: four and two of the new recorder, then the originals of the validation set.
     'pile_0821/traj_da13e0c898bf2d9afbad': 'relative to the gripper', 'pile_0135/traj_56c1753c48b7b2bd6eea': 'above its start',
     'pile_0898/traj_abca707df94c6a9b5b48': 'above its start', 'pile_0372/traj_8150fcd07707113be9b9': 'above its start',

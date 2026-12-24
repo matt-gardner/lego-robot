@@ -439,7 +439,7 @@ def test_split_static_full_check_passes_when_unchanged_and_default_mode_unchange
     ("PUSH","seed-102-segment003","command-001","render-audit-push-v1","77a0b50b7bde2bc2df0b7b8ece7e5d4871bdbd5059a5f644e5665f95727af206","b915946c12685bdaf0dcff69eb18074d7ef087677f89b9a3ed36794a9219114a",3),
 ])
 def test_all_immutable_export_history_states_real_cpu_FK_samehost_reference(task,world,folder,packet_rel,packet_sha,contract_sha,expected,non_fk_tripwires):
-    data = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA","/Library/MgardnerWeb/private/data/lego-robot-data"))
+    data = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA",os.environ.get("LEGO_DATA_ROOT","/no-lego-data")))
     root = data/"outputs/rust-lm-behavior-v2"/world
     path = root/folder/"consumer-contract-v1/contract.json"
     if not path.is_file(): pytest.skip("Optional immutable fixture absent; no download/native replay")
