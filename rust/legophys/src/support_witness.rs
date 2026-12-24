@@ -165,7 +165,7 @@ pub(crate) fn support_filtered<D: Copy + Default>(
         // Cap-on-face contacts are produced analytically (cap_contact);
         // the sampled rim path remains for the table's static-face pairs
         // and behind the LEGOPHYS_CAP_CONTACT_OFF off-switch.
-        if cyl_any && caps_analytic && !crate::env_on("LEGOPHYS_CAP_CONTACT_OFF") {
+        if cyl_any && caps_analytic && !crate::env_flag!("LEGOPHYS_CAP_CONTACT_OFF") {
             continue;
         }
         let mut found: Vec<(f32, Point3<f32>, Point3<f32>)> = Vec::new();
@@ -194,12 +194,12 @@ pub(crate) fn support_filtered<D: Copy + Default>(
             found.push((gap, u1, q2));
         }
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        if crate::env_on("LEGOPHYS_DIAG_RIM_TOUCH") {
+        if crate::env_flag!("LEGOPHYS_DIAG_RIM_TOUCH") {
             found.retain(|f| f.0 <= 0.005);
         }
         found.truncate(MAX_EXTRA);
         let cyl_pair = l1.as_cylinder().is_some() || l2.as_cylinder().is_some();
-        let dedup = if cyl_pair && !crate::env_on("LEGOPHYS_DIAG_RIM_RING") { 0.25 } else { 1e-6 };
+        let dedup = if cyl_pair && !crate::env_flag!("LEGOPHYS_DIAG_RIM_RING") { 0.25 } else { 1e-6 };
         for (gap, q1, q2) in found {
             if m.points.iter().any(|p| (p.local_p1 - q1).norm_squared() < dedup) {
                 continue;

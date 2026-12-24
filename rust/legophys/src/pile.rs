@@ -664,6 +664,9 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         }
         let deep = m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
         let local = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
+        if tube::apart(l1, l2, &local, 0.005) {
+            continue;
+        }
         let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else { continue };
         if !(c.dist < deep - 0.005) {
             continue;

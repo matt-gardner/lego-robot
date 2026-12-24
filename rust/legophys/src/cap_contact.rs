@@ -231,7 +231,7 @@ pub(crate) fn apply<D: Copy + Default>(
     annular: impl Fn(u32, u32) -> bool,
     next_relative: Option<Isometry3<f32>>,
 ) {
-    if crate::env_on("LEGOPHYS_CAP_CONTACT_OFF") {
+    if crate::env_flag!("LEGOPHYS_CAP_CONTACT_OFF") {
         return;
     }
     let mut extra = Vec::new();
@@ -245,7 +245,7 @@ pub(crate) fn apply<D: Copy + Default>(
         let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
         let hit = if c2 { cap_face(l1, l2, &pos12, band) } else { cap_face(l2, l1, &pos12.inverse(), band) };
         let Some(mut hit) = hit else {
-            if !crate::env_on("LEGOPHYS_NO_FLAT_CAP_PATCH") {
+            if !crate::env_flag!("LEGOPHYS_NO_FLAT_CAP_PATCH") {
                 flat_cap_patch(l1, l2, c2, &pos12, band, m, prev);
             }
             continue;
@@ -257,7 +257,7 @@ pub(crate) fn apply<D: Copy + Default>(
         // updates). Reach of a sample = its gap now minus its gap at the
         // predicted end-of-step pose, floored at the pile's resting band.
         // Off: LEGOPHYS_CAP_BAND_SWEEP.
-        if let Some(next_rel) = next_relative.filter(|_| !crate::env_on("LEGOPHYS_CAP_BAND_SWEEP")) {
+        if let Some(next_rel) = next_relative.filter(|_| !crate::env_flag!("LEGOPHYS_CAP_BAND_SWEEP")) {
             let next12 = m.subshape_pos1.unwrap_or_default().inverse() * next_rel * m.subshape_pos2.unwrap_or_default();
             let cyl_next = if c2 { next12 } else { next12.inverse() };
             let (n, d) = (hit.n, hit.d);
@@ -273,7 +273,7 @@ pub(crate) fn apply<D: Copy + Default>(
         // parry witnesses that are not on this face's interior (an edge the
         // cap also rests across, the cap's other features) are kept in
         // their own manifold with parry's closest-feature normal.
-        if !crate::env_on("LEGOPHYS_DIAG_CAP_REPLACE_ALL") {
+        if !crate::env_flag!("LEGOPHYS_DIAG_CAP_REPLACE_ALL") {
             let mut keep = m.clone();
             let partner = if c2 { l1 } else { l2 };
             keep.points.retain(|p| {
@@ -300,7 +300,7 @@ pub(crate) fn apply<D: Copy + Default>(
             m.local_n2 = hit.n;
             m.local_n1 = pos12 * -hit.n;
         }
-        if let Some(next_rel) = next_relative.filter(|_| !crate::env_on("LEGOPHYS_NO_PREDICTED_SUPPORT")) {
+        if let Some(next_rel) = next_relative.filter(|_| !crate::env_flag!("LEGOPHYS_NO_PREDICTED_SUPPORT")) {
             let next12 = m.subshape_pos1.unwrap_or_default().inverse() * next_rel * m.subshape_pos2.unwrap_or_default();
             let ps = if c2 { predicted_support(l1, l2, &pos12, &next12, band) } else { predicted_support(l2, l1, &pos12.inverse(), &next12.inverse(), band) };
             if let Some((depth, foot, on_cyl)) = ps {

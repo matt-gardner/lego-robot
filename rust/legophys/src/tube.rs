@@ -417,6 +417,17 @@ pub(crate) fn refine(
     refine_warm(first, second, first_annuli, second_annuli, relative, margin, manifolds, &[]);
 }
 
+/// Whether the boxes around two leaves, along the axes of either one, are farther apart than `margin`: then the leaves
+/// have no contact, and the exact queries, which take far longer, need not be asked. Those have errors of their own: for
+/// a small tube above the 2 m table one gave a gap 0.04 mm too small. The room left here keeps every such answer.
+pub(crate) fn apart(first: &SharedShape, second: &SharedShape, second_in_first: &Isometry3<f32>, margin: f32) -> bool {
+    use rapier3d::parry::bounding_volume::Aabb;
+    let (a, b) = (first.compute_local_aabb(), second.compute_local_aabb());
+    let room = if a.half_extents().amax().max(b.half_extents().amax()) > 100. { 1. } else { 0.1 };
+    let far = |p: &Aabb, q: &Aabb| (0..3).any(|k| (p.mins[k] - q.maxs[k]).max(q.mins[k] - p.maxs[k]) > margin + room);
+    far(&a, &second.compute_aabb(second_in_first)) || far(&first.compute_aabb(&second_in_first.inverse()), &b)
+}
+
 /// As `refine`; `prev` is the pair's pre-refresh snapshot of id-less witness
 /// rows (support_witness::snapshot). Annular rows carry no parry feature id,
 /// so parry's refresh drops them and `old` below no longer holds them: a
@@ -435,7 +446,7 @@ pub(crate) fn refine_warm(
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
     prev: &[(u32, u32, rapier3d::na::Point3<f32>, super::V)],
 ) {
-    let prev: &[_] = if crate::env_on("LEGOPHYS_NO_TUBE_WARM") { &[] } else { prev };
+    let prev: &[_] = if crate::env_flag!("LEGOPHYS_NO_TUBE_WARM") { &[] } else { prev };
     let mut used = vec![false; prev.len()];
     use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
     let mut extra = Vec::new();
@@ -457,6 +468,12 @@ pub(crate) fn refine_warm(
         let local = m.subshape_pos1.unwrap_or_default().inverse()
             * relative
             * m.subshape_pos2.unwrap_or_default();
+        if (a.is_some() || b.is_some() || !first_clips.is_empty() || !second_clips.is_empty())
+            && apart(leaf(first, m.subshape1), leaf(second, m.subshape2), &local, margin)
+        {
+            m.points.clear();
+            continue;
+        }
         let (contacts,swap)=match (a,b) {
             (Some(t),b)=>(tube_contacts(&t,leaf(second,m.subshape2),b.as_ref(),first_clips,second_clips,&local,margin),false),
             (None,Some(t))=>(tube_contacts(&t,leaf(first,m.subshape1),None,second_clips,first_clips,&local.inverse(),margin),true),

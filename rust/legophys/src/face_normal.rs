@@ -304,7 +304,7 @@ pub(crate) fn correct<D: Copy + Default>(
         // Scope: a solid cylinder's SIDE on a planar face (the measured
         // parry defect). Caps are cap_contact's; polyhedral pairs keep
         // parry + face_clip.
-        let poly = crate::env_on("LEGOPHYS_FACE_NORMAL_POLY");
+        let poly = crate::env_flag!("LEGOPHYS_FACE_NORMAL_POLY");
         let face_is_1 = match (l1.as_cylinder().is_some(), l2.as_cylinder().is_some()) {
             (false, true) => true,
             (true, false) => false,
@@ -324,7 +324,7 @@ pub(crate) fn correct<D: Copy + Default>(
             continue;
         }
         let hit = face_contact(face, cyl, pos, band);
-        if crate::env_on("LEGOPHYS_DIAG_FACE_NORMAL") {
+        if crate::env_flag!("LEGOPHYS_DIAG_FACE_NORMAL") {
             eprintln!(
                 "FN ({},{}) face_is_1 {face_is_1} band {band:.4} parry_pts {} -> {:?}",
                 m.subshape1, m.subshape2, m.points.len(),
