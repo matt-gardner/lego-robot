@@ -38,11 +38,15 @@ def main():
     parser.add_argument('--most', type=int, default=39)
     parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--engine', default=ENGINE_SHA256, help='start of the checksum of the build that made the recordings; the episodes always run in the current one')
+    parser.add_argument('--like', type=Path, nargs='+', help='use the recordings of these earlier outputs instead of choosing')
     args = parser.parse_args()
     held = reserved_piles(args.data)[0]
     engine(wheels=args.data / 'engine')
     paths, arm, slot, kept, count = sorted((args.data / 'trajectories').glob('pile_*/traj_*')), None, Slot(), [], defaultdict(int)
     random.Random(args.seed).shuffle(paths)
+    if args.like:
+        rows = [json.loads(line) for path in args.like for line in path.read_text().splitlines()]
+        paths = [args.data / 'trajectories' / name for name in dict.fromkeys(row['recording'] for row in rows if 'refused' not in row)]
     for path in paths:
         if path.parent.name in held or min(count[name] for name in args.commands) >= args.each:
             continue

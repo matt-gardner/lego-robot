@@ -81,7 +81,7 @@ class Place:
     """One slot: its world and the episode running in it."""
 
     def __init__(self, number):
-        self.number, self.slot, self.trial, self.episode = number, Slot(), None, None
+        self.number, self.slot, self.trial, self.episode, self.busy = number, Slot(), None, None, 0.
 
     def begin(self, wanted, find):
         start = find(wanted['start'])
@@ -183,10 +183,15 @@ def work(args, arm, store, numbers):
             path = args.exchange / f'act-{place.number}-{number}.npz'
             if not path.exists():
                 continue
-            idle = False
+            idle, taken = False, time.time()
+            queued, spent = taken - path.stat().st_mtime, place.busy
             with np.load(path, allow_pickle=False) as saved:
                 info, targets = json.loads(str(saved['info'])), saved['targets'] if 'targets' in saved.files else None
             reply, arrays = answer(place, info, targets, find, args.exchange / 'motion')
+            # Where the time went: waiting for this process, stepping the physics, and handling altogether. The
+            # rest of what the learner waits is the way through the folder.
+            reply['server'] = dict(queued_s=queued, stepping_s=reply['ended'].get('busy_s', spent) - spent if 'ended' in reply else place.busy - (spent if 'episode' in info else 0.),
+                                   handling_s=time.time() - taken)
             path.unlink()  # Before the answer, which lets the learner ask again.
             send(args.exchange, f'seen-{place.number}-{number}', reply, **arrays)
             asked[place.number] = number + 1
