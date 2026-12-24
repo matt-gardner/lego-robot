@@ -1305,10 +1305,25 @@ carries it 63 mm in four of five. Only with `LEGOPHYS_GRIP_TOL` at 0 and
 `LEGOPHYS_GRIP_SETTLED=1e-4` together does it agree (18 mm); that is too slow
 for general use.
 
+Weak spot: rounds that stop without settling. In three recordings with 115 to 144 pieces 3 to 4% of the calls ended
+after 16 rounds without progress, in seven hard dense scenes 2 to 48%; the limit of N rounds was practically never
+reached. The worst was the place in `pile_1823` (117 pieces): 48% stopped unsettled, and in 16% of all calls the last
+round still changed an impulse by more than 0.005 N; in the other six scenes that was about 1% or less. The sweeps of
+the whole pile go on after such a call. No failure has been traced to it, but the forces around the arm are less
+accurate there. In such scenes the outcome can hang on rounding: `pile_0063`, `pile_1205` and `pile_1823` failed with
+0.6.23 and succeeded with a build that differs from it by rounding only. The slow answer cannot decide them either: with
+`LEGOPHYS_GRIP_SWEEPS` at 1 it failed in all three, at 4 it succeeded. Compare settings over many scenes, not one.
+
 `LEGOPHYS_FAST_ROWS=1` (off by default; always on with rounds around the arm)
 sweeps the pile with everything constant worked out beforehand
 (`src/fast_rows.rs`): same rows, order and laws, results equal up to rounding,
 about 1.8 times faster solving.
+
+`LEGOPHYS_STICK_FILTER=1` (off by default) skips exact sticking solves whose
+result would be thrown away because a loaded contact slides. A small solver
+(`src/stick_filter.rs`) proves the sliding at about a sixth of the cost;
+whenever it cannot, the exact solver runs as before. Results stay the same to the
+last bit. It helps most in grasps where a pile that the arm does not touch slides.
 
 ## Compiled MJCF scenes
 
