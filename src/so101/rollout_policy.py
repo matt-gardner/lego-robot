@@ -1,0 +1,233 @@
+"""Many episodes at once with one policy: render workers build the inputs, the GPU decides for every slot that is ready.
+
+``Renders`` holds worker processes. Each keeps the worlds it was given, so a world always returns to a worker that has
+its pile loaded. ``BatchPolicy`` turns ready inputs into joint targets, with exploration noise or without.
+``play`` runs a list of episodes on episode servers and returns what each did. Slots never wait for one another.
+"""
+from collections import OrderedDict
+from dataclasses import dataclass, field
+import multiprocessing
+import queue
+import time
+import traceback
+
+import numpy as np
+
+from so101.trajectory_data import decode_actions, decode_joints, encode_joints
+
+ROWS = 16  # Rows of a chunk that are sent: the first for now, so 15 frames run, half a second.
+KEPT_WORLDS = 48
+NEEDED = ('images', 'history_state', 'history_action', 'actions', 'entity_box', 'entity_visibility', 'entity_depth_m', 'entity_depth_valid',
+          'entity_camera_position', 'entity_mask', 'task', 'roles')
+
+
+class World:
+    """One recording's pile and command, shown in whatever state it is told. Lives in a render worker."""
+
+    def __init__(self, folder, config, normalization, renderer):
+        from so101.control_model.live_policy import LivePolicy
+        from so101.trajectory_data import load_trajectory
+
+        self.view = LivePolicy((None, config, normalization), load_trajectory(folder), renderer=renderer)
+        self.provider = self.view.dataset.wrist_rgb_provider
+        self.provider.queue_uint8 = True
+
+    def look(self, frame, seed, joints, previous_applied, arm_poses, body_poses):
+        """The model's inputs for this moment. ``frame`` only picks the renderer's noise, as in training."""
+        view = self.view
+        view.live.channels = dict(body_poses_xyz_wxyz=np.asarray(body_poses)[-1:], arm_poses_xyz_wxyz=np.asarray(arm_poses)[-1:])
+        view.rows, view.seed, view.calls = [], seed, 0
+        for state, applied in zip(encode_joints(joints, view.limits), encode_joints(previous_applied, view.limits), strict=True):
+            view.rows.append(dict(source_frame=0, tick=0, elapsed=0., phase='', command_roles=list(view.roles), state=state.tolist(), action=state.tolist(),
+                                  prior_valid=True, previous_applied=applied.tolist()))
+        self.provider.noise_frame = frame
+        sample = view.sample()
+        return {key: value.numpy() if hasattr(value, 'numpy') else value for key, value in sample.items() if key in NEEDED}
+
+
+def _render(jobs, done, config, normalization, renderer):
+    worlds = OrderedDict()
+    while (job := jobs.get()) is not None:
+        key, folder, look = job
+        began = time.perf_counter()
+        try:
+            if folder not in worlds:
+                worlds[folder] = World(folder, config, normalization, renderer)
+                while len(worlds) > KEPT_WORLDS:
+                    worlds.popitem(last=False)
+            worlds.move_to_end(folder)
+            done.put((key, worlds[folder].look(**look), time.perf_counter() - began))
+        except Exception:
+            done.put((key, traceback.format_exc(), time.perf_counter() - began))
+
+
+class Renders:
+    def __init__(self, workers, config, normalization, renderer=None):
+        context = multiprocessing.get_context('spawn')
+        self.done, self.jobs, self.home = context.Queue(), [context.Queue() for _ in range(workers)], {}
+        self.busy, self.pending = 0., 0
+        self.processes = [context.Process(target=_render, args=(jobs, self.done, config, normalization, dict(keep_piles=KEPT_WORLDS, **(renderer or {}))), daemon=True) for jobs in self.jobs]
+        for process in self.processes:
+            process.start()
+
+    def ask(self, key, folder, look):
+        folder = str(folder)
+        if folder not in self.home:  # The worker with the fewest worlds.
+            self.home[folder] = int(np.bincount(list(self.home.values()), minlength=len(self.jobs)).argmin()) if self.home else 0
+        self.pending += 1
+        self.jobs[self.home[folder]].put((key, folder, look))
+
+    def ready(self, wait=0.):
+        """``(key, sample)`` of everything rendered, waiting up to ``wait`` seconds for the first."""
+        found = []
+        try:
+            found.append(self.done.get(timeout=wait) if wait else self.done.get_nowait())
+            while True:
+                found.append(self.done.get_nowait())
+        except queue.Empty:
+            if not all(process.is_alive() for process in self.processes):
+                raise RuntimeError('a render worker died') from None
+        for key, sample, spent in found:
+            self.busy += spent
+            self.pending -= 1
+            if isinstance(sample, str):
+                raise RuntimeError(f'rendering failed for {key}:\n{sample}')
+        return [(key, sample) for key, sample, _ in found]
+
+    def close(self):
+        for jobs in self.jobs:
+            jobs.put(None)
+        for process in self.processes:
+            process.join(10)
+            process.terminate()
+
+
+class BatchPolicy:
+    def __init__(self, loaded, device='mps'):
+        self.policy, self.config, self.normalization = loaded
+        self.device = device
+
+    def observation(self, samples):
+        """The model's inputs for these samples, prepared by the training code itself."""
+        import torch
+        from torch.utils.data import default_collate
+
+        from so101.train_entity_sim import supervised_batch_losses
+
+        batch = default_collate([dict(sample, images=torch.from_numpy(np.asarray(sample['images']))) for sample in samples])
+        batch['images'] = batch['images'].to(self.device).float() / 255
+        with torch.no_grad():
+            return supervised_batch_losses(self.policy, batch, self.config, self.device, 'blind', False, 1., 1., 1., .1, micro_batch_size=2, inputs_only=True)
+
+    def decide(self, samples, seeds, noise_scale=0.):
+        """Normalized action chunks ``[rows, 50, 6]`` and, with noise, the ``Path`` that led to them."""
+        import torch
+
+        from so101.control_model.rl_update import sample_path
+
+        observation, model = self.observation(samples), self.policy.model
+        shape, count = (self.policy.config.chunk_size, self.policy.config.max_action_dim), self.policy.config.num_steps
+        with torch.no_grad():
+            if noise_scale:
+                path = sample_path(model._rl_velocity_function(observation), shape, count, noise_scale, seeds, self.device)
+                return path.latents[-1][..., :6].float().cpu().numpy(), path
+            noise = torch.stack([torch.randn(shape, generator=torch.Generator().manual_seed(int(seed))) for seed in seeds]).to(self.device)
+            return model.sample_actions_entity(*observation, noise=noise, return_tracking=False)[0][..., :6].float().cpu().numpy(), None
+
+    def targets(self, chunk, previous_applied, limits):
+        """One chunk as joint targets in radians."""
+        last = encode_joints(previous_applied, limits).astype(np.float32)
+        return decode_joints(decode_actions(chunk[:ROWS], last, self.normalization), limits)
+
+
+@dataclass
+class Episode:
+    name: str
+    start: str
+    seed: int
+    keep_motion: bool = False
+    decisions: list = field(default_factory=list)  # Each with its time, seed and rows carried out; for learning also sample and latents.
+    outcome: dict = None
+
+    @property
+    def success(self):
+        """None for an error, which says nothing about the policy."""
+        return None if self.outcome is None or 'error' in self.outcome else bool(self.outcome['success'])
+
+
+@dataclass
+class Known:
+    """What the learner needs to know about a prepared start."""
+    folder: object
+    limits: np.ndarray
+
+
+def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, patience=.004, silence=900.):
+    """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
+
+    A decision's noise comes from the episode's seed and the decision's number, so slots and batches do not matter.
+    """
+    import torch
+
+    waiting, running, reserved, rendered = list(episodes)[::-1], {}, {}, []
+    clock = dict(render_wait=0., decide=0., decisions=0, batches=0)
+    slots = [(client, slot) for client, info in clients for slot in range(info['slots'])]
+
+    def follower(place):
+        """The episode this slot goes on with. It keeps its place until the running one ends."""
+        if place not in reserved and waiting:
+            reserved[place] = waiting.pop()
+        episode = reserved.get(place)
+        return episode and (episode.name, episode.start, episode.keep_motion)
+
+    for place in slots:
+        if (first := follower(place)) is not None:
+            running[place] = reserved.pop(place)
+            place[0].begin(place[1], *first)
+    begun = last = time.perf_counter()
+    while running:
+        for client, _ in clients:
+            for slot, info, arrays in client.answers():
+                place, last = (client, slot), time.perf_counter()
+                episode = running[place]
+                if 'refused' in info:
+                    raise RuntimeError(f'{episode.name}, then {reserved.get(place)}: {info["refused"]}')
+                if 'ended' in info:
+                    episode.outcome = info['ended']
+                    if episode.decisions and 'final_time_s' in arrays:  # The last chunk may not have run to its end.
+                        done = round((float(arrays['final_time_s'][-1]) - episode.decisions[-1]['time_s']) * 30) + 1
+                        episode.decisions[-1]['rows'] = int(np.clip(done, 1, ROWS))
+                    del running[place]
+                    if info.get('episode') is None:
+                        if place in reserved:  # It was promised to this slot and did not begin.
+                            raise RuntimeError(f'{reserved[place].name} did not begin')
+                        continue
+                    episode = running[place] = reserved.pop(place)
+                if info['episode'] != episode.name:
+                    raise RuntimeError(f'slot {slot} runs {info["episode"]}, not {episode.name}')
+                frame, start = round(float(arrays['time_s'][-1]) * 30), known[episode.start]
+                seed = int(np.random.SeedSequence([episode.seed, len(episode.decisions)]).generate_state(1)[0]) & 0x7fffffff
+                episode.decisions.append(dict(time_s=float(arrays['time_s'][-1]), rows=ROWS, applied=arrays['previous_applied'][-1], seed=seed))
+                renders.ask(place, start.folder, dict(frame=frame, seed=seed, joints=arrays['joints'], previous_applied=arrays['previous_applied'],
+                                                      arm_poses=arrays['arm_poses'], body_poses=arrays['body_poses']))
+        began = time.perf_counter()
+        fresh = renders.ready(patience)
+        rendered += fresh
+        clock['render_wait'] += time.perf_counter() - began
+        # Decide for what is there once nothing new came for a moment, or the batch is full.
+        if rendered and (len(rendered) >= most or not fresh or not renders.pending):
+            now, rendered = rendered[:most], rendered[most:]
+            began = last = time.perf_counter()
+            rows = [running[place].decisions[-1] for place, _ in now]
+            chunks, path = policy.decide([sample for _, sample in now], [row['seed'] for row in rows], noise_scale)
+            for i, ((place, sample), row) in enumerate(zip(now, rows, strict=True)):
+                episode = running[place]
+                if keep:
+                    row.update(sample=sample, latents=None if path is None else path.latents[:, i].cpu())
+                place[0].act(place[1], episode.name, policy.targets(chunks[i], row['applied'], known[episode.start].limits), follower(place))
+            clock['decide'] += time.perf_counter() - began
+            clock['decisions'] += len(now)
+            clock['batches'] += 1
+        if time.perf_counter() - last > silence:
+            raise TimeoutError(f'no answer for {silence:.0f} s; open: {[episode.name for episode in running.values()][:5]}')
+    return dict(clock, wall_s=time.perf_counter() - begun, render_busy=renders.busy)

@@ -30,6 +30,8 @@ class LiveScene:
 class LiveProvider(DenseProvider):
     """The training renderer, pointed at a ``LiveScene`` instead of a file."""
 
+    noise_frame = None  # Set it where the scene holds only the newest state, so that the renderer's noise still changes.
+
     def __init__(self, live, renderer=None):
         super().__init__(graph_reuse=True, simulated_command=True, partial_future_geometry=True, signed_geometry=True, renderer=renderer)
         self.live = live
@@ -41,7 +43,17 @@ class LiveProvider(DenseProvider):
             self.scene = self.scene_type(self.live, **self.renderer)
             self.amodal = LiveAmodal(self.scene)
         self.scene._bodies, self.scene._links = self.live['body_poses_xyz_wxyz'], self.live['arm_poses_xyz_wxyz']
-        self._prepare_labels(source, episode, rows, index, end, False, False, 0.)
+        if self.noise_frame is not None:
+            profile = self.scene.renderer.profile
+            self.scene._profile = dict(profile, seed=profile['seed'] + self.noise_frame - rows[index]['source_frame'])
+        # The rows after the newest observation repeat it, so its labels are theirs. The GPU traces meanwhile.
+        self.start(rows[index])
+        self._prepare_labels(source, episode, rows, index, index, False, False, 0.)
+        found = {key: value for key, value in rows[index].items() if key.startswith(('amodal_', 'command_'))}
+        for row in rows[index + 1:end + 1]:
+            if row['source_frame'] != rows[index]['source_frame']:
+                raise ValueError('a live window has no future')
+            row.update(found)
 
 
 class LivePolicy:
