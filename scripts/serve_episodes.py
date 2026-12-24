@@ -33,7 +33,7 @@ from so101 import demo_recorder
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episode_client import NAME
 from so101.episodes import ArmPickler, ArmUnpickler, PreparedStart, Slot
-from so101.exchange import receive, send
+from so101.exchange import load, receive, remove, send
 from so101.trajectory_data import load_trajectory
 
 POLL, HISTORY, MOST_RESTARTS = .003, 4, 10
@@ -168,37 +168,42 @@ def work(args, arm, store, numbers):
             starts.popitem(last=False)
         return starts[name][1]
 
-    asked = {place.number: 0 for place in places}
-    for place in places:  # A successor continues where the numbering stands.
-        waiting = [int(path.stem.rsplit('-', 1)[1]) for path in args.exchange.glob(f'act-{place.number}-*.npz')]
-        asked[place.number] = min(waiting) if waiting else None
+    def waiting(slot):
+        """The number of the slot's latest request on disk, or None. A repeated delivery may have left an older one behind."""
+        return max((int(path.stem.rsplit('-', 1)[1]) for path in args.exchange.glob(f'act-{slot}-*.npz')), default=None)
+
+    asked = {place.number: waiting(place.number) for place in places}  # A successor continues where the numbering stands.
     while os.getppid() == parent:
         idle = True
         for place in places:
             number = asked[place.number]
             if number is None:
-                found = list(args.exchange.glob(f'act-{place.number}-*.npz'))
-                if not found:
+                number = asked[place.number] = waiting(place.number)
+                if number is None:
                     continue
-                number = asked[place.number] = int(found[0].stem.rsplit('-', 1)[1])
             path = args.exchange / f'act-{place.number}-{number}.npz'
             if not path.exists():
                 continue
             idle, taken = False, time.time()
-            queued, spent = taken - path.stat().st_mtime, place.busy
-            with np.load(path, allow_pickle=False) as saved:
-                info, targets = json.loads(str(saved['info'])), saved['targets'] if 'targets' in saved.files else None
-            reply, arrays = answer(place, info, targets, find, args.exchange / 'motion')
+            try:
+                queued = taken - path.stat().st_mtime
+            except OSError:
+                queued = 0.
+            spent, (info, arrays) = place.busy, load(path)
+            reply, arrays = answer(place, info, arrays.get('targets'), find, args.exchange / 'motion')
             # Where the time went: waiting for this process, stepping the physics, and handling altogether. The
             # rest of what the learner waits is the way through the folder.
             reply['server'] = dict(queued_s=queued, stepping_s=reply['ended'].get('busy_s', spent) - spent if 'ended' in reply else place.busy - (spent if 'episode' in info else 0.),
                                    handling_s=time.time() - taken)
-            path.unlink()  # Before the answer, which lets the learner ask again.
             send(args.exchange, f'seen-{place.number}-{number}', reply, **arrays)
+            remove(path)  # After the answer: if this process dies before it, its successor still finds the request.
             asked[place.number] = number + 1
             if 'ended' in reply:
-                with (args.exchange / f'episodes-{numbers[0]}.jsonl').open('a') as log:
-                    log.write(json.dumps(reply['ended']) + '\n')
+                try:
+                    with (args.exchange / f'episodes-{numbers[0]}.jsonl').open('a') as log:
+                        log.write(json.dumps(reply['ended']) + '\n')
+                except OSError as error:  # The learner has the outcome; a missing log line is no reason to lose the other slots.
+                    print(f'not logged: {error}', flush=True)
         if idle:
             time.sleep(POLL)
 
@@ -261,7 +266,10 @@ def main():
                         if restarts > MOST_RESTARTS:
                             raise RuntimeError('its processes keep dying')
                         workers[i] = fork(work, shares[i])
-                last = max([last, *(path.stat().st_mtime for path in args.exchange.glob('episodes-*.jsonl'))])
+                try:
+                    last = max([last, *(path.stat().st_mtime for path in args.exchange.glob('episodes-*.jsonl'))])
+                except OSError:
+                    pass  # The shared folder hesitated; look again in a moment.
                 if time.time() - last > args.idle_limit:
                     reason = 'idle limit'
                     break
