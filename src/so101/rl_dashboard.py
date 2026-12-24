@@ -27,7 +27,7 @@ from urllib.parse import urlsplit, parse_qs
 from so101.training_data_browser import TrainingDataBrowser
 from so101.lego_data_browser import LegoDataBrowser
 from so101.bucket_dashboard import BucketDashboard
-from so101.live_training_dashboard import live_training
+from so101.rl_training_dashboard import rl_training
 
 
 ASSETS = Path(__file__).with_name("dashboard")
@@ -579,9 +579,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
     status_path = status_file or root.resolve().parent / "status" / "status.json"
     assets = {
         "/": ("index.html", "text/html; charset=utf-8"),
-        "/live.js": ("live.js", "text/javascript; charset=utf-8"),
         "/live.css": ("live.css", "text/css; charset=utf-8"),
-        "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+        "/rl.js": ("rl.js", "text/javascript; charset=utf-8"),
+        "/rl.css": ("rl.css", "text/css; charset=utf-8"),
         "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
         "/data": ("data.html", "text/html; charset=utf-8"),
         "/data.js": ("data.js", "text/javascript; charset=utf-8"),
@@ -707,8 +707,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 except OSError as error:
                     LOGGER.exception("Cannot read training data")
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
-            elif path == "/api/live-training":
-                self.respond(200, live_training(root))
+            elif path == "/api/rl-training":
+                self.respond(200, rl_training(root))
             elif path == "/api/status":
                 if status_path.is_file():
                     try:

@@ -849,10 +849,10 @@ def test_prefixed_pages_assets_data_boundaries_and_migration_notice(tmp_path):
                 for target in ("/", "/status", "/review"):
                     assert f'href="/so101{target}"' in body
                 if route == "/so101/":
-                    assert 'id="validation"' in body and 'id="run-state"' in body
+                    assert 'id="rl-tests"' in body and 'src="/so101/rl.js"' in body
         with urlopen(origin + "/so101") as response:
             assert response.url == origin + "/so101/"
-        for asset in ("dashboard.js", "dashboard.css", "data.js", "data.css"):
+        for asset in ("rl.js", "rl.css", "dashboard.css", "data.js", "data.css", "api/rl-training"):
             with urlopen(origin + "/so101/" + asset) as response:
                 assert response.status == 200
         for route in ("/api/runs", "/", "/so101-other/api/runs", "/so101/api/data/unknown"):
