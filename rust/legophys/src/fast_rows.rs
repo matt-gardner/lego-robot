@@ -12,6 +12,10 @@ pub(crate) fn on() -> bool {
 
 type Six = [f64; 6];
 
+/// Rounds without progress after which a call gives up. On a pinched block of 0.1 to 5 g, 8 lost some pieces that
+/// friction holds easily and 12 none.
+const STUCK: usize = 16;
+
 struct Row {
     /// Per direction and body: weights of its speeds (velocity, spin); per body and direction: their change per unit
     /// impulse. Signs are those of the relative speed of body 1 against body 0.
@@ -29,6 +33,8 @@ struct Row {
     pair: [u32; 2],
     /// Skip marks: the last update was zero, and the versions of the bodies then.
     quiet: bool,
+    /// Set by `nudge`: the contact's impulse is out of date.
+    nudged: bool,
     seen: [u32; 2],
 }
 
@@ -53,17 +59,82 @@ fn six(a: V, b: V) -> Six {
 /// Repeated sweeps around the arm (LEGOPHYS_GRIP_LOCAL=N): after each sweep of all rows, the arm's own rows and every
 /// row of the bodies it touches are swept again, up to N - 1 times. A light piece between heavy jaws converges slowly
 /// and needs it; its contacts with the table and its neighbours must take part, or a push is solved against contacts
-/// that stand still.
+/// that stand still. The rounds carry momentum (nonsmooth nonlinear conjugate gradient, as in the sticking pass): each
+/// starts a step further along the way the last ones went, which takes far fewer rounds than repeating alone.
 pub(crate) struct Local<'a> {
     pub touched: &'a [bool],
-    /// While set, `extra` sweeps the arm's rows only.
-    pub arm_only: &'a std::cell::Cell<bool>,
+    /// What `extra` is asked to do.
+    pub ask: &'a std::cell::Cell<Ask>,
+    /// Impulses of the arm's rows, as `extra` leaves them after a round, or what it shall add.
+    pub arm: &'a std::cell::RefCell<Vec<V>>,
     pub rounds: usize,
     /// No further round once one changes no impulse by more than this.
     pub settled: f64,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Ask {
+    /// The usual sweep of everything that is not a contact row.
+    All,
+    /// Sweep the arm's rows only and report their impulses.
+    Arm,
+    /// Report them.
+    Report,
+    /// Add to them.
+    Add,
+}
+
+/// Momentum over the rounds of one call.
+#[derive(Default)]
+struct Momentum {
+    /// Impulses the last round started from, and the direction, for the arm's rows and then the contact rows.
+    from: Vec<V>,
+    along: Vec<V>,
+    size: f64,
+}
+
+impl Momentum {
+    /// Take note of where a round ended; returns whether to go further along, by `along`.
+    fn after(&mut self, now: &[V]) -> bool {
+        let size: f64 = now.iter().zip(&self.from).map(|(a, b)| (a - b).norm_squared()).sum();
+        let share = if self.size > 0. { size / self.size } else { 0. };
+        self.size = size;
+        let keep = if share > 1. { 0. } else { share };
+        for ((p, a), b) in self.along.iter_mut().zip(now).zip(&self.from) {
+            let step = a - b;
+            // A row that did not move has no way to follow.
+            *p = if step == V::zeros() { V::zeros() } else { *p * keep };
+        }
+        keep > 0.
+    }
+    /// The direction includes the round just noted from now on.
+    fn include(&mut self, now: &[V]) {
+        for ((p, a), b) in self.along.iter_mut().zip(now).zip(&mut self.from) {
+            let step = a - *b;
+            *b = a + *p;
+            *p += step;
+        }
+    }
+}
+
 impl Row {
+    /// Add to the impulse and to the speeds it causes, without applying the laws: an update must follow.
+    fn nudge(&mut self, by: &V, u: &mut [Six], version: &mut [u32], fixed: &[bool]) {
+        if *by == V::zeros() {
+            return;
+        }
+        let by = [by.x, by.y, by.z];
+        for (i, change) in self.pair.map(|i| i as usize).into_iter().zip(&self.change) {
+            if !fixed[i] {
+                add(&mut u[i], change, &by);
+                version[i] = version[i].wrapping_add(1);
+            }
+        }
+        (0..3).for_each(|k| self.impulse[k] += by[k]);
+        self.quiet = false;
+        self.nudged = true;
+    }
+
     /// One update; returns the squared impulse change, or None for a row that is left out because nothing changed.
     #[inline(always)]
     fn update(&mut self, c: &mut Contact, u: &mut [Six], version: &mut [u32], fixed: &[bool]) -> Option<f64> {
@@ -89,7 +160,7 @@ impl Row {
         };
         let delta = [by, next[1] - along1, next[2] - along2];
         self.quiet = delta == [0.; 3];
-        if !self.quiet {
+        if !self.quiet || std::mem::take(&mut self.nudged) {
             self.impulse = next;
             for (i, change) in [a, d].into_iter().zip(&self.change) {
                 if !fixed[i] {
@@ -157,6 +228,7 @@ pub(crate) fn sweeps(
                 friction: c.friction,
                 pair: [c.pair[0] as u32, c.pair[1] as u32],
                 quiet: false,
+                nudged: false,
                 seen: [0; 2],
             }
         })
@@ -170,6 +242,7 @@ pub(crate) fn sweeps(
         Some(l) => (0..rows.len()).filter(|&i| contacts[i].pair.iter().any(|&k| l.touched[k])).collect(),
         None => Vec::new(),
     };
+    let (mut going, mut now) = (Momentum::default(), Vec::new());
     for _ in 0..limit {
         done += 1;
         for (x, u) in b.iter_mut().zip(&u) {
@@ -189,21 +262,49 @@ pub(crate) fn sweeps(
         }
         if let Some(l) = &local {
             let touched = || (0..l.touched.len()).filter(|&i| l.touched[i]);
-            l.arm_only.set(true);
-            for _ in 1..l.rounds {
+            let mut ask = |what: Ask, b: &mut [Body], u: &mut [Six], version: &mut [u32], contacts: &[Contact]| {
+                l.ask.set(what);
                 touched().for_each(|i| put(&mut b[i], &u[i]));
-                let mut change = extra(b, contacts);
+                let change = extra(b, contacts);
                 touched().for_each(|i| take(&b[i], &mut u[i], &mut version[i]));
+                change
+            };
+            let gather = |rows: &[Row], now: &mut Vec<V>| {
+                now.clear();
+                now.extend_from_slice(&l.arm.borrow());
+                now.extend(near.iter().map(|&i| V::from(rows[i].impulse)));
+            };
+            ask(Ask::Report, b, &mut u, &mut version, contacts);
+            gather(&rows, &mut going.from);
+            going.along.clear();
+            going.along.resize(going.from.len(), V::zeros());
+            going.size = 0.;
+            let (mut best, mut since) = (f64::INFINITY, 0);
+            for round in 1..l.rounds {
+                let mut change = ask(Ask::Arm, b, &mut u, &mut version, contacts);
                 for &i in &near {
                     if let Some(x) = rows[i].update(&mut contacts[i], &mut u, &mut version, &fixed) {
                         change = change.max(x);
                     }
                 }
-                if change <= l.settled * l.settled {
+                // Between two laws (stick or slip) the rounds can go in circles; more of them would not help.
+                since = if change < 0.5 * best { 0 } else { since + 1 };
+                best = best.min(change);
+                if change <= l.settled * l.settled || since == STUCK || round + 1 == l.rounds {
                     break;
                 }
+                gather(&rows, &mut now);
+                if going.after(&now) {
+                    let arm = now.len() - near.len();
+                    l.arm.borrow_mut().copy_from_slice(&going.along[..arm]);
+                    ask(Ask::Add, b, &mut u, &mut version, contacts);
+                    for (&i, by) in near.iter().zip(&going.along[arm..]) {
+                        rows[i].nudge(by, &mut u, &mut version, &fixed);
+                    }
+                }
+                going.include(&now);
             }
-            l.arm_only.set(false);
+            l.ask.set(Ask::All);
         }
     }
     for (x, u) in b.iter_mut().zip(&u) {

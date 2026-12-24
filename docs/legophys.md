@@ -1291,11 +1291,12 @@ all of them.
 replaces `LEGOPHYS_GRIP_SWEEPS`. After each sweep of the pile, the arm's contacts
 and all contacts of the pieces it touches are swept again, up to N - 1 times or
 until a round changes no impulse by more than `LEGOPHYS_GRIP_SETTLED` (1e-2
-tested, default 1e-6, unit as for `LEGOPHYS_GRIP_TOL`). Sweeping the arm's
+tested, default 1e-6, unit as for `LEGOPHYS_GRIP_TOL`), or until 16 rounds bring
+no progress. The rounds carry momentum, which takes far fewer of them. Sweeping the arm's
 contacts alone solves a push against table and neighbour contacts that stand
 still, and moved some pushed pieces by 10 mm and more; it also still lost pieces
 below 1.5 g far under the friction limit. `tests/test_grip_limit.py` checks the
-limit on a pinched block from 0.2 to 150 g. A trusted but slow answer comes from
+limit on a pinched block from 0.1 to 150 g. A trusted but slow answer comes from
 `LEGOPHYS_SUBSTEP_SWEEPS=2048` (default 128).
 
 `LEGOPHYS_FAST_ROWS=1` (off by default; always on with rounds around the arm)

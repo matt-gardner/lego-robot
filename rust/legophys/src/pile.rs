@@ -3534,17 +3534,27 @@ fn advance_scene(
             // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
             // piece creeps out. Only these few rows need it.
             let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
-            let arm_only = std::cell::Cell::new(false);
+            let ask = std::cell::Cell::new(crate::fast_rows::Ask::All);
+            let arm_impulses = std::cell::RefCell::new(Vec::new());
             let rounds = crate::env_flag_usize("LEGOPHYS_GRIP_LOCAL").unwrap_or(1);
             let mut touched = Vec::new();
             if rounds > 1 {
                 touched = vec![false; bodies.len()];
                 r.mark_dynamic_contacts(&mut touched);
             }
-            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, arm_only: &arm_only, rounds, settled: grip_settled() });
+            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled() });
             crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
-                if arm_only.get() {
-                    return r.sweep(b);
+                match ask.get() {
+                    crate::fast_rows::Ask::All => {}
+                    crate::fast_rows::Ask::Add => {
+                        r.nudge(&arm_impulses.borrow(), b);
+                        return 0.;
+                    }
+                    what => {
+                        let change = if what == crate::fast_rows::Ask::Arm { r.sweep(b) } else { 0. };
+                        r.impulses(&mut arm_impulses.borrow_mut());
+                        return change;
+                    }
                 }
                 let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
                 for _ in 0..grip_sweeps {

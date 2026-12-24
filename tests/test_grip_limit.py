@@ -21,7 +21,7 @@ def lift(friction, grams):
     return json.loads(result.stdout)
 
 
-@pytest.mark.parametrize('friction, grams', [(1, .2), (1, .5), (1, 1.06), (1, 1.45), (1, 5), (.02, .5), (.02, 1.06), (.02, 5), (.02, 145)])
+@pytest.mark.parametrize('friction, grams', [(1, .1), (1, .2), (1, .5), (1, .8), (1, 1.06), (1, 1.45), (1, 5), (.1, .4), (.02, .2), (.02, .7), (.02, 1.06), (.02, 5), (.02, 145)])
 def test_holds_below_the_friction_limit(friction, grams):
     result = lift(friction, grams)
     assert result['weight_over_capacity'] < 1 and not result['jumps'], result
