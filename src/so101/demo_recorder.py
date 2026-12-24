@@ -28,9 +28,12 @@ from so101.arm_planner import CLOSED, TABLE_Z, rotation
 ENGINES = {
     'ca0b69a5dedae1eed54a321e10eb8c156321d976acf3bacc461544941538e042': dict(commit='ec70a6fd', defaults={'LEGOPHYS_STICK_DESAXCE': '30'}),
     '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4': dict(commit='524e0526', defaults={'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0'}),
+    '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c': dict(commit='1ad46b53', defaults={
+        'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1'}),
 }
-ENGINE_SHA256 = '0728273d5749866f45fc11df1e8f5f04d98d6f273795176703864611f0ca79b4'  # The build for new recordings.
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1'}
+ENGINE_SHA256 = '1a5213642243c8cd132dde06c2a1a81cc3159151532f574b2e55feb263574f6c'  # The build for new recordings.
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
+                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '4'}
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 APPROACH_SPEED = .6  # Radians a second, on average, of the busiest joint when an approach starts near the piece.
@@ -168,11 +171,20 @@ class Recorder:
         if tick * DT >= len(self.observations) / FPS - 1e-9:
             self.observations.append((tick * DT, self.phase, self.q[-1], self.world.arm_poses(), self.world.poses()))
 
-    def _impulses(self, partner, name):
-        for row in self.world.impulse_ledger(body_id=self.target + 1)['last_native_interval']['pairs']:
-            for me, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
-                if row[me]['kind'] == 'pile' and row[me].get('body_id') == self.target + 1 and row[other]['kind'] == partner:
-                    yield row[other].get('link_id'), sign * np.asarray(row[name])
+    def _contacts(self):
+        """``(contacts, gravity)`` of the target in the last tick: ``(kind, id, impulse, normal impulse)`` on it from each neighbour, and its own weight's impulse."""
+        me = self.target + 1
+        if hasattr(self.world, 'last_contact_impulses'):  # From engine 0.6.21 on, and far quicker.
+            rows, gravity = self.world.last_contact_impulses(me) or ((), (0., 0., 0.))
+            return [(kind, body, *((-1 if first else 1) * np.asarray(v) for v in impulses)) for first, kind, body, *impulses in rows], np.asarray(gravity)
+        last, found = self.world.impulse_ledger(body_id=me)['last_native_interval'], []
+        for row in last['pairs']:
+            for mine, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
+                if row[mine]['kind'] == 'pile' and row[mine].get('body_id') == me:
+                    kind = row[other]['kind']
+                    found.append((kind, row[other].get('link_id' if kind == 'arm' else 'body_id'),
+                                  *(sign * np.asarray(row[name]) for name in ('impulse_on_b_world_ns', 'normal_impulse_on_b_world_ns'))))
+        return found, sum((np.asarray(row['impulse_world_ns']) for row in last['gravity']), np.zeros(3))
 
     def new_hold(self):
         """Forget what earlier ``hold`` ticks measured."""
@@ -184,19 +196,15 @@ class Recorder:
         Forces show this where ``current_contacts`` cannot: that lists overlapping pieces only, and a piece at rest
         usually keeps a hair of clearance. A piece riding on the held one, or lifted along with it, is no support.
         """
-        me, poses, links, up = self.target + 1, self.world.poses(), set(), 0.
-        last = self.world.impulse_ledger(body_id=me)['last_native_interval']
-        for row in last['pairs']:
-            for mine, other, sign in (('a', 'b', -1), ('b', 'a', 1)):
-                if row[mine]['kind'] != 'pile' or row[mine].get('body_id') != me:
-                    continue
-                kind, body = row[other]['kind'], row[other].get('body_id')
-                if kind == 'arm':
-                    if np.any(row['normal_impulse_on_b_world_ns']):
-                        links.add(row[other].get('link_id'))
-                elif kind == 'static' or poses[body - 1][2] - self.start[body - 1][2] < .01:
-                    up += sign * row['impulse_on_b_world_ns'][2]
-        weight = -sum(row['impulse_world_ns'][2] for row in last['gravity'])
+        poses, links, up = self.world.poses(), set(), 0.
+        contacts, gravity = self._contacts()
+        for kind, body, impulse, normal in contacts:
+            if kind == 'arm':
+                if np.any(normal):
+                    links.add(body)
+            elif kind == 'static' or poses[body - 1][2] - self.start[body - 1][2] < .01:
+                up += impulse[2]
+        weight = -gravity[2]
         return links, up / weight if weight else math.inf
 
     def _measure(self):
@@ -207,8 +215,8 @@ class Recorder:
         if self.command == 'push' and {4, 5} <= self.touching:
             # Two closed jaws may press one face together; a pinch needs opposing forces.
             force = {4: np.zeros(3), 5: np.zeros(3)}
-            for link, impulse in self._impulses('arm', 'normal_impulse_on_b_world_ns'):
-                if link in force:
+            for kind, link, _, impulse in self._contacts()[0]:
+                if kind == 'arm' and link in force:
                     force[link] = force[link] + impulse
             a, b = (np.linalg.norm(force[link]) for link in (4, 5))
             self.pinched += min(a, b) > 1e-7 and force[4] @ force[5] < -.3 * a * b
@@ -219,7 +227,7 @@ class Recorder:
             self.held_ticks += 1
             self.least_rise = min(self.least_rise, self.world.poses()[self.target][2] - self.start[self.target][2])
         if self.command == 'place' and self.phase == 'rest':
-            self.support.append(sum(v[2] for _, v in self._impulses('static', 'impulse_on_b_world_ns')))
+            self.support.append(sum(impulse[2] for kind, _, impulse, _ in self._contacts()[0] if kind == 'static'))
 
     def tick(self):
         gravity, stiffness = self.world.arm_gravity_torque(self.request.tolist())

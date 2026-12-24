@@ -1,6 +1,6 @@
 """Stepping behind test_rest_reuse.py; the engine reads its settings once, so every setting needs its own process.
 
-usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES   (settings from the environment; prints JSON)
+usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES | resume | impulses | slide SHARE   (settings from the environment; prints JSON)
 """
 import copy
 import hashlib
@@ -85,6 +85,63 @@ def sequence(names):
     return dict(digest=digest.hexdigest())
 
 
+def resume():
+    """Save while the jaws close and while they lift; go on, then again from the save in a new and in a used world."""
+    schedule, out = FIXTURE['schedule'], []
+    world = build()
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 1]], hashlib.sha256())
+    for stages in ([(schedule[CLOSING + 1][0], 60)], [(goal, 3) for goal, _ in schedule[CLOSING + 2:CLOSING + 40]]):
+        saved, fresh = world.save(), legophys.World.restore(world.save())
+        digests = [hashlib.sha256() for _ in range(3)]
+        run(world, stages, digests[0])
+        run(fresh, stages, digests[1])
+        fresh.reset(saved)
+        run(fresh, stages, digests[2])
+        out.append([d.hexdigest() for d in digests])
+    return out
+
+
+def impulses():
+    """Every body's contacts by `last_contact_impulses` and by the full ledger, while a piece is gripped and lifted."""
+    world, schedule = build(), FIXTURE['schedule']
+    world.configure_impulse_ledger()
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 1]], hashlib.sha256())
+    different, kinds = 0, set()
+    for goal in [schedule[CLOSING + 1][0]] * 20 + [goal for goal, _ in schedule[CLOSING + 2:CLOSING + 22]]:
+        run(world, [(goal, 1)], hashlib.sha256())
+        for body in range(1, len(world.poses()) + 1):
+            last = world.impulse_ledger(body_id=body)['last_native_interval']
+            rows = []
+            for row in last['pairs']:
+                mine = row['a']['body_id'] == body
+                other = row['b' if mine else 'a']
+                rows.append((mine, other['kind'], other['link_id'] if other['kind'] == 'arm' else other['body_id'], row['impulse_on_b_world_ns'], row['normal_impulse_on_b_world_ns']))
+                kinds.add(other['kind'])
+            contacts, gravity = world.last_contact_impulses(body)
+            different += [tuple(row) for row in contacts] != rows or [gravity] != [row['impulse_world_ns'] for row in last['gravity']]
+    return dict(different=different, kinds=sorted(kinds))
+
+
+def slide(share):
+    """A block for one second on a slope at ``share`` of the friction limit (coefficient 1): distance slid."""
+    sys.path.insert(0, str(Path(__file__).parents[1] / 'rust/legophys/fasttests'))
+    from lp_scene import G, box, quat_axis  # Needs scipy, which the other cases do not.
+
+    theta = np.arctan(share)
+    normal, down = np.array([-np.sin(theta), 0, np.cos(theta)]), -np.array([np.cos(theta), 0, np.sin(theta)])
+    surface, half, quat = np.array([.25, .1, .08]), [.008, .008, .0048], quat_axis([0, 1, 0], -theta)
+    description = json.loads(FIXTURE['compiled']['description'])
+    description['dt'] = .002
+    description['fixed'].append(dict(kind='box', pose=dict(xyz=(surface - .01 * normal).tolist(), quat=[float(q) for q in quat]), size=[.08, .04, .01], vertices=[]))
+    world = legophys.World.from_compiled(FIXTURE['compiled']['xml'], json.dumps(description))
+    world.control(world.joints())
+    world.add_catalog_part(json.dumps(box('block', half, friction=.5)), (surface + (half[2] + 1e-7) * normal).tolist(), quat)
+    start = np.asarray(world.poses())[-1, :3]
+    world.step(500)
+    return dict(moved_mm=float((np.asarray(world.poses())[-1, :3] - start) @ down) * 1e3, counts=world.rest_counts(),
+                textbook_mm=max(0., .5 * G * (np.sin(theta) - np.cos(theta))) * 1e3)
+
+
 if __name__ == '__main__':
     what, *values = sys.argv[1:]
-    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence)[what](*values)))
+    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, impulses=impulses, slide=lambda share: slide(float(share)))[what](*values)))

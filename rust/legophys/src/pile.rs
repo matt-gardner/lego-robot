@@ -687,6 +687,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
     }
 }
 mod rest;
+mod still;
 #[cfg(all(feature = "python", not(test)))]
 mod python;
 #[cfg(all(feature = "python", test))]
@@ -2429,8 +2430,6 @@ pub(crate) fn arm_solver_steps(robot: &arm::coupled::Robot, catalog_parts: bool)
 }
 
 thread_local! {
-    /// B: bounded-safety F4 latch (pairs currently being depenetrated); see LEGOPHYS_PROJ_SAFETY_UM.
-    static SAFETY_LATCH: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = std::cell::RefCell::new(std::collections::HashSet::new());
     /// Initial-state repair pass in progress (see `repair_initial_overlaps`).
     static INITIAL_REPAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Pairs repaired by the current pass: (a, b, depth mm before).
@@ -2743,6 +2742,11 @@ fn advance_scene(
     times[0] = timing.elapsed().as_secs_f64();
     drop(bounds_span);
     let mut candidate_pairs = 0usize;
+    // LEGOPHYS_STILL_PAIRS (still.rs); a second pass with predicted motion looks at every pair.
+    let still_on = speculative && still::on();
+    let mut still_pairs = if still_on { rest::take_pairs() } else { Default::default() };
+    still_pairs.keep(cache);
+    let slow = if still_on && CC1_HINT.with(|h| h.borrow().is_none()) { still::slow(bodies) } else { vec![false; bodies.len()] };
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
@@ -2770,6 +2774,11 @@ fn advance_scene(
             }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
+            let witnesses_before = spin_witnesses.len();
+            let kept = if slow[a] && slow[b] { still_pairs.reuse((a, b), pair, poses, prediction) } else { None };
+            if let Some(added) = kept {
+                spin_witnesses.extend(std::iter::repeat((a, b)).take(added));
+            } else {
             let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
             let fn_old = if speculative && crate::face_normal::enabled() { pair.manifolds.clone() } else { Vec::new() };
             pair.update_with(
@@ -2980,7 +2989,6 @@ fn advance_scene(
                     }
                 }
             }
-            let _rows_span = np_::Span::new(np_::ROWS);
             if speculative && prediction > 0.02 {
                 // T1v: speculative rows at partner vertices within the swept
                 // band that parry's feature-based manifold leaves out
@@ -2996,6 +3004,11 @@ fn advance_scene(
                     spin_witnesses.push((a, b));
                 }
             }
+            if still_on {
+                still_pairs.found((a, b), pair, poses, prediction, spin_witnesses.len() - witnesses_before);
+            }
+            }
+            let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
             let proj_first = projections.len();
             let mut pair_prev: Vec<V> = Vec::new();
@@ -3246,6 +3259,9 @@ fn advance_scene(
         curved_rows = order.iter().map(|&i| curved_rows[i]).collect();
     }
     let mut turns = vec![V::zeros(); poses.len()];
+    if still_on {
+        rest::put_pairs(still_pairs);
+    }
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
     let repairing = INITIAL_REPAIR.with(|r| r.get());
@@ -3291,8 +3307,7 @@ fn advance_scene(
                 // (normal F4 target, down to the skin) until it is back within the skin; pairs
                 // that never exceed s are never projected.
                 let full = std::env::var_os("LEGOPHYS_PROJ_SAFETY_NOLATCH").is_none();
-                SAFETY_LATCH.with(|l| {
-                    let mut l = l.borrow_mut();
+                rest::with_deep(|l| {
                     let mut deep_now = std::collections::HashSet::new();
                     for p in projections.iter() {
                         let depth = p.2.norm() / 0.3 + 0.005;
@@ -3501,9 +3516,20 @@ fn advance_scene(
             // The pile at rest used to keep the solver sweeping to its limit; without it a gripped or pushed group would
             // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps.
             let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { 0. } else { 1e-6 };
+            // LEGOPHYS_GRIP_SWEEPS=N: the arm's own contacts are swept N times per sweep of the pile. A gram held
+            // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
+            // piece creeps out. Only these few rows need it.
+            let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
             solve_with(bodies, solving, per, tolerance, true, |b, c| {
-                let roll = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
-                roll.max(r.sweep(b))
+                let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
+                for _ in 0..grip_sweeps {
+                    let change = r.sweep(b);
+                    largest = largest.max(change);
+                    if change <= 1e-12 {
+                        break;
+                    }
+                }
+                largest
             });
             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
             if let Some(mut p) = plan {
