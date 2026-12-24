@@ -110,6 +110,22 @@ def test_pieces_walls_table_and_camera_are_kept_clear(robot, monkeypatch):
     assert REASONS[5] in {why for _, why in tries(low, robot, [85, 88, 90], 20)}
 
 
+def test_a_start_beside_the_path_has_the_asked_size_or_a_reason(robot):
+    from so101.off_path import beside_path
+
+    recording = Recording(robot)
+    for size in (.005, .01, .02):
+        change, why = beside_path(recording, 60, size, 3, robot=robot)
+        assert why is None and change[4] == change[5] == 0
+        q = recording['joint_positions_rad'][60]
+        assert abs(np.linalg.norm(robot.hand(q + change) - robot.hand(q)) - size) <= .001
+        assert np.array_equal(change, beside_path(recording, 60, size, 3, robot=robot)[0])
+    assert beside_path(recording, 155, .01, 3, robot=robot) == (None, REASONS[0])  # The jaws are closing.
+    assert beside_path(recording, 5, .01, 3, robot=robot) == (None, REASONS[0])  # No time to get there.
+    recording.static_boxes = [[robot.hand(recording['joint_positions_rad'][60]).tolist(), [.05, .05, .05], [1, 0, 0, 0]]]
+    assert beside_path(recording, 60, .01, 3, robot=robot) == (None, REASONS[6])
+
+
 def test_a_seed_repeats_and_another_differs(robot):
     recording = Recording(robot)
     one, again, other = (shift_window(recording, 40, seed, robot)[0] for seed in (5, 5, 6))
