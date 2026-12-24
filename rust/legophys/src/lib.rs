@@ -64,7 +64,7 @@ const CONFIG_KEYS: &[&str] = &[
     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
     "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
-    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS",
+    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL",
 ];
 
 static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -556,9 +556,41 @@ fn stick_first(
     let stage_t0 = std::time::Instant::now();
     let mut stg = [0f64; 8];
     let nb = b.len();
+    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
+    // Islands of non-fixed bodies (fixed for the whole call).
+    let mut parent: Vec<usize> = (0..nb).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for c in contacts.iter() {
+        let [a, d] = c.pair;
+        if !fixed[a] && !fixed[d] {
+            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
+            parent[ra] = rd;
+        }
+    }
+    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
+    let mut excluded_root = vec![false; nb];
+    for (i, &x) in exclude.iter().enumerate().take(nb) {
+        if x && !fixed[i] {
+            excluded_root[root[i]] = true;
+        }
+    }
+    // An excluded island always keeps its PGS result, whatever comes out below: with no other island there is nothing
+    // to find out. (Every group the arm touches is excluded, and it is usually the only one left to solve.)
+    let decided = |c: &Contact| {
+        let owner = if !fixed[c.pair[0]] { c.pair[0] } else { c.pair[1] };
+        fixed[owner] || excluded_root[root[owner]]
+    };
+    if !collapse_on() && !diag && contacts.iter().all(decided) {
+        return;
+    }
     let saved_b: Vec<(V, V)> = b.iter().map(|x| (x.velocity, x.spin)).collect();
     let saved_c: Vec<V> = contacts.iter().map(|c| c.impulse).collect();
-    let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia.iter().all(|e| *e == 0.)).collect();
     // Per-row local basis and safe block step 1/lambda_max(B'KB).
     let rows: Vec<([V; 3], f64)> = contacts
         .iter()
@@ -600,29 +632,6 @@ fn stick_first(
         bs[0] * l.x + bs[1] * l.y + bs[2] * l.z
     };
     let mut sweeps = 0;
-    // Islands of non-fixed bodies (fixed for the whole call).
-    let mut parent: Vec<usize> = (0..nb).collect();
-    fn find(p: &mut [usize], mut x: usize) -> usize {
-        while p[x] != x {
-            p[x] = p[p[x]];
-            x = p[x];
-        }
-        x
-    }
-    for c in contacts.iter() {
-        let [a, d] = c.pair;
-        if !fixed[a] && !fixed[d] {
-            let (ra, rd) = (find(&mut parent, a), find(&mut parent, d));
-            parent[ra] = rd;
-        }
-    }
-    let root: Vec<usize> = (0..nb).map(|i| find(&mut parent, i)).collect();
-    let mut excluded_root = vec![false; nb];
-    for (i, &x) in exclude.iter().enumerate().take(nb) {
-        if x && !fixed[i] {
-            excluded_root[root[i]] = true;
-        }
-    }
     // perf (LEGOPHYS_STICK_SKIP_CERTIFIED=1): an island the exact path certified on the previous solve, with the
     // same body set and row signature, skips the iterative CCP sweeps and goes straight to the exact path.
     let skip_on = exact_on() && exact_this_substep() && crate::env_on("LEGOPHYS_STICK_SKIP_CERTIFIED");

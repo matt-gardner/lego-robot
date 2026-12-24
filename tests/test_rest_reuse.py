@@ -12,8 +12,8 @@ if not hasattr(legophys.World, 'rest_counts'):
     pytest.skip('needs legophys 0.6.20 or later', allow_module_level=True)
 
 
-# Needs 0.6.21; earlier engines ignore these.
-STILL = dict(LEGOPHYS_STILL_PAIRS='1', LEGOPHYS_REST_LIMIT='1e-3', LEGOPHYS_GRIP_SWEEPS='4')
+# Needs 0.6.21 (the last one 0.6.22); earlier engines ignore these.
+STILL = dict(LEGOPHYS_STILL_PAIRS='1', LEGOPHYS_REST_LIMIT='1e-3', LEGOPHYS_GRIP_SWEEPS='4', LEGOPHYS_GRIP_TOL='1e-3')
 needs_still = pytest.mark.skipif(tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('.'))) < (0, 6, 21), reason='needs legophys 0.6.21 or later')
 
 

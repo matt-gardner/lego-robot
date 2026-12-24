@@ -14,7 +14,7 @@ pytest.importorskip('scipy')
 from recorder_checks import ROBOT, WHEELS, arm  # noqa: F401
 from so101.episode_client import EpisodeClient
 from so101.policy_trial import RecordedPlayer
-from test_episodes import LATE, recordings  # noqa: F401
+from episode_checks import LATE, recordings  # noqa: F401
 
 SCRIPT = Path(__file__).parents[1] / 'scripts/serve_episodes.py'
 RUN = '''

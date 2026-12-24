@@ -1,4 +1,4 @@
-"""Runs recorder_checks.py in a process of its own.
+"""Runs recorder_checks.py, episode_checks.py and episode_server_checks.py, each in a process of its own.
 
 The physics engine fixes its settings when it is first imported, and other tests in this suite import it with
 different ones. For one check: python -m pytest tests/recorder_checks.py -k NAME
@@ -11,15 +11,16 @@ import sys
 
 import pytest
 
-CHECKS = Path(__file__).with_name('recorder_checks.py')
+FOLDER = Path(__file__).parent
 
 
-def test_recorder_checks_pass_in_their_own_process():
+@pytest.mark.parametrize('name', ('recorder_checks', 'episode_checks', 'episode_server_checks'))
+def test_checks_pass_in_their_own_process(name):
     environment = {name: value for name, value in os.environ.items() if not name.startswith(('LEGOPHYS_', 'PYTEST_'))}
-    environment['PYTHONPATH'] = os.pathsep.join([str(CHECKS.parents[1] / 'src'), environment.get('PYTHONPATH', '')])
-    result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-rs', '-p', 'no:cacheprovider', str(CHECKS)],
-                            capture_output=True, text=True, env=environment, cwd=CHECKS.parents[1])
+    environment['PYTHONPATH'] = os.pathsep.join([str(FOLDER.parent / 'src'), environment.get('PYTHONPATH', '')])
+    result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-rs', '-p', 'no:cacheprovider', str(FOLDER / f'{name}.py')],
+                            capture_output=True, text=True, env=environment, cwd=FOLDER.parent)
     assert result.returncode == 0, result.stdout + result.stderr
     print(result.stdout)
     if skipped := re.search(r'(\d+) skipped', result.stdout):
-        pytest.skip(f'{skipped[0]} without the pinned engine or robot model; the other recorder checks passed')
+        pytest.skip(f'{skipped[0]} without the pinned engine, robot model or camera; the other checks passed')
