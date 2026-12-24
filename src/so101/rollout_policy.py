@@ -200,8 +200,9 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                         episode.decisions[-1]['rows'] = int(np.clip(done, 1, ROWS))
                     del running[place]
                     if info.get('episode') is None:
-                        if place in reserved:  # It was promised to this slot and did not begin.
-                            raise RuntimeError(f'{reserved[place].name} did not begin')
+                        if place in reserved:  # Promised to this slot, whose process was lost meanwhile. It begins anew.
+                            running[place] = reserved.pop(place)
+                            client.begin(slot, running[place].name, running[place].start, running[place].keep_motion)
                         continue
                     episode = running[place] = reserved.pop(place)
                 if info['episode'] != episode.name:

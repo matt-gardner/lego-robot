@@ -15,7 +15,8 @@ LIMITS = np.tile([-2., 2.], (6, 1))
 class Server:
     """Stands in for an episode server: episode n of start s ends after ``length[s]`` chunks, 5 frames into the last."""
 
-    def __init__(self, length, slots, lag=lambda slot: 0, fail=()):
+    def __init__(self, length, slots, lag=lambda slot: 0, fail=(), lose=()):
+        self.lose = lose
         self.length, self.lag, self.fail, self.running, self.open, self.begun, self.acts = length, lag, fail, {}, {}, [], []
         self.info = dict(slots=slots)
 
@@ -35,6 +36,8 @@ class Server:
             if episode not in self.fail:
                 arrays['final_time_s'] = np.array([1 + ((now[2] - 1) * (ROWS - 1) + 5) / 30])
             del self.running[slot]
+            if episode in self.lose:  # As after the loss of the server's process: an error, and the promised one does not begin.
+                then = None
             if then:
                 self.running[slot] = [*then[:2], 0]
                 self.begun.append(then[0])
@@ -112,6 +115,12 @@ def test_an_error_is_no_outcome_and_samples_are_kept_only_for_learning():
     assert [episode.success for episode in episodes] == [False, True, True, False, None, True]
     assert all('sample' in row for episode in episodes for row in episode.decisions)
     assert not any('sample' in row for episode in run([Server(dict(good=2, bad=2), 3)], count=6)[0] for row in episode.decisions)
+
+
+def test_a_lost_server_process_costs_only_the_episode_that_ran_in_it():
+    server = Server(dict(good=2, bad=2), 3, fail=('e4', 'e9'), lose=('e4', 'e9'))
+    episodes, _, _ = run([server], count=20)
+    assert [episode.name for episode in episodes if episode.success is None] == ['e4', 'e9'] and sorted(server.begun) == sorted(f'e{i}' for i in range(20))
 
 
 def test_a_silent_server_is_noticed():
