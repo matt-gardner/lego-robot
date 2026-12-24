@@ -18,6 +18,19 @@ STILL, SAME_RISE, MOST_RISE = .002, .008, .020  # Metres: the piece has not move
 LOW, BESIDE = .030, .015  # Metres above the grasp, and level distance from it.
 MOMENTS = {'hovering': 5, 'late': 4, 'close and lift': 1, 'early': 1}  # The most from one attempt. The loader draws from each by a fixed share.
 DIFFERS = 'nearly the same hand, clearly different answer'
+# Degrees, for the five arm joints: the usual change of a target since the last one applied before a decision, by its row in
+# a plan. Training divides by it, so an answer many times as large would outweigh all others.
+SPREAD_ROWS = 0, 1, 4, 9, 14, 29, 49
+SPREADS = np.array([(.25, 1.66, 1.41, .29, .25), (.54, 1.65, 1.51, 1.12, .76), (2.1, 1.8, 2.1, 3.8, 2.9), (4.8, 2.5, 3.4, 8.4, 6.5), (7.5, 3.5, 4.8, 13., 10.), (15., 6.6, 9., 26., 21.), (24., 9.9, 13.7, 40., 32.)])
+MOST_SPREADS = 6.
+FARTHEST_ORDER = 1.5 * np.array([9., 7., 6., 9., 28.])  # Degrees that the target may be ahead of the joints; recordings stay within two thirds of it.
+
+
+def spreads(targets, before):
+    """The largest change of a target, in usual ones. ``targets`` are a plan's rows and ``before`` the target last applied, in radians."""
+    rows = np.asarray(targets, float)[:50, :5]
+    usual = np.stack([np.interp(np.arange(len(rows)), SPREAD_ROWS, joint) for joint in SPREADS.T], 1)
+    return float((np.abs(np.degrees(rows - np.asarray(before, float)[:5])) / usual).max())
 
 
 def degrees_between(a, b):
@@ -56,6 +69,8 @@ def describe(result, kept):
             name=row['name'], decision=k, kind=row['kind'], stage=row['stage'], moved=row['moved_mm'] / 1e3, hand=hand, grasp=grasp, saved=row.get('saved'),
             moment=moment(row, -away[2], float(np.hypot(*away[:2]))), over=float(-away[2]), beside=float(np.hypot(*away[:2])), rise=float(way[:, 2].max() - way[0, 2]),
             reach=float(np.hypot(*ended[:2])), side=float(np.degrees(np.arctan2(away[1], away[0]) - np.arctan2(hand[1], hand[0])) % 360),
+            spreads=spreads(kept[f'planner_{k}'], kept[f'applied_before_{k}']),
+            order_ahead=float((np.abs(np.degrees(kept[f'applied_before_{k}'] - kept[f'joints_{k}'][0])[:5]) / FARTHEST_ORDER).max()),
             frames=len(sites), first_choice=grasp is None or near(first, grasp, SAME_GRASP), apart=row.get('mm_end')))
     return found
 
@@ -79,6 +94,10 @@ def choose(rows, moments=MOMENTS):
         why = None
         if row['frames'] < FRAMES:
             why = 'too short'
+        elif row['order_ahead'] > 1:
+            why = 'the order was too far ahead of the hand'
+        elif row['spreads'] > MOST_SPREADS:
+            why = 'the answer changes too abruptly'
         elif not row['first_choice']:
             why = 'the nearest grasp failed, a clearly different one was used'
         elif row['kind'] != 'straight' and row['rise'] > MOST_RISE:

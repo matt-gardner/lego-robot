@@ -76,6 +76,8 @@ def judged(row, going, arm):
     """The row as so101.correction_selection describes it, from the motion in memory."""
     rows = going.recorder.observations[going.seen - 1:]
     kept = {f"site_{row['decision']}": np.array([arm.site(r[2])[:3] for r in rows]), f"phase_{row['decision']}": np.array([r[1] for r in rows]),
+            f"joints_{row['decision']}": np.array([r[2] for r in rows[:1]], float), f"planner_{row['decision']}": at_frames(going.recorder.requested, row['tick']),
+            f"applied_before_{row['decision']}": np.asarray(going.recorder.applied[row['tick'] - 1]),
             f"arm_poses_{row['decision']}": np.array([r[3] for r in rows[:1]], float)}
     return describe(dict(decisions=[row]), kept)
 

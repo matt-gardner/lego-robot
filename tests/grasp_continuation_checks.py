@@ -104,6 +104,24 @@ def test_low_beside_the_piece_it_hardly_rises(arm):
         assert max(arm.site(q)[2] for q in way[::25]) < .014 + report['bend_mm'] / 1e3 + .003 and report['bend_mm'] <= 10
 
 
+def test_a_stuck_hand_starts_from_where_it_is_and_not_from_its_order(arm):
+    here, ordered, pile = hand(arm, .2, .03, .02), hand(arm, .2, .09, .02), [PILE[0], [.2, -.12, REST, *FLAT]]
+
+    def begin():
+        """Something held the hand up while its order went on."""
+        episode = Episode(arm, pile, here)
+        episode.demo.recorder.hold(.2)
+        episode.demo.recorder.request = ordered.copy()
+        return episode
+    assert continuation.is_stuck(begin().demo.recorder, arm)
+    *_, (report, going) = continuation.corrections(begin, arm.site(here))
+    way = [arm.site(q)[1] for q in going.recorder.q[going.from_tick:][:round((report['way_s'] + continuation.LET_UP_S) / DT):10]]
+    assert report['success'] and max(way) < .07  # Nothing holds this one in truth, so it starts toward its order before that is back.
+    moving = Episode(arm, pile, hand(arm, .2, .08, .05))
+    moving.demo.recorder.move([here], .6, stop=lambda: len(moving.demo.recorder.requested) >= 1000)
+    assert not continuation.is_stuck(moving.demo.recorder, arm)  # It only trails.
+
+
 def test_a_hand_that_touches_a_piece_moves_as_little_as_needed(arm):
     down = hand(arm, .2, 0., .006)
     down[5] = planner.CLOSED + .35

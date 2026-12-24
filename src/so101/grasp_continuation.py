@@ -13,6 +13,9 @@ near the piece and moving. ``corrections`` offers ways to go on, nearest first:
 Of the possible grasps the one nearest to where the other hand was heading comes first (for a small move: nearest to
 where the hand is), because a different grasp is not a wrong one. Whether a way works is decided by carrying it out in
 the engine, with the recorder's own check.
+
+Everything starts from where the hand is. Where something holds it up and its order has run ahead, the order comes back
+first (``let_up``); otherwise the hand would jump to that order as soon as it is free.
 """
 import math
 
@@ -38,6 +41,7 @@ LEAST_S = .35  # For one leg of the way.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
+STUCK, TRAILS_S, LET_UP_S = .008, .2, .3  # Metres and seconds that a free hand may be behind its order, and seconds to take an order back.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 
@@ -244,7 +248,16 @@ class Continuation:
         told = np.asarray(self.recorder.requested[-frame - 1:], float)
         self.speed = (told[-1] - told[0]) / ((len(told) - 1) * DT) if len(told) > 1 else np.zeros(6)
         self.touches = arm_touches(self.recorder.world)
+        self.stuck = is_stuck(self.recorder, self.arm)
         self.pressed = pressed
+
+    def let_up(self):
+        """Stop pushing: bring the order back to where the hand really is, and plan from there."""
+        if self.stuck:
+            recorder = self.recorder
+            recorder.move([np.r_[np.asarray(demo_joints(self.demo), float)[:5], recorder.request[5]]], LET_UP_S)
+            recorder.request = np.r_[np.asarray(demo_joints(self.demo), float)[:5], recorder.request[5]]
+            self.speed, self.stuck = np.zeros(6), False
 
     def surrounds(self):
         """Whether the jaws would meet the piece if they closed right here."""
@@ -364,6 +377,7 @@ class Continuation:
             if kind == 'carry on':
                 demo.pick = self.carry_on  # The piece's rise is still measured from where the attempt found it.
             else:
+                self.let_up()
                 if kind == 'back up':
                     report['back_up_mm'] = height * 1e3
                     self.let_go(height)
@@ -390,6 +404,15 @@ class Continuation:
         return report
 
 
+def is_stuck(recorder, arm):
+    """Whether something holds the hand up: it is told to be clearly elsewhere, farther than a hand trails that moves this fast.
+
+    A policy may go on ordering the hand farther and farther away while it cannot move.
+    """
+    told, before, now = (arm.site(q)[:3] for q in (recorder.request, recorder.q[-min(len(recorder.q), round(.05 / DT))], recorder.q[-1]))
+    return bool(np.linalg.norm(told - now) > STUCK + TRAILS_S * np.linalg.norm(now - before) / .05)
+
+
 def arm_touches(world):
     """The pieces that the arm touches right now."""
     return sorted({int(body) - 1 for _, body, *_ in world.current_arm_contacts() if body > 0})
@@ -411,6 +434,7 @@ def small_move(begin, toward, pressed):
     than its length with pushing are still worth trying.
     """
     first = Continuation(begin(), toward, pressed)
+    first.let_up()
     first.loosen()
     first.look()
     best, failed, tried = None, [], 0
