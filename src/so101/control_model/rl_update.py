@@ -10,6 +10,7 @@ ones cannot have changed what happened, and leaving them out is exact.
 from dataclasses import dataclass
 import copy
 import math
+import time
 
 import numpy as np
 import torch
@@ -180,16 +181,18 @@ class Learner:
             return dict(report, why='no group had both successes and failures')
         episodes = sum(int(bool(value)) for some in values for value in some)
         self.optimizer.zero_grad(set_to_none=True)
-        loss, before = 0., []
+        loss, before, clock = 0., [], [time.perf_counter()]
         for velocity, path, steps, advantage in self._batches(rows, noise_scale):
             part, _, found = policy_backward(velocity, path, steps, None, advantage, self.clip, 1 / episodes)
             loss, before = loss + part, [*before, found]
-        policy_norm = self._norm()
+        policy_norm = self._norm()  # Reading a number waits for the GPU, so the times are real.
+        clock.append(time.perf_counter())
         kept = [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
         self.optimizer.zero_grad(set_to_none=True)
         sft = self.sft_loss()
         sft.backward()
         sft_norm = self._norm()
+        clock.append(time.perf_counter())
         if self.sft_weight is None:  # The SFT gradient gets ``sft_share`` times the policy gradient's size, from the first few updates.
             self.sizes.append(self.sft_share * policy_norm / max(sft_norm, 1e-12))
         weight = self.sft_weight if self.sft_weight is not None else sum(self.sizes) / len(self.sizes)
@@ -207,9 +210,12 @@ class Learner:
         memory = copy.deepcopy(self.optimizer.state_dict())
         self.optimizer.step()
         with torch.no_grad():
-            change = torch.cat([(current_log_probs(velocity, path, steps) - found).abs().flatten() for (velocity, path, steps, _), found in zip(self._batches(rows, noise_scale), before, strict=True)])
+            moved = torch.cat([(current_log_probs(velocity, path, steps) - found).flatten() for (velocity, path, steps, _), found in zip(self._batches(rows, noise_scale), before, strict=True)])
+        change, ratio = moved.abs(), moved.exp()
         size, bad = float(change.mean()), not torch.isfinite(change).all()
-        report.update(policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total,
+        clock.append(time.perf_counter())
+        report.update(gradient_s=clock[1] - clock[0], sft_s=clock[2] - clock[1], step_and_replay_s=clock[3] - clock[2],
+                      ratio_min=float(ratio.min()), ratio_max=float(ratio.max()), ratio_outside_clip=float(((ratio - 1).abs() > self.clip).float().mean()), policy_loss=loss, sft_loss=float(sft.detach()), policy_norm=policy_norm, sft_norm=sft_norm, sft_weight=weight, gradient_norm=total,
                       change_mean=size, change_90=float(change.quantile(.9)) if len(change) < 10 ** 7 else None, learning_rate=self.optimizer.param_groups[0]['lr'])
         if bad or size > self.most_change:
             with torch.no_grad():
@@ -219,5 +225,5 @@ class Learner:
             for group in self.optimizer.param_groups:
                 group['lr'] /= 2
             self.undone += 1
-            return dict(report, undone=True)
+            return dict(report, undone=True, restored=all(torch.equal(parameter, value) for parameter, value in zip(self.parameters, old, strict=True)))
         return dict(report, applied=True)

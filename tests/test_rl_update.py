@@ -141,7 +141,7 @@ def test_a_step_that_changes_too_much_is_taken_back_completely():
     groups = [[Attempt(policy, [g * 8 + e, 1000 + g * 8 + e]) for e in range(8)] for g in range(4)]
     before = [parameter.detach().clone() for parameter in learn.parameters]
     report = learn.update(groups, .3)
-    assert report['undone'] and not report['applied'] and report['change_mean'] > .5
+    assert report['undone'] and report['restored'] and not report['applied'] and report['change_mean'] > .5 and report['ratio_outside_clip'] > 0
     assert all(torch.equal(a, b) for a, b in zip(before, learn.parameters)) and not learn.optimizer.state_dict()['state']
     assert learn.optimizer.param_groups[0]['lr'] == .5
 

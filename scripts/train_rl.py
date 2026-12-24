@@ -289,7 +289,12 @@ def main():
         while len(curriculum.starts) < args.groups:
             time.sleep(.5)
             stock.fill()
-    update, why = first, 'all updates done'
+    update, why = first, 'an error'
+
+    def save():
+        torch.save(dict(update=update, learned_s=learned, start_error=start_error, model=policy.state_dict(), learner=learner.state(), curriculum=curriculum.state()), state_file.with_suffix('.tmp'))
+        state_file.with_suffix('.tmp').replace(state_file)
+
     try:
         while update < args.updates or args.control:
             if (args.output / 'STOP').exists():
@@ -323,10 +328,14 @@ def main():
                     why = f'the SFT validation error rose from {start_error:.2f} to {error:.2f} degrees'
                     break
             if due or not args.control and update % 5 == 0:
-                torch.save(dict(update=update, learned_s=learned, start_error=start_error, model=policy.state_dict(), learner=learner.state(), curriculum=curriculum.state()), state_file.with_suffix('.tmp'))
-                state_file.with_suffix('.tmp').replace(state_file)
+                save()
+        else:
+            why = 'all updates done'
+        save()
     finally:
         note('log.jsonl', dict(ended=time.strftime('%Y-%m-%d %H:%M:%S'), why=why, update=update))
+        if client:
+            client.finish()  # A continued run needs a fresh server folder.
         renders.close()
         sft.loader.close()
 
