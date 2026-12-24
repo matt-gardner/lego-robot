@@ -1,0 +1,220 @@
+"""Corrections: what our planner would have done from a state that the policy reached, as training examples.
+
+A correction is an ordinary recording (``so101.trajectory_data``) of one uninterrupted simulated episode: the policy's own
+motion up to one of its decisions, then the planner's to the end of the grasp. Its ``correction`` entry says where the
+planner took over. Everything before is what the policy saw and did; it may be history of an example, never its target.
+
+A set of corrections lives apart from the recordings, in ``data/corrections/<set>/trajectories``, and gets an SFT view of
+its own in ``data/corrections/<set>/sft``. So the usual loader reads it: the same rows, labels, rendering and scaling as
+for any recording. The main view never takes a correction in. See docs/PLANNER_CORRECTIONS.md.
+"""
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import numpy as np
+
+from so101.sft_view import HISTORY, HORIZON, SftView, continuous_ranges, publish, rows_digest, starts, upcoming_piles
+from so101.trajectory_data import iter_trajectories, policy_rows
+
+NEEDED = ('attempt', 'decision', 'decision_tick', 'kind', 'weights')
+
+
+def decision_frame(trajectory):
+    """The camera frame at which the planner took over."""
+    tick = trajectory.doc['correction']['decision_tick']
+    frame = int(np.searchsorted(trajectory.observation_ticks, tick))
+    if type(tick) is not int or frame >= len(trajectory.observation_ticks) or trajectory.observation_ticks[frame] != tick:
+        raise ValueError(f'decision_tick {tick} is not on a camera frame')
+    return frame
+
+
+def refusal(trajectory, main, waiting=()):
+    """Why this recording cannot be used as a correction beside the view ``main``, or ''."""
+    doc, report = trajectory.doc, main.report
+    entry = doc.get('correction')
+    if not entry:
+        return 'not a correction'
+    if missing := [name for name in NEEDED if entry.get(name) is None]:
+        return f'its correction entry lacks {", ".join(missing)}'
+    if doc['sft_exclusion']:
+        return doc['sft_exclusion']
+    if doc['success'] is not True:
+        return 'not a confirmed success'
+    if 'applied_joint_targets_rad' not in trajectory:
+        return 'recorder saved no applied controls'
+    if entry.get('state_repeats') is not True:
+        return 'the state at the decision is not the one the policy reached'
+    held = {row['pile_sha256'] for row in report['reserved_entries']} | set(report.get('validation_piles', {}).values()) | set(waiting)
+    validation = {report['segments'][key]['trajectory'] for key in report['validation_segments']}
+    held |= {row['pile_sha256'] for row in report['recordings'].values() if row['trajectory'] in validation}
+    if doc['pile_sha256'] in held:
+        return 'its pile is kept for validation'
+    if doc['recording_sha256'] in {row['recording_sha256'] for row in report['recordings'].values()}:
+        return 'it has the identity of an ordinary recording'
+    try:
+        if decision_frame(trajectory) < HISTORY - 1:
+            return 'too little history before the decision'
+    except ValueError as error:
+        return str(error)
+    return ''
+
+
+def publish_corrections(root, main):
+    """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
+
+    Returns the view and the reason for each recording left out.
+    """
+    root, skipped, names = Path(root), {}, set()
+    report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=main.report['reserved_entries'], prefix_audit=[],
+                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={})
+    waiting = upcoming_piles(main.root.parents[1]).values()
+    for trajectory in iter_trajectories(root / 'trajectories'):
+        doc = trajectory.doc
+        rid, name = doc['recording_id'], f"{doc['pile_id']}/{doc['trajectory_id']}"
+        reason = refusal(trajectory.validate(), main, waiting)
+        if not reason and (rid in names or doc['recording_sha256'] in names):
+            reason = 'another correction has the same identity'
+        added = {}
+        if not reason:
+            frame = decision_frame(trajectory)
+            for low, high in continuous_ranges(trajectory):
+                rows = policy_rows(trajectory, low, high)
+                offsets = [i for i in starts(rows) if low + i >= frame]
+                if offsets:
+                    added[f'{name}/{low}-{high}'] = dict(trajectory=name, range=[low, high], offsets=offsets, rows_sha256=rows_digest(rows))
+            reason = '' if added else f'less than {HORIZON + 2} frames of the planner'
+        if reason:
+            skipped[rid if rid not in skipped else name] = reason
+            continue
+        names |= {rid, doc['recording_sha256']}
+        report['segments'].update(added)
+        report['train_segments'].extend(added)
+        report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
+                                         recording_sha256=doc['recording_sha256'], original_grade=None)
+        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame)
+    if not report['recordings']:
+        raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
+    report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
+    (root / 'sft').mkdir(exist_ok=True)
+    return publish(root / 'sft', report), skipped
+
+
+class CorrectionWindows:
+    """Which windows to learn from next.
+
+    Every attempt counts the same, however many corrections it has: each round goes through all attempts in a new order.
+    With the chance ``at_decision`` the window starts at the decision itself, where policy and planner part; otherwise
+    at a later frame, where the arm is already under way. Repeatable, and it continues from a saved state.
+    """
+
+    def __init__(self, snapshot, seed=0, at_decision=.5):
+        entries = snapshot.view.report.get('corrections')
+        if not entries:
+            raise ValueError('not a view of corrections')
+        self.rng, self.at_decision, self.queue = np.random.default_rng(seed), at_decision, []
+        self.pin, self.attempts = snapshot.revision, defaultdict(dict)
+        for key, (_, _, segment, _, _) in snapshot.data.items():
+            rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
+            entry = entries[rid]
+            first, later = self.attempts[entry['attempt']].setdefault(rid, ([], []))
+            (first if frame == entry['decision_frame'] else later).append(key)
+
+    def draw(self, count):
+        """``count`` different windows."""
+        most = sum(len(first) + len(later) for own in self.attempts.values() for first, later in own.values())
+        if count > most:
+            raise ValueError(f'there are only {most} windows')
+        chosen = []
+        while len(chosen) < count:
+            if not self.queue:
+                names = sorted(self.attempts)
+                self.queue = [names[i] for i in self.rng.permutation(len(names))]
+            own = self.attempts[self.queue.pop()]
+            first, later = own[sorted(own)[self.rng.integers(len(own))]]
+            wanted, other = (first, later) if self.rng.random() < self.at_decision else (later, first)
+            left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
+            if left:
+                chosen.append(left[self.rng.integers(len(left))])
+        return chosen
+
+    def state(self):
+        return dict(pin=self.pin, rng=self.rng.bit_generator.state, queue=list(self.queue))
+
+    def restore(self, state):
+        if state['pin'] != self.pin:
+            raise ValueError('the state belongs to another view of corrections')
+        self.rng.bit_generator.state, self.queue = state['rng'], list(state['queue'])
+
+
+class CorrectionBatches:
+    """Rendered batches of corrections, in the form the training loss takes. ``pool`` renders; by default one process of its own.
+
+    ``make_dataset(root)`` opens the view with the model's own scaling, as for the main view. Windows are never shifted
+    off the path: these states are off it already.
+    """
+
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, workers=1, renderer=None, pool=None):
+        from so101.control_model.rolling_native_loader import DatasetBridge
+        from so101.control_model.rolling_resident import Snapshot
+
+        self.snapshot = Snapshot(store)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision)
+        dataset = make_dataset(self.snapshot.root)
+        self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
+        if self.index.keys() != self.snapshot.data.keys():
+            raise ValueError('data set and view hold different windows')
+        if pool is None:
+            from so101.control_model.dense_render_pool import DenseRenderPool
+
+            pool = DenseRenderPool(nslots=workers, catalog=self.snapshot.root, renderer=renderer)
+        self.pool, self.workers, self.count = pool, workers, 0
+        self.bridge = DatasetBridge(dataset, pool)
+        self.bridge.catalog = str(self.snapshot.root)
+
+    def packets(self, keys):
+        """One rendered packet per window, in the given order."""
+        found, waiting = {}, list(enumerate(keys))[::-1]
+        busy = {}
+        while waiting or busy:
+            for slot in range(self.workers):
+                if slot not in busy and waiting:
+                    place, key = waiting.pop()
+                    self.count += 1
+                    self.bridge.submit(slot, self.count, self.index[key], self.snapshot.data[key][0], self.count & 0xffffffff)
+                    busy[slot] = place
+            for slot, place in list(busy.items()):
+                if len(busy) == 1 or self.pool.poll_ready(slot):
+                    found[place] = self.bridge.receive(slot, timeout=360)
+                    del busy[slot]
+        return [found[place] for place in range(len(keys))]
+
+    def batch(self, count):
+        from torch.utils.data import default_collate
+
+        batch = default_collate([packet['sample'] for packet in self.packets(self.windows.draw(count))])
+        batch['images'] = batch['images'].float().div_(255)
+        return batch
+
+    def close(self):
+        self.pool.close()
+
+
+SAME = ('history_state', 'history_action', 'entity_box', 'entity_visibility', 'entity_mask')
+
+
+def input_difference(sample, seen, decision):
+    """How far a rebuilt input is from what the policy saw: ``{name: largest difference}``, for pictures also the share of values that differ.
+
+    ``seen`` is the attempt's file of decisions, whose arrays have one row per decision.
+    """
+    found = {name: float(np.abs(np.asarray(sample[name], float) - np.asarray(seen[name][decision], float)).max()) for name in SAME}
+    one, two = np.asarray(sample['images']).astype(int), np.asarray(seen['images'][decision]).astype(int)
+    return dict(found, images=int(np.abs(one - two).max()), images_share=float((one != two).mean()))
+
+
+def open_main(data):
+    """The current main view of a data tree."""
+    from so101.sft_view import current
+
+    store = Path(data) / 'sft'
+    return SftView(store / 'revisions' / current(store))
