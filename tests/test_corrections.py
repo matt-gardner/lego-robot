@@ -227,3 +227,21 @@ def test_a_window_that_asks_for_a_jump_is_left_out():
     rows[5] = dict(action=[0.] * 6, previous_applied=[0.] * 5 + [50.])  # The gripper presses; that is its grip.
     assert within_reach(rows, [3, 4, 5], scale) == [3, 5]
 
+
+def test_single_windows_left_out_are_counted_in_the_view(lego_data):
+    main = main_view(lego_data)
+    main.report['normalization'] = dict(main.report['normalization'], offset_std=np.full((50, 6), 1.).tolist())
+    folder = correct(lego_data, 'c1')
+    plain = load_trajectory(folder)
+    jump = {key: np.array(plain[key]) for key in plain}
+    jump['applied_joint_targets_rad'][DECISION * 10 - 1, 0] += .5  # Only at the decision the order is far off.
+    doc = json.loads((folder / 'trajectory.json').read_text())
+    shutil.rmtree(folder)
+    save_trajectory(lego_data.root / 'corrections/first/trajectories', {key: value for key, value in doc.items() if key != 'motion_sha256'}, jump)
+    scale = np.full((50, 6), 40.)  # Its ordinary motion is well within reach.
+    scale[:, 0] = 3.
+    main.report['normalization']['offset_std'] = scale.tolist()
+    view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    first = min(spec['range'][0] + spec['offsets'][0] for spec in view.report['segments'].values())
+    assert not skipped and view.report['jumping_windows']['c1'] >= 1 and first > DECISION
+

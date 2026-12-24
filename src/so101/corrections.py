@@ -132,12 +132,13 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
 def publish_corrections(root, main, evaluation=False):
     """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
 
-    Returns the view and the reason for each recording left out. ``evaluation`` makes a view of states on validation
+    Returns the view and the reason for each recording left out; ``jumping_windows`` in its report counts the windows
+    left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
     """
     root, skipped, names, states = Path(root), {}, set(), {}
     report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=main.report['reserved_entries'], prefix_audit=[],
-                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, **({'use': EVALUATION} if evaluation else {}))
+                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, jumping_windows={}, **({'use': EVALUATION} if evaluation else {}))
     waiting = upcoming_piles(main.root.parents[1]).values()
     for trajectory in iter_trajectories(root / 'trajectories'):
         doc = trajectory.doc
@@ -162,6 +163,8 @@ def publish_corrections(root, main, evaluation=False):
         if reason:
             skipped[rid if rid not in skipped else name] = reason
             continue
+        if jumps:
+            report['jumping_windows'][rid] = jumps
         names |= {rid, doc['recording_sha256']}
         report['segments'].update(added)
         report['train_segments'].extend(added)
