@@ -45,7 +45,7 @@ On validation piles the same construction is a test (`so101.same_state`, `--same
 
 `publish_corrections(root, main_view)` builds the view and returns a reason for each recording left out. `CorrectionBatches` renders and assembles windows with the same code as every other example, scaled with the model's own numbers.
 
-First the moment is drawn (`MOMENTS`: hovering 40%, late 30%, early 15%, close and lift 15%). Within a moment each attempt counts the same, however many corrections it has. Half of the windows start at the decision, the rest later (`at_decision`). The choice can be saved and continued.
+First the moment is drawn (`MOMENTS`: hovering 40%, late 30%, early 15%, close and lift 15%). `--corrections-closing 0.3` draws close and lift more often among the windows drawn singly and leaves the others in proportion; it is off by default. States with several targets hardly ever have that moment, so its share of all windows is lower: 9% of the grasps in the first run with 15%. Within a moment each attempt counts the same, however many corrections it has. Half of the windows start at the decision, the rest later (`at_decision`). The choice can be saved and continued.
 
 A separate loader, because the main one makes passes without overlapping windows and wants 32 at a time in four commands. A small set of grasps would leave it waiting.
 

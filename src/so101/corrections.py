@@ -44,9 +44,14 @@ def moment(entry):
     return entry.get('moment') or ('early' if entry['decision'] < 2 else 'late')
 
 
-def shares_of(command):
-    """How often each moment of a command is drawn."""
-    return MOMENTS if command != 'place' else {**{name: share * (1 - sum(NEAR.values())) for name, share in MOMENTS.items()}, **NEAR}
+def shares_of(command, closing=None):
+    """How often each moment of a command is drawn. ``closing`` replaces the share of 'close and lift'; the others keep their proportions."""
+    moments = MOMENTS
+    if closing is not None:
+        if not 0 <= closing < 1:
+            raise ValueError('the share of close and lift lies from 0 to below 1')
+        moments = {name: closing if name == 'close and lift' else share * (1 - closing) / (1 - MOMENTS['close and lift']) for name, share in MOMENTS.items()}
+    return moments if command != 'place' else {**{name: share * (1 - sum(NEAR.values())) for name, share in moments.items()}, **NEAR}
 
 
 def moment_near_goal(trajectory):
@@ -217,7 +222,8 @@ class CorrectionWindows:
     them in a new order. Repeatable, and it continues from a saved state.
     """
 
-    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0):
+    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None):
+        self.closing = closing  # Share of 'close and lift' among single windows; states with several targets rarely have that moment.
         entries = snapshot.view.report.get('corrections')
         if not entries:
             raise ValueError('not a view of corrections')
@@ -245,7 +251,7 @@ class CorrectionWindows:
         pool = self.pools[kind]
         shares = COMMANDS
         for level in range(2):
-            shares = shares if level == 0 else shares_of(chosen)
+            shares = shares if level == 0 else shares_of(chosen, self.closing if kind == 'single' else None)
             names = sorted(pool)
             weights = np.array([shares[n] for n in names])
             chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
@@ -296,14 +302,14 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, workers=1, renderer=None, pool=None, use=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, workers=1, renderer=None, pool=None, use=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
         if self.snapshot.view.report.get('use') != use:
             raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
-        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
         if self.index.keys() != self.snapshot.data.keys():
