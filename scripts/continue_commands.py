@@ -28,7 +28,7 @@ for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np
 
 from collect_trajectories import ROBOT, reserved_piles
-from planner_takeover import PATIENT_S, TRY_S, Moment, advance, at_frames
+from planner_takeover import PATIENT_S, Moment, advance, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
@@ -47,7 +47,10 @@ SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with t
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command is asked, relative to the others.
-ANSWER_S, STATE_S = 90., 300.  # Seconds after which no more ways are tried for one command, and no more commands for one state.
+# Physics seconds for one way tried, and seconds after which no more ways are tried for one command. A place moves the arm for
+# 15 s and more, and in a pile of a hundred pieces that alone takes a minute.
+TRY_S = dict(view=30., grasp=30., push=90., place=150.)
+ANSWER_S, STATE_S = dict(view=90., grasp=90., push=240., place=360.), 900.  # And no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
@@ -285,12 +288,12 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     row = dict(variant=number, command=phrase, target=target, goal=goal, differs=differs, stage=stage, moment=state.get('moment') or ('early' if stage == 'on the way' else 'late'), target_pixels=int(pixels[target]),
                reach_m=float(np.hypot(*centre[:2])), azimuth_rad=math.atan2(centre[1], centre[0]), tries=[])
     toward, going = aim(arm, ahead) if differs == 'own' and phrase in ('grasp', 'place') else None, None
-    demo_recorder.ATTEMPT_LIMIT = TRY_S
+    demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase]
     try:
         for report, going in continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted,
                                                  closing=mine and shut(ahead[:16]) is not None, toward=toward):
             row['tries'].append(report)
-            if time.time() - began > ANSWER_S:
+            if time.time() - began > ANSWER_S[phrase]:
                 break
     except demo_recorder.Failed as error:  # Even taking the order back can jam.
         row['tries'].append(dict(success=False, kind=None, why=str(error)))
