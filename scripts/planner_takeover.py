@@ -43,7 +43,7 @@ from so101.policy_trial import next_frame_tick
 from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
-PATIENT_S, TRY_S = 600., 30.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
+PATIENT_S, TRY_S = 600., 60.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
 
 
 class Moment(PreparedStart):
@@ -143,7 +143,7 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first, target
     changed = {}
     if target is not None:
         x, y = going.demo.scene.centre(target)[:2]
-        changed = dict(command=dict(old['command'], target_index=target),
+        changed = dict(command=dict(phrase='grasp', target_index=target, goal_xy=None),
                        placement=dict(target_azimuth_rad=float(math.atan2(y, x)), target_radius_m=float(math.hypot(x, y)), pile_turn_rad=(old['placement'] or {}).get('pile_turn_rad'), pieces_above=None))
     doc = dict(
         trajectory_id='traj_' + checksum[:20], recording_id=f"{old['pile_id']}-correction-{name}-{checksum[:8]}", recording_sha256=checksum,

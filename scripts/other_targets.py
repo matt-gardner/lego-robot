@@ -32,7 +32,7 @@ from so101 import grasp_continuation as continuation
 from so101.correction_selection import SAME_HAND, choose, describe, near, worth_asking
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import PreparedStart, Slot
-from so101.other_targets import directions, others_to_ask, retarget
+from so101.other_targets import directions, in_reach, others_to_ask, retarget
 from so101.sft_view import SftView, current
 from so101.trajectory_data import load_trajectory
 
@@ -87,6 +87,9 @@ def study(args, arm, attempt):
     trajectory = load_trajectory(args.data / 'trajectories' / attempt['recording'])
     if not allowed(args.data, trajectory.doc, args.evaluation):
         raise ValueError('not a validation pile' if args.evaluation else 'not a training pile')
+    other_command = trajectory.command['phrase'] != 'grasp'
+    if other_command:  # Only its state is of use here: the motion does not depend on what it was for.
+        trajectory.command = dict(phrase='grasp', target_index=trajectory.command['target_index'], goal_xy=None)
     start = PreparedStart(arm, trajectory, attempt['late'], build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS), prove=False)
     first, slot, motion = start.late['tick'], Slot(), None
     if attempt.get('motion'):
@@ -96,6 +99,7 @@ def study(args, arm, attempt):
             taken = decisions(motion, {key: file[key] for key in ('time_s', 'plan_rad')}, first)
     else:
         taken = [(first, at_frames(trajectory['requested_joint_targets_rad'], first, ROWS) + start.late['joint_offset'])]
+    state_name = attempt.get('state_id')  # A state shared with other sets keeps its name.
     trial, states = Slot().begin(start), []
     own, began = trial.demo.target, trial.demo.pose[:3]
     wanted = moments([arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken], began, args.states) if motion else [0]
@@ -105,7 +109,7 @@ def study(args, arm, attempt):
             raise RuntimeError(f'the attempt does not repeat at tick {tick}')
         clock, recorder = time.time(), trial.demo.recorder
         number = attempt.get('decision', number)  # A start from a recording says which decision it is like.
-        hand, state = arm.site(recorder.q[-1]), f"{attempt['name']}-{number}" if motion else f"rec-{trajectory.doc['recording_id']}-{attempt['name']}-{tick}"
+        hand, state = arm.site(recorder.q[-1]), state_name or (f"{attempt['name']}-{number}" if motion else f"rec-{trajectory.doc['recording_id']}-{attempt['name']}-{tick}")
         if continuation.both_jaws_press(recorder) or trial.demo.pose[2] - began[2] > .002:
             states.append(dict(id=state, skipped='holds the piece'))
             continue
@@ -120,7 +124,7 @@ def study(args, arm, attempt):
         pixels, worked = planner.WristViewAside(arm, scene).seen(np.asarray(recorder.q[-1]), poses), []
 
         def one(target):
-            tries, going = ask(arm, slot, moment, target, own, hand, args.tries)
+            tries, going = ask(arm, slot, moment, target, trial.demo.target, hand, args.tries)
             last = tries[-1]
             row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, target=target, success=last['success'], kind=last['kind'], why=last['why'], tries=tries,
                        stage=stage, moved_mm=0.)
@@ -143,8 +147,15 @@ def study(args, arm, attempt):
             worked.append(target)
 
         one(own)
+        if other_command and not worked:  # Its piece need not be one to grasp; the first that is takes its place.
+            for i in sorted(rng.permutation(len(centres)), key=lambda i: not pixels[i])[:MOST_ASKED]:
+                if i != own and in_reach(centres[i]):
+                    record['own'] = own = int(i)
+                    one(own)
+                    if worked:
+                        break
         rays = directions(arm.site(recorder.q[-1], 'wrist_cam'), centres)
-        for asked, target in enumerate(others_to_ask(centres, rays, pixels, own, others := [], rng) if worked else ()):  # A group needs the attempt's own piece.
+        for asked, target in enumerate(others_to_ask(centres, rays, pixels, own, others := [], rng, args.unseen) if worked else ()):  # A group needs the attempt's own piece.
             before = len(worked)
             one(target)
             if len(worked) > before:
@@ -210,6 +221,7 @@ def main():
     parser.add_argument('--states', type=int, default=3)
     parser.add_argument('--processes', type=int, default=17)
     parser.add_argument('--tries', type=int, default=2)
+    parser.add_argument('--unseen', type=int, default=1, help='further pieces of a group that may lie outside the wrist image')
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--only', nargs='+')
     parser.add_argument('--count', action='store_true', help='only fill set/ and count what is there')
