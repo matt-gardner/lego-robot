@@ -152,6 +152,18 @@ def test_places_near_the_goal_get_a_quarter_and_the_rest_keeps_its_split():
     np.testing.assert_allclose([place['near goal'], place['set down beside'], place['hovering']], [1 / 6, 1 / 12, .3])
 
 
+def test_closing_can_be_drawn_more_often_and_the_other_moments_keep_their_proportions():
+    from so101.corrections import MOMENTS, shares_of
+
+    grasp, place = shares_of('grasp', .4), shares_of('place', .4)
+    assert np.isclose(sum(grasp.values()), 1) and np.isclose(sum(place.values()), 1)
+    assert grasp['close and lift'] == .4 and np.isclose(grasp['hovering'] / grasp['late'], MOMENTS['hovering'] / MOMENTS['late'])
+    np.testing.assert_allclose([place['near goal'], place['close and lift']], [1 / 6, .3])
+    assert shares_of('grasp', MOMENTS['close and lift']) == pytest.approx(MOMENTS)
+    with pytest.raises(ValueError):
+        shares_of('grasp', 1.)
+
+
 @pytest.mark.parametrize('beside, up, lifted, expected', [
     (.02, .05, True, 'near goal'), (.05, .05, True, None), (.02, 0., True, 'set down beside'), (.005, 0., True, None), (.02, 0., False, None),
 ])
