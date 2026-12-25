@@ -48,8 +48,11 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('to', type=Path)
     parser.add_argument('sets', type=Path, nargs='+')
+    parser.add_argument('--without', type=Path, nargs='+', default=[], help='sets made by this script before: leave out what they have')
     args = parser.parse_args()
     found = gather(args.sets, *reserved_piles(args.data))
+    for old in args.without:
+        found = {key: value for key, value in found.items() if not (old / 'trajectories' / key[0] / key[1]).exists()}
     args.to.mkdir()
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         (args.to / name).symlink_to(os.path.relpath(args.data / name, args.to))

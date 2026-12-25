@@ -225,10 +225,10 @@ def goal_moments(path, recording, ticks, within):
     return near & (lift[frames] > HELD_UP), near & (lift[frames] < SET_DOWN) & (jaw[frames] > jaw[top] + LET_GO) & (frames > top)
 
 
-def used_decisions(out, name, seed):
-    """The decisions of this attempt that the set ``out`` has already."""
-    path = out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
-    return {state['decision'] for state in json.loads(path.read_text())['states']} if path.exists() else set()
+def used_decisions(outs, name, seed):
+    """The decisions of this attempt that the sets ``outs`` have already."""
+    paths = [out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json" for out in outs]
+    return {state['decision'] for path in paths if path.exists() for state in json.loads(path.read_text())['states']}
 
 
 def policy_states(args, arm, name, seed, rng):
@@ -420,7 +420,8 @@ def main():
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
     parser.add_argument('--near-goal', type=float, help='with --attempts: only failed places, from when the piece is this close to its goal in millimetres: two thirds held up, one third set down and let go')
-    parser.add_argument('--unlike', type=Path, help='with --near-goal: the set made from the same attempts without it; its decisions are not taken again')
+    parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
+    parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
     args = parser.parse_args()
@@ -451,6 +452,8 @@ def main():
         jobs = [(args, name, args.seed) for names in itertools.zip_longest(*shown.values()) for name in names if name]  # One of each pile, then a second.
     else:
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
+    if args.skip:  # Finished there already.
+        jobs = [job for job in jobs if not any(state_file(argparse.Namespace(out=out), *job[1:]).exists() for out in args.skip)]
     with ThreadPool(args.processes) as pool:
         for name, words in pool.imap_unordered(in_own_process, jobs, chunksize=1):
             print(time.strftime('%H:%M:%S'), name, words, flush=True)
