@@ -20,6 +20,7 @@ from multiprocessing.pool import ThreadPool
 import os
 from pathlib import Path
 import sys
+import threading
 import time
 import traceback
 
@@ -432,6 +433,7 @@ def main():
     parser.add_argument('--states', type=int, default=100)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--limit', type=Path, help='a file with the number of states to work on at once, up to --processes; read again before every state')
     parser.add_argument('--commands', nargs='+', choices=COMMANDS, default=list(COMMANDS))
     parser.add_argument('--from-commands', nargs='+', choices=COMMANDS, default=list(COMMANDS), help='recordings to take states from')
     parser.add_argument('--own-only', action='store_true', help='only go on with the recording\'s own command')
@@ -478,8 +480,25 @@ def main():
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
     if args.skip:  # Finished there already.
         jobs = [job for job in jobs if not any(state_file(argparse.Namespace(out=out), *job[1:]).exists() for out in args.skip)]
+    busy, lock = [0], threading.Lock()
+
+    def when_free(job):
+        """Wait until fewer jobs run than the file ``--limit`` allows right now, so that a long run can make room and take it back."""
+        while args.limit and not state_file(*job).exists():
+            with lock:
+                if busy[0] < int(args.limit.read_text()):
+                    busy[0] += 1
+                    break
+            time.sleep(2)
+        else:
+            return in_own_process(job)
+        try:
+            return in_own_process(job)
+        finally:
+            with lock:
+                busy[0] -= 1
     with ThreadPool(args.processes) as pool:
-        for name, words in pool.imap_unordered(in_own_process, jobs, chunksize=1):
+        for name, words in pool.imap_unordered(when_free, jobs, chunksize=1):
             print(time.strftime('%H:%M:%S'), name, words, flush=True)
 
 
