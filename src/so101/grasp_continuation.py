@@ -51,6 +51,7 @@ LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways f
 STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to rest before going down: the highest within reach.
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
+HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
@@ -543,8 +544,12 @@ class Continuation:
         """In place of ``Demonstration.pick`` when the piece is already between the jaws."""
         recorder, demo = self.recorder, self.demo
         joints = recorder.request.copy()
-        demo.phase('close').move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else 1.)  # A second, as in recordings.
-        recorder.hold(0. if self.pressed else .3)
+        orders = np.asarray(recorder.requested[-round(HOLD_S / DT):], float)[:, 5] < CLOSED + .02
+        shut_s = (len(orders) if orders.all() else int(np.argmin(orders[::-1]))) * DT
+        demo.phase('close')
+        if not shut_s:  # Once the order is to close all the way, nothing is left but to hold as long as recordings do, and lift.
+            recorder.move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else 1.)  # A second, as in recordings.
+        recorder.hold(0. if self.pressed and not shut_s else HOLD_S - shut_s)
         raised = next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., d))) is not None), None)
         if raised is None:
             raise demo_recorder.Failed('cannot rise any further')
