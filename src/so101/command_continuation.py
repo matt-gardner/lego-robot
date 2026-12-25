@@ -112,12 +112,12 @@ def attitude(arm, joints):
     return math.atan2(level[1, 0], level[0, 0]), pitch, math.acos(np.clip(turn[2, 2], -1., 1.))
 
 
-def ways(arm, start, speed, end, limits, free, last=False, quick=False):
+def ways(arm, start, speed, end, limits, free, last=False, quick=False, ramps=grasping.QUICK):
     """Smooth ways from ``start`` at ``speed`` to the joints ``end``, as ``(length, rise, way)``, shortest first.
 
     Straight, bending down to the end from ever higher, or in an arc over what lies between. ``free(q, u)`` tells
     whether the arm may be at ``q`` after the share ``u`` of the way. ``last``: the way ends at a piece.
-    ``quick``: the hand stands near its piece and gets going at once.
+    ``quick``: the hand gets going at once, with the ``ramps`` of ``quick_way``.
     """
     found, sites = [], [arm.site(start)[:3], arm.site(end)[:3]]
     routes = [(0., [start, end])]
@@ -138,7 +138,7 @@ def ways(arm, start, speed, end, limits, free, last=False, quick=False):
         share = np.maximum(np.maximum(turns, .02) / max(sum(turns), .02), .15)
         jaws = .4 * abs(end[5] - start[5])
         seconds = max(leg_seconds(sum(turns), sum(moves), last), jaws) * share / share.sum()
-        way = quick_way(arm, points, speed, seconds, jaws) if quick else smooth_way(points, speed, seconds)
+        way = quick_way(arm, points, speed, seconds, jaws, ramps=ramps) if quick else smooth_way(points, speed, seconds)
         way = np.clip(way, limits[:, 0], limits[:, 1])
         steps = np.unique(np.linspace(0, len(way) - 1, 26).astype(int))
         if all(free(way[i], (i + 1) / len(way)) for i in steps):
@@ -146,7 +146,7 @@ def ways(arm, start, speed, end, limits, free, last=False, quick=False):
     return sorted(found, key=lambda row: row[0])
 
 
-class Going(grasping.Continuation):
+class Going(grasping.Early):
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
 
     def __init__(self, trial, toward=None, pressed=False):
@@ -154,9 +154,7 @@ class Going(grasping.Continuation):
         others = self.demo.scene.others(self.demo.target)
         self.others = cKDTree(others)
         self.pieces = cKDTree(np.vstack([others, self.demo.scene.clouds[self.demo.target]]))
-        # Whether it gets going at once. A hand that still moves but touches nothing does so too: a policy carries out only the
-        # first half second, and with a soft start that is spent on the old course. Letting go and closing ask for ``stands``.
-        self.quick = self.stands or not self.touches
+        self.rests = self.stands and self.ramps is not grasping.EARLY  # ``stands`` also covers a free hand under way, which gets going at once as well. Letting go asks whether it really rests.
 
     @classmethod
     def ready(cls, *args, **kwargs):
@@ -371,7 +369,7 @@ class Place(Going):
             up_s = 1.5 * math.sqrt(rise / .05)
             lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
             lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
-            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(lengths / .05, DT)) if self.quick else follow(level, np.zeros(6) if lead else self.speed, seconds)
+            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(lengths / .05, DT), ramps=self.ramps) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
             whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
             fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
             way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
@@ -468,7 +466,7 @@ class Place(Going):
         """
         recorder = self.recorder
         heading, _, _ = attitude(self.arm, recorder.request)
-        if not self.stands:
+        if not self.rests:
             return self.set_down(lambda stop: self.play(follow([recorder.request], self.speed, .3)), heading, 0. if recorder.request[5] > CLOSED + .05 else SET_DOWN_S)
         q = np.asarray(recorder.q[-round(SET_DOWN_S / DT):], float)
         moved = np.abs(q - q[-1]).max(1) > RESTS
@@ -484,7 +482,7 @@ def at_goal(going, up=.001):
 
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
     first = Place.ready(begin(), toward, pressed)
-    if at_goal(first, (RELEASE_STILL if first.stands else RELEASE_UP) if pressed else .001):
+    if at_goal(first, (RELEASE_STILL if first.rests else RELEASE_UP) if pressed else .001):
         if not first.recorder.touching and not pressed:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
             return
@@ -569,7 +567,7 @@ class Push(Going):
             if stroke is None:
                 continue
             begin = dict(site=self.arm.site(stroke['path'][0])[:3], up=(0., 0., 1.), at=stroke['path'][0][:5], opened=CLOSED, heading=stroke['heading'], pitch=0.)
-            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, stands=self.quick)
+            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
             if found is not None:
                 rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
         if not rows:
@@ -611,7 +609,7 @@ class Push(Going):
         for quarter in (1, -1, 0, 2):
             stroke = planner.next_stroke(arm, points, centre, goal, (start, arm.home), self.pieces, quarters=(quarter,))
             if stroke is not None:
-                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.quick)[:3]:
+                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.stands, ramps=self.ramps)[:3]:
                     (above if rise else on_table).append((length + far, 'from above' if rise else 'straight', stroke, way))
         slanted = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
         if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.
@@ -636,7 +634,7 @@ class Push(Going):
                 points = [recorder.request.copy(), *way]
                 lengths = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in points], axis=0), axis=1)
                 seconds = lengths.sum() / demo_recorder.SHIFT_SPEED
-                self.play(quick_way(self.arm, points, self.speed, np.maximum(lengths / demo_recorder.SHIFT_SPEED, DT), seconds) if self.quick else follow(points, self.speed, max(.8, seconds)))
+                self.play(quick_way(self.arm, points, self.speed, np.maximum(lengths / demo_recorder.SHIFT_SPEED, DT), seconds, ramps=self.ramps) if self.stands else follow(points, self.speed, max(.8, seconds)))
             elif kind == 'go on':
                 if self.ahead.any():
                     self.play(np.repeat(recorder.request[None], round(LET_UP_QUICK_S / DT), 0))

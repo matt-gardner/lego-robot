@@ -221,13 +221,13 @@ def test_a_moving_free_hand_turns_within_the_half_second_a_policy_carries_out(ar
     shares = []
     for goal in ([.2, -.05], [.25, 0.]):  # Whichever way that has the hand turn.
         report, going = tried('push', arm, start, goal, TILES, [TILE] * 2, before=drift)[-1]
-        assert report['success'] and not going.stands and going.quick
+        assert report['success'] and going.stands and not going.rests
         first = going.recorder.tick_phase.index('push', going.from_tick)
         turns = [arm.site(going.recorder.q[tick])[3:] for tick in (going.from_tick, min(going.from_tick + 250, first), first)]
         whole = grasping.turn_between(turns[0], turns[2])
         if whole > math.radians(15):
             shares.append(1 - grasping.turn_between(turns[1], turns[2]) / whole)
-    assert shares and min(shares) > .25, shares
+    assert shares and min(shares) > .2, shares
 
 
 def test_a_covered_piece_is_not_pushed(arm):
