@@ -208,6 +208,22 @@ def test_a_standing_hand_gets_going_at_once_and_a_wound_up_order_is_taken_back_o
         assert report['success'] and left < .5 * whole and (close - first) * DT < 1.
 
 
+def test_a_hand_that_stands_higher_near_the_piece_gets_going_at_once_but_not_one_right_above_it_or_far_away(arm):
+    gone = {}
+    for name, x, y, z in (('near', .2, .05, .04), ('above', .2, 0., .05), ('far', .2, .1, .08)):
+        start = hand(arm, x, y, z)
+
+        def begin():
+            episode = Episode(arm, [PILE[0], [.2, -.12, REST, *FLAT]], start)
+            episode.demo.recorder.hold(.5)
+            return episode
+        *_, (report, going) = continuation.corrections(begin, arm.site(start))
+        assert report['success'] and report['kind'] == 'as recorded'
+        q, first = going.recorder.q, going.from_tick
+        gone[name] = np.linalg.norm(arm.site(q[first + 250])[:3] - arm.site(q[first])[:3])
+    assert gone['near'] > .018 and gone['above'] < .013 and gone['far'] < .015, gone
+
+
 def test_the_quick_way_keeps_the_path_the_first_speed_and_the_limits(arm):
     a, b = hand(arm, .2, .03, .02), hand(arm, .2, 0., .01)
     way = np.vstack([a, continuation.quick_way(arm, [a, b], np.zeros(6), [1.])])

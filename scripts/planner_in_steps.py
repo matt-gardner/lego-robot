@@ -146,6 +146,9 @@ def study(args, arm, case):
     result.update(one_go=dict(success=bool(trial.success), seconds=one_go, lifted_s=lifted_after(trial, case['tick'])))
     trial = stand()
     rows = in_steps(arm, trial, target, SLOWER * one_go + SPARE_S, args.remember)
+    if args.keep_motion:
+        done = trial.demo.recorder
+        np.savez_compressed(args.out / f"{case['name']}.npz", requested_joint_targets_rad=np.asarray(done.requested), tick_joint_positions_rad=np.asarray(done.q))
     result.update(steps=rows, in_steps=dict(success=bool(trial.success), lifted_s=lifted_after(trial, case['tick']), seconds=(len(trial.demo.recorder.requested) - case['tick']) * DT, why=trial.failure or (None if trial.success else rows[-1]['why'])))
     return result
 
@@ -174,6 +177,7 @@ def main():
     parser.add_argument('--pieces', type=int, default=40, help='only piles of at most so many')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--processes', type=int, default=5)
+    parser.add_argument('--keep-motion', action='store_true', help='also save the orders and joints of the way in steps')
     parser.add_argument('--remember', action='store_true')
     parser.add_argument('--evaluation', action='store_true')
     args = parser.parse_args()
