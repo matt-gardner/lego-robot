@@ -9,11 +9,19 @@ on validation or reserved piles, or marked "evaluation only", stop everything.
 import argparse
 from collections import Counter
 import json
+import math
 import os
 from pathlib import Path
 import sys
 
-from collect_trajectories import reserved_piles
+import numpy as np
+
+from collect_trajectories import ROBOT, reserved_piles
+from so101 import arm_planner as planner
+from so101.demo_recorder import DT
+from so101.grasp_continuation import turn_between
+
+ARMS, HALF_S = {}, 250  # Ticks.
 
 
 def finished(folder):
@@ -43,12 +51,26 @@ def gather(sets, names, hashes):
     return found
 
 
+def waits(data, row):
+    """Whether in the first half second of this answer the hand and its piece move less than 2 mm, and the hand and the jaws turn less than 2 degrees."""
+    arm = ARMS[data] = ARMS.get(data) or planner.Arm(str(data / 'robot' / ROBOT))
+    folder = Path(row['saved'])
+    tick = json.loads((folder / 'trajectory.json').read_text())['correction']['decision_tick']
+    with np.load(folder / 'motion.npz') as motion:
+        joints, times, pieces = motion['tick_joint_positions_rad'], motion['time_s'], motion['body_poses_xyz_wxyz'][:, row['target'], :3]
+    end = min(tick + HALF_S, len(joints) - 1)
+    here, there = arm.site(joints[tick]), arm.site(joints[end])
+    was, now = (pieces[min(np.searchsorted(times, at * DT - 1e-6), len(pieces) - 1)] for at in (tick, end))
+    return bool(max(np.linalg.norm(there[:3] - here[:3]), np.linalg.norm(now - was)) < .002 and max(turn_between(here[3:], there[3:]), abs(joints[end, 5] - joints[tick, 5])) < math.radians(2))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
     parser.add_argument('to', type=Path)
     parser.add_argument('sets', type=Path, nargs='+')
     parser.add_argument('--kinds', choices=('as-recorded', 'others'), help='only answers that come down from rest above the piece, or only the others')
+    parser.add_argument('--moving', action='store_true', help='leave out answers, except views, in whose first half second hardly anything moves: a policy carries out no more of them and would wait')
     parser.add_argument('--without', type=Path, nargs='+', default=[], help='sets made by this script before: leave out what they have')
     args = parser.parse_args()
     found = gather(args.sets, *reserved_piles(args.data))
@@ -56,6 +78,9 @@ def main():
         found = {key: value for key, value in found.items() if (value[2]['kind'] == 'as recorded') == (args.kinds == 'as-recorded')}
     for old in args.without:
         found = {key: value for key, value in found.items() if not (old / 'trajectories' / key[0] / key[1]).exists()}
+    if args.moving:
+        still = {key: value for key, value in found.items() if value[2]['command'] != 'view' and waits(args.data, value[2])}
+        found = {key: value for key, value in found.items() if key not in still}
     args.to.mkdir()
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         (args.to / name).symlink_to(os.path.relpath(args.data / name, args.to))
@@ -67,7 +92,8 @@ def main():
     for command, places in lists.items():
         (args.to / f'{command}.txt').write_text(''.join(f'{place}\n' for place in places))
     summary = dict(recordings=len(found), commands={command: len(places) for command, places in lists.items()}, piles=len({pile for pile, _ in found}),
-                   states=len({state for _, state, _ in found.values()}), sets=dict(Counter(name for name, _, _ in found.values())))
+                   states=len({state for _, state, _ in found.values()}), sets=dict(Counter(name for name, _, _ in found.values())),
+                   **({'left_out_as_waiting': dict(Counter(f"{name} {row['kind']}" for name, _, row in still.values()))} if args.moving else {}))
     (args.to / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     print(json.dumps(summary))
 
