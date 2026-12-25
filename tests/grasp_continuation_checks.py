@@ -30,7 +30,7 @@ def test_the_smooth_way_keeps_the_first_speed_passes_every_point_and_stops():
 
 def test_far_legs_take_as_long_as_in_recordings_and_short_ones_less():
     assert continuation.leg_seconds(1.9, .3, False) == 2.5 and continuation.leg_seconds(.5, .05, True) == 1.5
-    assert continuation.leg_seconds(.05, .005, True) < .6 and continuation.leg_seconds(0., 0., True) == continuation.LEAST_S
+    assert continuation.leg_seconds(.05, .005, True) < .2 + 1e-9 and continuation.leg_seconds(0., 0., True) == continuation.LEAST_S
     assert continuation.leg_seconds(1.9, .3, True) == 2.5
 
 
@@ -130,6 +130,27 @@ def test_low_beside_the_piece_it_hardly_rises(arm):
         assert report['success'] and report['kind'] in ('straight', 'small move')
         way = going.recorder.requested[going.from_tick:][:round(report['way_s'] / DT)]
         assert max(arm.site(q)[2] for q in way[::25]) < .014 + report['bend_mm'] / 1e3 + .003 and report['bend_mm'] <= 10
+
+
+def test_a_hand_that_rests_at_a_grasp_closes_at_once(arm):
+    grasp = np.array(tried(arm, hand(arm, .19, .01, .02), hand(arm, .2, 0., .005))[-1][0]['grasp_joints'])
+    for aside, still in ((0., True), (.002, True), (.012, False)):  # In place, nearly, and clearly beside it.
+        start = np.r_[continuation.move_hand(arm, grasp, (0., aside, 0.)), grasp[5]]
+
+        def begin():
+            episode = Episode(arm, PILE, start)
+            episode.demo.recorder.settle_at(start)
+            episode.demo.recorder.hold(.3)
+            return episode
+        report, going = next(continuation.corrections(begin, arm.site(start)))
+        assert (report['kind'] == 'carry on') is still
+        if still:
+            assert report['success'] and going.recorder.tick_phase[going.from_tick] == 'close'
+
+
+def test_low_hands_reach_the_grasp_as_fast_as_recordings_move():
+    assert continuation.leg_seconds(0., .05) == pytest.approx(1.5) and continuation.leg_seconds(1.9, 0.) == pytest.approx(2.5)
+    assert continuation.leg_seconds(0., .015) == pytest.approx(.45) and continuation.leg_seconds(0., .001) == continuation.LEAST_S
 
 
 def test_a_stuck_hand_starts_from_where_it_is_and_not_from_its_order(arm):

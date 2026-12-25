@@ -2,9 +2,8 @@
 
 usage: remake_corrections.py DATA OLD_SET OUT [--processes 14] [--tries 2] [--evaluation] [--only-list] [--first N]
 
-Repeats every old recording up to its ``decision_tick``, from where the planner goes on for the same piece. Only hands well
-above or away from the piece (``grasp_continuation.low_beside``) that touch nothing are done again; the others would go the
-same way as before. OLD_SET is only read.
+Repeats every old recording up to its ``decision_tick``, from where the planner goes on for the same piece. Those that
+already close and lift, or already have the shape of recordings, are kept. OLD_SET is only read.
 
 OUT gets ``trajectories/`` in the format of the old set, each with ``correction.replaces``, the old recording's id;
 ``states/`` with what was tried; and ``replacements.json``: ``{old id: {"new": id} or {"kept": why} or {"none": why}}``.
@@ -60,10 +59,15 @@ def remake(args, arm, folders):
     clouds = planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls).clouds
     for folder, doc in zip(folders, docs):
         old, target, correction = doc['trajectory_id'], doc['command']['target_index'], doc['correction']
+        if args.low_only and not continuation.low_beside(hand, clouds[target]):
+            continue
         if correction['decision_tick'] != tick:
             raise ValueError('recordings of one state begin at different ticks')
-        if touches or continuation.low_beside(hand, clouds[target]) or correction['kind'] in ('carry on', 'as recorded'):
-            found[old] = dict(kept='already in the shape of recordings' if correction['kind'] == 'as recorded' else 'the hand touches something' if touches else 'the hand is low beside the piece')
+        if touches and args.skip_touching or correction['kind'] in ('carry on', 'as recorded') or args.far_only and continuation.low_beside(hand, clouds[target]):
+            found[old] = dict(kept='closes and lifts already' if correction['kind'] == 'carry on' else 'already in the shape of recordings' if correction['kind'] == 'as recorded' else 'the hand touches something' if touches else 'the hand is low beside the piece')
+            continue
+        if continuation.both_jaws_press(recorder):
+            found[old] = dict(kept='both jaws press on the piece')
             continue
         plan = correction.get('policy_plan_rad')
         toward = hand if plan is None else continuation.aim(arm, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]))
@@ -112,6 +116,9 @@ def main():
     parser.add_argument('--processes', type=int, default=14)
     parser.add_argument('--tries', type=int, default=2)
     parser.add_argument('--first', type=int, help='only so many states, spread over the set')
+    parser.add_argument('--far-only', action='store_true', help='keep the old ones of hands low beside the piece')
+    parser.add_argument('--low-only', action='store_true', help='only states of hands low beside the piece, for a trial')
+    parser.add_argument('--skip-touching', action='store_true', help='keep the old ones of hands that touch something')
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--only-list', action='store_true', help='only write replacements.json from what is there')
     args = parser.parse_args()

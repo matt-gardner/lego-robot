@@ -3,7 +3,8 @@
 ``arm_planner.plan_grasp`` starts from the arm's home and takes the first grasp that fits. Here the hand is already
 near the piece and moving. ``corrections`` offers ways to go on, nearest first:
 
-``carry on``    the jaws press on the piece, or close around it right now: close and lift.
+``carry on``    the jaws press on the piece, or close around it right now, or the hand already rests at a grasp with the piece
+                between its open jaws: close and lift.
 ``as recorded`` nothing is touched and the hand is still well above or away from the piece: to rest above the piece, already
                 turned, then straight down, with the grasps, jaw openings and times of ordinary recordings.
 ``straight``    nothing is touched and the hand is already down beside the piece: one smooth motion from the present joints
@@ -37,16 +38,17 @@ RISES = (0., .005, .01, .015, .02, .03, .05)  # Of a small move, above the highe
 LOOSEN, NEARBY = .1, 12  # Radians to open before anything held is planned for, and grasps looked at.
 ENOUGH, MOST_TRIES = 2, 14  # Failures at one rise after which only higher ones are tried, and ways simulated.
 PUSH_FREE = .002  # Metres the piece may be pushed along before that counts as extra way.
-# Seconds a leg takes for its radians and metres; shorter ones take the square root of their share. As in recordings, which
-# take 2.5 s from the arm's home to above the piece and 1.5 s for the last 5 cm.
+# Seconds a leg takes for its radians and metres. As in recordings, which take 2.5 s from the arm's home to above the piece
+# and 1.5 s for the last 5 cm.
 APPROACH, DESCENT = (2.5, 1.9, .30), (1.5, .5, .05)
-LEAST_S = .35  # For one leg of the way.
+LEAST_S, OPEN_S = .2, 1.  # For one leg of the way, and for each radian that the jaws open or narrow on a small move.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
 LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways from its middle. A hand within both is already down beside it.
 STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to rest before going down: the highest within reach.
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
+IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
 STUCK, TRAILS_S, LET_UP_S = .008, .2, .3  # Metres and seconds that a free hand may be behind its order, and seconds to take an order back.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
@@ -249,10 +251,9 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
     return dict(site=site, up=lean[:, 2], heading=heading, pitch=pitch, at=at, grip=grip, lift=lift, meets=meets, opened=opened)
 
 
-def leg_seconds(turn, move, last):
-    """How long a leg of ``turn`` radians and ``move`` metres takes. The last one ends at the piece, so its final 5 cm are slower."""
-    pace = lambda seconds, radians, metres, most: seconds * math.sqrt(min(most, max(turn / radians, move / metres)))
-    return max(LEAST_S, pace(*APPROACH, math.inf), pace(*DESCENT, 1.) if last else 0.)
+def leg_seconds(turn, move, last=True):
+    """How long a leg of ``turn`` radians and ``move`` metres takes at the greatest speed of recordings: that of their way down for the last leg, else that of their way from home."""
+    return max(LEAST_S, APPROACH[0] * max(turn / APPROACH[1], move / APPROACH[2]), DESCENT[0] * min(1., move / DESCENT[2]) if last else 0.)
 
 
 def way_to(arm, obstacles, grasp, joints, speed, limits):
@@ -294,7 +295,7 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise):
     lengths = np.array([np.linalg.norm(b[:3] - a[:3]) + LEVER * turn_between(a[3:], b[3:]) for a, b in zip(sites, sites[1:])])
     turns = [np.abs(b - a)[:5].max() for a, b in zip(points, points[1:])]
     share = np.maximum(np.maximum(turns, .02) / sum(turns) if sum(turns) > .02 else np.ones(len(turns)), .15)
-    seconds = max(.5, leg_seconds(sum(turns), sum(np.linalg.norm(b[:3] - a[:3]) for a, b in zip(sites, sites[1:])), last=True))
+    seconds = max(OPEN_S * abs(end[5] - joints[5]), leg_seconds(sum(turns), sum(np.linalg.norm(b[:3] - a[:3]) for a, b in zip(sites, sites[1:]))))
     way = smooth_way(points, speed, seconds * share / share.sum())
     u = np.minimum(1., np.arange(1, len(way) + 1) * DT / min(.3, seconds / 2))
     way[:, 5] = joints[5] + (end[5] - joints[5]) * u ** 3 * (10 - 15 * u + 6 * u * u)
@@ -365,6 +366,17 @@ class Continuation:
     def finish(self):
         """What follows once a way is chosen, and the recorder's verdict."""
         return self.demo.grasp()
+
+    def in_place(self):
+        """Whether the hand rests at a grasp with the piece between its open jaws, so that all that is missing is to close them."""
+        arm, demo = self.arm, self.demo
+        joints = np.asarray(demo_joints(demo), float)
+        hand, before = arm.site(joints), arm.site(self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))])
+        if demo.target in self.touches or self.stuck or np.linalg.norm(hand[:3] - before[:3]) / .05 > IN_PLACE[3] or not self.surrounds():
+            return False
+        scene = planner.Scene(demo.scene.parts, np.asarray(demo.world.poses(), float), demo.scene.walls)
+        return any(np.linalg.norm(site[:2] - hand[:2]) < IN_PLACE[0] and abs(site[2] - hand[2]) < IN_PLACE[1] and turn_between(quaternion(turn), hand[3:]) < IN_PLACE[2]
+                   for _, site, turn, *_ in nearest_grasps(arm, scene, demo.target, hand, joints)[:20])
 
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
@@ -481,7 +493,7 @@ class Continuation:
         """In place of ``Demonstration.pick`` when the piece is already between the jaws."""
         recorder, demo = self.recorder, self.demo
         joints = recorder.request.copy()
-        demo.phase('close').move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else .8)
+        demo.phase('close').move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else 1.)  # A second, as in recordings.
         recorder.hold(0. if self.pressed else .3)
         raised = next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., d))) is not None), None)
         if raised is None:
@@ -610,7 +622,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     """
     first, done = make(begin(), toward, pressed), 0
     touches = bool(first.touches)
-    kinds = ['carry on'] if pressed or closing and first.surrounds() else []
+    kinds = ['carry on'] if pressed or closing and first.surrounds() or first.in_place() else []
     if first.touches:
         kinds += ['small move', 'back up']
     elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points()):
