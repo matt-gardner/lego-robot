@@ -13,10 +13,20 @@ from correct_attempts import select
 from other_targets import collect
 
 work, shared = map(Path, sys.argv[1:3])
-SETS = {'grasp-attempts-20261225': [('r1', 'attempts'), ('r2', 'attempts'), ('r3', 'attempts'), ('r4', 'attempts')], 'grasp-same-state-20261225': [('ot1', 'groups'), ('ot2', 'groups'), ('ot3', 'groups'), ('ot4', 'groups'), ('otrec', 'groups')],
-        'EVALUATION-ONLY-grasp-same-state-20261225': [('oteval', 'groups'), ('oteval2', 'groups'), ('oteval3', 'groups')]}
+ROUND_1 = {'grasp-attempts-round2': 'grasp-attempts-20261225', 'grasp-same-state-round2': 'grasp-same-state-20261225'}  # Frozen: SFT round one links these files.
+
+
+def group(folder):
+    return (json.loads((folder / 'trajectory.json').read_text())['correction'].get('same_state') or {}).get('id')
+
+
+# The evaluation set of round two is complete in itself: it repeats the states of round one, with the targets found since.
+SETS = {'grasp-attempts-round2': [('r1', 'attempts'), ('r2', 'attempts'), ('r3', 'attempts'), ('r4', 'attempts')], 'grasp-same-state-round2': [('ot1', 'groups'), ('ot2', 'groups'), ('ot3', 'groups'), ('ot4', 'groups'), ('otrec', 'groups')],
+        'EVALUATION-ONLY-grasp-same-state-round2': [('oteval', 'groups'), ('oteval2', 'groups'), ('oteval3', 'groups')]}
 for name, parts in SETS.items():
     counts, target = {}, shared / name
+    before = list((shared / ROUND_1[name] / 'trajectories').glob('*/traj_*')) if name in ROUND_1 else []
+    old, old_groups = {(path.parent.name, path.name) for path in before}, {group(path) for path in before} - {None}
     for part, kind in parts:
         out = work / part
         if not out.exists():
@@ -29,7 +39,7 @@ for name, parts in SETS.items():
         counts[part] = report
         for source in sorted((out / 'set' / 'trajectories').glob('*/*')):
             place = target / 'trajectories' / source.parent.name / source.name
-            if not place.exists():
+            if not place.exists() and (source.parent.name, source.name) not in old and group(source) not in old_groups:
                 stage = place.with_name('.new-' + place.name)
                 shutil.rmtree(stage, ignore_errors=True)
                 shutil.copytree(source, stage)
