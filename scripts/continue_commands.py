@@ -105,6 +105,25 @@ def draw_states(data, count, seed, commands, validation=False):
     return found
 
 
+def draw_places(data, sets, count, seed):
+    """``(recording, seed)`` as from ``draw_states``, of the places in these evaluation sets, one of each pile in turn.
+
+    Only piles of the present validation recordings that have no place of their own. The recordings are absolute paths.
+    """
+    shown = {name.split('/')[0] for name, _ in draw_states(data, 1000, 0, list(COMMANDS), True)}
+    have = {name.split('/')[0] for name, _ in draw_states(data, 1000, 0, ['place'], True) if json.loads((data / 'trajectories' / name / 'trajectory.json').read_bytes())['command']['phrase'] == 'place'}
+    rng, piles = np.random.default_rng(seed), {}
+    for root in sets:
+        for path in sorted((root.resolve() / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
+            doc = json.loads(path.read_bytes())
+            if doc['correction'].get('use') != 'evaluation only' or doc['pile_id'] not in shown:
+                raise ValueError(f'not of an evaluation set: {path}')
+            if doc['success'] and doc['command']['phrase'] == 'place' and doc['pile_id'] not in have:
+                piles.setdefault(doc['pile_id'], []).append(str(path.parent))
+    turns = [[names[i] for i in rng.permutation(len(names))] for names in (piles[key] for key in sorted(piles))]
+    return [(name, int(rng.integers(2 ** 31))) for names in itertools.zip_longest(*turns) for name in names if name][:count]
+
+
 def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=None, low=False, close_goals=False):
     """An episode at a random moment of the recording, perhaps with the hand shifted. Returns it with ``late`` and the shift in millimetres."""
     ticks, phases = recording.observation_ticks, recording['tick_phase']
@@ -580,6 +599,7 @@ def main():
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
     parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
     parser.add_argument('--close-goals', action='store_true', help='with --near-goal and recordings: ask only for goals right below the held piece and 5 to 30 mm away on all sides')
+    parser.add_argument('--places-of', type=Path, nargs='+', help='with --close-goals and --validation: evaluation sets like OUT; take the states from their places, on piles that have no place among the recordings')
     parser.add_argument('--near-push', action='store_true', help='states of push recordings during a stroke or shortly before one')
     parser.add_argument('--far', action='store_true', help='states of recordings before anything is grasped or pushed, and only pieces the hand is not low beside: these ways go to rest above the piece, as recordings do')
     parser.add_argument('--now', choices=('close', 'lower', 'release'), help='places of recordings from right before the jaws close at the grasp, right before the piece is let down, or right before the jaws open at the goal')
@@ -604,6 +624,8 @@ def main():
         parser.error('--near-push needs --from-commands push --commands push, and recordings')
     if args.close_goals and (not args.near_goal or args.attempts):
         parser.error('--close-goals needs --near-goal and recordings')
+    if args.places_of and not (args.close_goals and args.validation):
+        parser.error('--places-of needs --close-goals and --validation')
     if args.far and (args.near_goal or args.near_push or args.attempts):
         parser.error('--far is for moments of recordings, without --near-goal or --near-push')
     if args.now and (args.far or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
@@ -638,6 +660,8 @@ def main():
         if wrong := set(shown) - piles:
             parser.error(f'piles of the other kind: {sorted(wrong)}')
         jobs = [(args, name, args.seed) for names in itertools.zip_longest(*shown.values()) for name in names if name]  # One of each pile, then a second.
+    elif args.places_of:
+        jobs = [(args, *state) for state in draw_places(args.data, args.places_of, args.states, args.seed)]
     else:
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
     if args.skip:  # Finished there already.
