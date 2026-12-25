@@ -1,5 +1,6 @@
 """native_pile_scene: default-off merge flag keeps per-cell output; scenes compile for FK."""
 import json
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -10,7 +11,7 @@ import pytest
 from so101.catalog_curved_cells import append_native_catalog_body
 from so101.native_pile_scene import build_arm_pile_scene
 
-DATA = Path("/Library/MgardnerWeb/private/data/lego-robot-data")
+DATA = Path(os.environ.get("LEGO_DATA_ROOT", "/no-lego-data"))
 PILE = DATA/"lego-canonical/piles-rust-v7-065rc1/pile_0009"
 BASE = DATA/"outputs/rust-lm-behavior-v2/seed-101/model.xml"
 needs_data = pytest.mark.skipif(not (PILE.exists() and BASE.exists()), reason="real pile/base scene not on this host")

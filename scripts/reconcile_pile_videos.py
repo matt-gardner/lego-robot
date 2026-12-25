@@ -9,8 +9,6 @@ import argparse
 import json
 from pathlib import Path
 
-DATA = Path("/Library/MgardnerWeb/private/data/lego-robot-data")
-
 
 def _key(pile: str) -> str:
     return pile.replace("/", "_")
@@ -95,7 +93,7 @@ def reconcile(data: Path, only=(), apply=False, force=False) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--data", type=Path, default=DATA)
+    ap.add_argument("--data", type=Path, required=True)
     ap.add_argument("--run", action="append", default=[])
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--force", action="store_true")

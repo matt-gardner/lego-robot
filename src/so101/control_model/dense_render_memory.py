@@ -13,6 +13,17 @@ class _Usage(C.Structure):  # Darwin rusage_info_v0
         ('user','sys','pkg','intr','pageins','wired','resident','footprint','start','exit')]
 
 
+def footprint(pid):
+    """Bytes a process takes up, with what is compressed or swapped; on other systems than the Mac what is resident."""
+    if sys.platform != 'darwin':
+        return psutil.Process(pid).memory_info().rss
+    info, usage = _Usage(), C.CDLL('/usr/lib/libproc.dylib').proc_pid_rusage
+    usage.argtypes, usage.restype = [C.c_int, C.c_int, C.c_void_p], C.c_int
+    if usage(pid, 0, C.byref(info)) != 0:
+        raise RuntimeError(f'footprint unavailable for {pid}')
+    return info.footprint
+
+
 class MemoryWatch:
     def __init__(self, workers, limit, reserve):
         self.workers = workers

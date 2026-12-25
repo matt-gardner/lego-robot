@@ -169,6 +169,49 @@ def shift_window(trajectory, frame, seed, robot=None):
     return shift, None
 
 
+def moved_hand(robot, q, wanted):
+    """Change of the first four joints that moves the hand by ``wanted`` metres with the least motion, or None."""
+    start, change = robot.hand(q), np.zeros(6)
+    for _ in range(12):
+        miss = start + wanted - robot.hand(q + change)
+        slopes = np.stack([(robot.hand(q + change + 1e-5 * np.eye(6)[j]) - robot.hand(q + change)) / 1e-5 for j in range(4)], 1)
+        change[:4] += np.linalg.lstsq(np.vstack([slopes, .01 * np.eye(4)]), np.r_[miss, np.zeros(4)], rcond=None)[0]
+    return change if np.linalg.norm(start + wanted - robot.hand(q + change)) <= .001 else None
+
+
+def beside_path(trajectory, frame, size, seed, frames=15, tries=24, robot=None):
+    """Six joint offsets that put the hand ``size`` metres beside the recording at ``frame``, or the reason why not.
+
+    For starting a policy slightly wrong: the offset grows over the ``frames`` before, which must stay in free space
+    and clear of everything. The first of ``tries`` random directions that does is taken.
+    """
+    robot, rng = robot or robot_of(trajectory), np.random.default_rng(seed)
+    if frame < frames or any(phase not in FREE for phase in trajectory['phase'][frame - frames:frame + 1]):
+        return None, REASONS[0]
+    rows, tree, why = trajectory['joint_positions_rad'][frame - frames:frame + 1], surroundings(trajectory, frame), None
+    for _ in range(tries):
+        way = rng.normal(size=3) * [1, 1, .5]
+        change = moved_hand(robot, rows[-1], size * way / np.linalg.norm(way))
+        if change is None:
+            why = why or REASONS[3]
+            continue
+        path = rows + np.outer(np.linspace(0, 1, len(rows)), change)
+        if ((path[:, :5] < robot.limits[:5, 0] + JOINT_ROOM) | (path[:, :5] > robot.limits[:5, 1] - JOINT_ROOM)).any():
+            why = why or REASONS[2]
+            continue
+        for q in path[::-3]:
+            frame_now = robot.frames(q)
+            bad = (REASONS[4] if np.hypot(*(frame_now[4][0] + frame_now[4][1] @ robot.site_offset)[:2]) < FROM_BASE else
+                   REASONS[5] if robot.lowest(frame_now) < TABLE_Z + OVER_TABLE else
+                   REASONS[6] if robot.hits(q, tree) else REASONS[7] if not robot.camera_clear([q], tree) else None)
+            if bad:
+                why = why or bad
+                break
+        else:
+            return change, None
+    return None, why
+
+
 def shifted(joints, shift):
     """Joint rows of a window, its history first, with the shift applied."""
     return np.asarray(joints, float) + np.outer(shift.left(np.arange(len(joints)) - HISTORY + 1), shift.joints)

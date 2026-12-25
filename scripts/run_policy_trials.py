@@ -1,6 +1,6 @@
 """Policy side of closed-loop trials: renders the wrist image, runs the weights and sends joint targets to the physics servers.
 
-usage: run_policy_trials.py DATA OUTPUT SERVER [SERVER ...] (--weights FOLDER | --recorded) [--ids ID ...] [--each 5] [--execute 15] [--seed 0]
+usage: run_policy_trials.py DATA OUTPUT SERVER [SERVER ...] (--weights FOLDER | --recorded | --still) [--start COMMAND:PHASE:SECONDS[:WHICH] ...] [--ids ID ...] [--each 5] [--execute 15] [--seed 0]
 
 Each SERVER is the exchange folder of one serve_policy_trials.py. One process with one model answers all of them;
 a server may appear later, and takes the next start from one queue, the longest first. Decisions are seeded by
@@ -22,7 +22,7 @@ import time
 import numpy as np
 
 from so101.exchange import receive, send
-from so101.policy_trial import RecordedPlayer
+from so101.policy_trial import RecordedPlayer, StillPlayer
 from so101.sft_view import SftView, current
 from so101.trajectory_data import load_trajectory
 
@@ -39,8 +39,8 @@ class Server:
         return (self.folder / f'{name}.npz').exists()
 
 
-def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01):
-    """Run every (ident, trajectory) of ``queue`` on whichever server is free, and pass each outcome to ``save``."""
+def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll=.01, stay=False):
+    """Run every (ident, trajectory) or (ident, trajectory, late start) of ``queue`` on whichever server is free, and pass each outcome to ``save``."""
     queue, servers = list(queue), [Server(folder) for folder in folders]
     begun = time.monotonic()
     try:
@@ -51,10 +51,10 @@ def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll
                     receive(server.folder, 'ready')
                     server.state = 'free'
                 if server.state == 'free' and queue:
-                    ident, trajectory = queue.pop(0)
+                    ident, trajectory, *late = queue.pop(0)
                     server.state, server.heard, quiet = 'busy', time.monotonic(), False
                     server.trial = dict(ident=ident, trajectory=trajectory, player=make_player(trajectory), step=0, begun=time.time(), thinking=[])
-                    send(server.folder, 'start', dict(trajectory=f"{trajectory.doc['pile_id']}/{trajectory.doc['trajectory_id']}", limit_s=limit_s))
+                    send(server.folder, 'start', dict(trajectory=f"{trajectory.doc['pile_id']}/{trajectory.doc['trajectory_id']}", limit_s=limit_s, **(dict(late=late[0]) if late else {})))
                 elif server.state == 'busy':
                     trial = server.trial
                     if server.waiting('result'):
@@ -81,7 +81,9 @@ def serve(queue, folders, make_player, save, limit_s=None, silence=SILENCE, poll
             if quiet:
                 time.sleep(poll)
         for server in servers:  # One that appears later finds this too.
-            if server.state in ('free', 'expected'):
+            if stay and server.state == 'free':
+                send(server.folder, 'ready')  # In the server's place, for whoever runs next.
+            elif not stay and server.state in ('free', 'expected'):
                 send(server.folder, 'start', dict(finish=True))
     except BaseException:
         for server in servers:  # This side is gone, so nobody should wait for it.
@@ -99,10 +101,35 @@ class Player:
         return self.inner.targets()[:self.execute + 1]
 
 
+def late_start(text):
+    """``grasp:close:-0.3`` or, to name which time the phase begins, ``push:push:0:-1``, as (command, late start)."""
+    command, phase, offset, *occurrence = text.split(':')
+    if command not in ('view', 'grasp', 'place', 'push') or not phase or len(occurrence) > 1:
+        raise ValueError(text)
+    return command, dict(phase=phase, offset_s=float(offset), occurrence=int(occurrence[0]) if occurrence else 0)
+
+
+def at_starts(chosen, starts):
+    """Every recording once per start of its command, with the start in the name. Without starts, the recordings themselves."""
+    if not starts:
+        return chosen
+    return [(f"{ident}@{late['phase']}{late['offset_s']:+g}" + (f"#{late['occurrence']}" if late['occurrence'] else ''), trajectory, late)
+            for ident, trajectory in chosen for command, late in starts if command == trajectory.command['phrase']]
+
+
+def listed_starts(chosen, path):
+    """The starts in a file of JSON lines with ``recording``, ``name`` and ``late``, for those of the recordings it mentions."""
+    known, rows = dict(chosen), [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+    queue = [(f"{row['recording']}@{row['name']}", known[row['recording']], row['late']) for row in rows if row['recording'] in known]
+    if len({ident for ident, *_ in queue}) != len(queue):
+        raise ValueError(f'{path} names a start twice')
+    return queue
+
+
 def different_engines(chosen):
     """One line per engine build and settings when the recordings need more than one, else nothing."""
     groups = {}
-    for ident, trajectory in chosen:
+    for ident, trajectory, *_ in chosen:
         engine = trajectory.doc['engine']
         groups.setdefault((engine['native_sha256'], json.dumps(engine['settings'], sort_keys=True)), []).append(ident)
     return [f'build {build[:12]} {settings}: {" ".join(idents)}' for (build, settings), idents in groups.items()] if len(groups) > 1 else []
@@ -116,6 +143,11 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--weights', type=Path)
     source.add_argument('--recorded', action='store_true')
+    source.add_argument('--still', action='store_true', help='hold the target the start ends with, to see what succeeds without doing anything')
+    parser.add_argument('--start', type=late_start, action='append', metavar='COMMAND:PHASE:SECONDS[:WHICH]',
+                        help='let the recording run up to this many seconds after a phase begins (negative: before) and hand over there; repeat for more starts')
+    parser.add_argument('--starts', type=Path, help='instead of --start: JSON lines with recording, name and late, such as an own joint_offset for each')
+    parser.add_argument('--stay', action='store_true', help='leave the servers waiting for another run instead of ending them')
     parser.add_argument('--ids', nargs='+')
     parser.add_argument('--each', type=int, default=5)
     parser.add_argument('--execute', type=int, default=15)
@@ -140,7 +172,8 @@ def main():
         chosen = choose(recordings, args.each)
     results = args.output / 'results.jsonl'
     done = {json.loads(line)['id'] for line in results.read_text().splitlines()} if results.exists() else set()
-    chosen = [(ident, trajectory) for ident, trajectory in chosen if ident not in done]
+    queue = listed_starts(chosen, args.starts) if args.starts else at_starts(chosen, args.start)
+    chosen = [item for item in queue if item[0] not in done]
     if mixed := different_engines(chosen):
         raise SystemExit('one server runs one engine build with one set of settings, but these recordings need several. '
                          'Give each group its own servers and --ids:\n' + '\n'.join(mixed))
@@ -155,7 +188,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
 
     def make_player(trajectory):
-        return Player(RecordedPlayer(trajectory) if loaded is None else LivePolicy(loaded, trajectory, seed=args.seed), args.execute)
+        return Player(StillPlayer() if args.still else RecordedPlayer(trajectory) if loaded is None else LivePolicy(loaded, trajectory, seed=args.seed), args.execute)
 
     def save(trial, info, arrays):
         if arrays:
@@ -163,12 +196,12 @@ def main():
         thinking = trial['thinking']
         row = dict(id=trial['ident'], command=trial['trajectory'].command['phrase'], pieces=len(trial['trajectory'].parts), decisions=trial['step'], **info,
                    seconds=round(time.time() - trial['begun']), seconds_per_decision=float(np.median(thinking)) if thinking else None,
-                   source='recorded targets' if loaded is None else str(args.weights))
+                   source='holding still' if args.still else 'recorded targets' if loaded is None else str(args.weights))
         with results.open('a') as file:
             file.write(json.dumps(row) + '\n')
         print(json.dumps(row), flush=True)
 
-    serve(chosen, args.servers, make_player, save, args.limit_s)
+    serve(chosen, args.servers, make_player, save, args.limit_s, stay=args.stay)
 
 
 if __name__ == '__main__':

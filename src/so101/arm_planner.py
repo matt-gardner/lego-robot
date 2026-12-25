@@ -760,6 +760,7 @@ class WristView:
 
         self.mj = mujoco
         spec = mujoco.MjSpec.from_string(arm.robot.doc['mjcf_source'])
+        spec.meshdir = os.environ.get('SO101_ROBOT_ASSETS', spec.meshdir)  # The robot file names the folder where its meshes once lay.
         flags = dict(contype=0, conaffinity=0, group=1)
         for i, raw in enumerate(scene.parts):
             body = spec.worldbody.add_body(name=f'piece{i}', mocap=True)
@@ -818,6 +819,10 @@ class WristViewAside:
 
     def seen(self, q, poses):
         return json.loads(self.answer(lambda view: json.dumps(view.seen(q, poses))))
+
+    def each_pixels(self, shots, target):
+        """``pixels`` of every one of ``(joints, piece poses)``."""
+        return json.loads(self.answer(lambda view: json.dumps([view.pixels(q, poses, target) for q, poses in shots])))
 
     def answer(self, question):
         """What ``question`` says about a ``WristView``, as text."""
