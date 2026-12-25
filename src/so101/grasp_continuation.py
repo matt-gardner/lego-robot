@@ -44,6 +44,8 @@ APPROACH, DESCENT = (2.5, 1.9, .30), (1.5, .5, .05)
 LEAST_S, OPEN_S = .2, 1.  # For one leg of the way, and for each radian that the jaws open or narrow on a small move.
 PEAK = 1.875 * 1.9 / 2.5, 1.875 * .05 / 1.5  # Radians and metres a second: the most that recordings reach on their way from home and on their way down.
 QUICK, QUICK_SETTLE_S = (.15, .2), (.1, .2)  # Seconds to speed up and to brake on a quick way; and to wait and to take out the remaining error after it.
+EARLY = .3, .35  # The same two for hands that are still moving: gentler, as they also have to leave their old course.
+TURNS = .1  # Radians a second of an arm joint's order, from which a hand is under way even if it stays in place.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
@@ -192,13 +194,13 @@ def time_left(whole, change, speed):
     return float(whole * (1 - np.interp(max(0., speed @ change / far) * whole / far, pace, u)))
 
 
-def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False):
+def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, near=NEAR, ramps=QUICK):
     """The way of recordings from ``joints``: to rest above the piece, already turned, then straight down.
 
     Returns ``(way, ticks of the first part, height of the stop)`` or None. ``grasp`` needs ``site`` and ``up`` in metres,
     ``at`` (arm joints there), ``opened`` (jaw angle), ``heading`` and ``pitch``; the beginning of a stroke will do as well.
     A hand below the usual height of that stop rises no more than it must; one that is already above the grasp and turned
-    only goes down. One that ``stands`` within ``NEAR`` of the grasp, but not above it, gets going at once on the same way.
+    only goes down. One that ``stands`` within ``near`` of the grasp, but not above it, gets going at once on the same way.
     """
     joints, up, end = np.asarray(joints, float), np.asarray(grasp['up'], float), np.r_[grasp['at'], grasp['opened']]
     here = arm.site(joints)
@@ -219,9 +221,9 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False):
             continue
         above = np.r_[above, grasp['opened']]
         seconds = pace(APPROACH, above, LEAST_S)
-        if stands and np.linalg.norm(here[:3] - grasp['site']) < NEAR:  # At the greatest speed that this way has anyhow.
+        if stands and np.linalg.norm(here[:3] - grasp['site']) < near:  # At the greatest speed that this way has anyhow.
             peak = [1.875 * max(way, 1e-6) / seconds for way in (np.abs(above - joints)[:5].max(), np.linalg.norm(arm.site(above)[:3] - here[:3]))]
-            first = quick_way(arm, [joints, above], speed, [seconds], peak=peak)
+            first = quick_way(arm, [joints, above], speed, [seconds], peak=peak, ramps=ramps)
         else:
             first = smooth_way([joints, above], speed, [seconds])
         first = np.clip(first, limits[:, 0], limits[:, 1])
@@ -271,9 +273,9 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
     return dict(site=site, up=lean[:, 2], heading=heading, pitch=pitch, at=at, grip=grip, lift=lift, meets=meets, opened=opened)
 
 
-def quick_way(arm, points, speed, seconds, least=0., peak=PEAK):
+def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
     """``smooth_way``'s path through ``points``, travelled so that a hand that stands gets going at once: it speeds up within
-    ``QUICK[0]`` s, goes on at the greatest speed that recordings have on their way down (or turn at), and brakes over ``QUICK[1]`` s.
+    ``ramps[0]`` s, goes on at the greatest speed that recordings have on their way down (or turn at), and brakes over ``ramps[1]`` s.
 
     A policy carries out the first half second of a plan and then sees where it is. With a soft start it is where it was, and
     puts off the grasp again. ``seconds`` only share out the path between the points; the whole takes ``least`` at least.
@@ -283,9 +285,9 @@ def quick_way(arm, points, speed, seconds, least=0., peak=PEAK):
     sites = np.array([arm.site(q)[:3] for q in path[marks]])
     cost = np.maximum(np.abs(np.diff(path[marks], axis=0))[:, :5].max(1) / peak[0], np.linalg.norm(np.diff(sites, axis=0), axis=1) / peak[1])
     gone = np.interp(np.arange(len(path)), marks, np.r_[0., np.cumsum(cost)])  # Seconds at full speed.
-    ramps = sum(QUICK) / 2
-    top = min(1., math.sqrt(gone[-1] / ramps)) if gone[-1] > 0 else 1.
-    up, brake = QUICK[0] * top, QUICK[1] * top
+    ramps_s = sum(ramps) / 2
+    top = min(1., math.sqrt(gone[-1] / ramps_s)) if gone[-1] > 0 else 1.
+    up, brake = ramps[0] * top, ramps[1] * top
     whole = max(gone[-1] / top + (up + brake) / 2, 1e-6)
     count = max(1, round(max(whole, least, LEAST_S) / DT))
     t = np.arange(0, count + 1) / count * whole
@@ -296,7 +298,7 @@ def quick_way(arm, points, speed, seconds, least=0., peak=PEAK):
     keep = np.r_[True, np.diff(gone) > 0]
     way = np.stack([np.interp(done, gone[keep], joint[keep]) for joint in path.T], 1)
     way[-1] = points[-1]
-    now, fade = np.arange(0, count + 1) * DT, min(QUICK[1], count * DT)  # The speed the hand had dies away without moving where the way ends.
+    now, fade = np.arange(0, count + 1) * DT, min(ramps[1], count * DT)  # The speed the hand had dies away without moving where the way ends.
     way += np.asarray(speed, float) * (now * np.clip(1 - now / fade, 0., 1.) ** 3)[:, None]
     return way[1:]
 
@@ -383,6 +385,8 @@ def move_hand(arm, joints, shift):
 
 class Continuation:
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
+
+    near, ramps = NEAR, QUICK
 
     def __init__(self, trial, toward, pressed=False):
         """``pressed``: both jaws press on the piece. The trial cannot tell, as a kept state does not include the last contact forces."""
@@ -529,7 +533,7 @@ class Continuation:
             if grasp is None:
                 why = 'no room for the hand' if why.startswith('no g') else why
                 continue
-            found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands)
+            found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
             if found is None:
                 why, fitting = 'no free way to a grasp', fitting + 1
                 if fitting == 40:  # As many as recordings try.
@@ -664,6 +668,18 @@ class Continuation:
         if report['success'] and report['camera_overlap_mm'] > demo_recorder.CAMERA_OVERLAP_MM:
             report.update(success=False, why='camera passed through a piece')
         return report
+
+
+class Early(Continuation):
+    """Gets going at once although the hand is still moving, as ``Continuation`` does only for hands that stand.
+
+    A soft start keeps the hand on its old course for the half second that a policy carries out; what it still has to turn is then hardly begun.
+    """
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        if not self.touches and not (self.stands and np.abs(self.speed[:5]).max() < TURNS):
+            self.stands, self.near, self.ramps = True, math.inf, EARLY  # One that rests far away still starts softly, as recordings do.
 
 
 def is_stuck(recorder, arm):

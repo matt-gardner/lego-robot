@@ -73,12 +73,15 @@ def remake(args, arm, folders):
             found[old] = dict(kept='closes and lifts already' if correction['kind'] == 'carry on' else 'already in the shape of recordings' if correction['kind'] == 'as recorded' else 'the hand touches something' if touches else 'the hand is low beside the piece')
             continue
         pressed = continuation.both_jaws_press(recorder)
+        if args.early and (touches or shut or correction['kind'] == 'carry on'):
+            found[old] = dict(kept='closes and lifts already' if not touches else 'the hand touches something')
+            continue
         if pressed and not shut and not args.ids:
             found[old] = dict(kept='both jaws press on the piece')
             continue
         plan = correction.get('policy_plan_rad')
         toward = hand if plan is None else continuation.aim(arm, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]))
-        tries, going = ask(arm, slot, moment, target, trial.demo.target, toward, args.tries, pressed, shut)
+        tries, going = ask(arm, slot, moment, target, trial.demo.target, toward, args.tries, pressed, shut, continuation.Early if args.early else continuation.Continuation)
         last = tries[-1]
         if shut and last['kind'] != 'carry on':
             found[old] = dict(kept='closes and lifts; lifting at once does not work')
@@ -131,6 +134,7 @@ def main():
     parser.add_argument('--low-only', action='store_true', help='only states of hands low beside the piece, for a trial')
     parser.add_argument('--skip-touching', action='store_true', help='keep the old ones of hands that touch something')
     parser.add_argument('--ids', type=lambda path: set(json.loads(Path(path).read_text())), help='a JSON list of old ids: do these and no others, whatever their kind')
+    parser.add_argument('--early', action='store_true', help='hands that still move get going at once too (grasp_continuation.Early); with --ids: those of moving hands')
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--only-list', action='store_true', help='only write replacements.json from what is there')
     args = parser.parse_args()

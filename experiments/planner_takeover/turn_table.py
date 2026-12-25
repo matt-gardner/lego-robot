@@ -1,4 +1,4 @@
-"""Tables of turn_trial.py. usage: turn_table.py OUT"""
+"""Tables of turn_data.py. usage: turn_table.py OUT"""
 from collections import Counter, defaultdict
 import json
 from pathlib import Path

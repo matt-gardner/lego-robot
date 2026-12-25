@@ -1,6 +1,6 @@
-"""Trial: grasps that differ only by how the told piece lies (A), or by how the hand is turned (B).
+"""Grasps that differ only by how the told piece lies (A), or by how the hand is turned (B).
 
-usage: turn_trial.py DATA OUT [--groups 30] [--hands 30] [--processes 4] [--seed 1] [--evaluation]
+usage: turn_data.py DATA OUT [--groups 30] [--hands 30] [--square .33] [--moments 2] [--processes 4] [--seed 1] [--evaluation]
 
 A, a group: one moment of a recording, 25 to 100 mm from the grasp, moving on or standing, played again from the start with the told piece
 turned about the vertical through its middle, so that the hand still has to turn by -67, -22, 22 or 67 degrees, or by -33, -17, 17 or 33 for a
@@ -25,8 +25,8 @@ from planner_takeover import PATIENT_S, TRY_S, Moment, at_frames, keep_correctio
 import numpy as np
 from scipy.spatial import cKDTree
 
-from collect_trajectories import ROBOT
-from other_targets import allowed, judged
+from collect_trajectories import ROBOT, reserved_piles
+from other_targets import evaluation_piles, judged
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as continuation
@@ -61,6 +61,12 @@ def turned_poses(poses, target, middle, angle):
     return poses
 
 
+def is_square(cloud):
+    """Whether a piece is about as wide as long, seen from above."""
+    spread = np.linalg.eigvalsh(np.cov((cloud[:, :2] - cloud[:, :2].mean(0)).T))
+    return bool(math.sqrt(spread[0] / spread[1]) > SQUARE)
+
+
 def lies_free(scene, target):
     """Whether the piece rests on the table and has ``ROOM`` to every other piece and wall."""
     return scene.clouds[target][:, 2].min() < planner.TABLE_Z + .001 and cKDTree(scene.others(target)).query(scene.clouds[target])[0].min() > ROOM
@@ -80,14 +86,6 @@ def episode(args, arm, recording, late, angle=0.):
     policy_trial.PolicyTrial._pieces_as_recorded = (lambda *_: True) if angle else AS_RECORDED  # The arm is still compared.
     start = PreparedStart(arm, trajectory, late, build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS), prove=False)
     return trajectory, Slot().begin(start)
-
-
-class Early(continuation.Continuation):
-    """Gets going at once although the hand is still moving, as hands that stand do. A policy carries out only the first half second."""
-
-    def __init__(self, *args):
-        super().__init__(*args)
-        self.stands = self.stands or not self.touches
 
 
 def grasp(arm, slot, moment, hand, make):
@@ -132,7 +130,7 @@ def answer(args, arm, trial, trajectory, job, name, more):
         tries, going = grasp(arm, slot, moment, hand, continuation.Continuation)
         course, _ = course_of(arm, going)
         row['soft'] = dict(success=bool(tries[-1]['success']), turns_deg=round(math.degrees(course[-1]), 1), after_half_s=round(math.degrees(course[min(15, len(course) - 1)]), 1), closes_after_s=round(len(course) / 30, 2))
-    tries, going = grasp(arm, slot, moment, hand, Early)
+    tries, going = grasp(arm, slot, moment, hand, continuation.Early)
     last = tries[-1]
     if not last['success']:
         return dict(row, result='planner fails: ' + str(last['why'])[:60])
@@ -183,8 +181,7 @@ def group(args, arm, job):
             first = np.array(recorder.q), np.array(recorder.requested), poses
             if not lies_free(scene, target):
                 return [dict(result='piece does not lie free')]
-            spread = np.linalg.eigvalsh(np.cov((scene.clouds[target][:, :2] - scene.clouds[target][:, :2].mean(0)).T))
-            square, hand = bool(math.sqrt(spread[0] / spread[1]) > SQUARE), arm.site(recorder.q[-1])
+            square, hand = is_square(scene.clouds[target]), arm.site(recorder.q[-1])
             now = closing_way(planner.rotation(hand[3:]))
             ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, hand, np.asarray(recorder.q[-1], float))]
             if not ways:
@@ -248,42 +245,60 @@ def check(job):
     return job['name'], [row['result'] for row in rows], round(time.time() - began)
 
 
+def candidates(args, arm):
+    """``[(folder, whether its piece is about as wide as long, whether it lies free)]`` of all whole successful recordings that grasp a piece, places included."""
+    names, hashes = reserved_piles(args.data)
+    present = evaluation_piles(args.data) if args.evaluation else None
+    found = []
+    for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
+        doc = json.loads(path.read_bytes())
+        fits = doc['pile_id'] in present if args.evaluation else doc['pile_id'] not in names and doc['pile_sha256'] not in hashes
+        if not fits or doc['command']['phrase'] not in ('grasp', 'place') or not doc['success'] or doc['sft_exclusion'] or doc['robot_sha256'] != arm.robot.sha256 or 'engine' not in doc:
+            continue
+        recording = load_trajectory(path.parent)
+        scene, target = planner.Scene(recording.pile.part_bytes, np.asarray(recording['body_poses_xyz_wxyz'][0], float), recording.static_boxes), recording.doc['command']['target_index']
+        found.append((path.parent, is_square(scene.clouds[target]), lies_free(scene, target)))
+    return found
+
+
 def jobs(args, arm):
-    """One moment a pile, drawn at random among whole successful grasp recordings."""
-    rng, found, tight = np.random.default_rng(args.seed), [], 0
-    folders = sorted((args.data / 'trajectories').glob('pile_*'))
-    wants = [('A', kind) for _ in range(args.groups) for kind in ('moving', 'standing')][:args.groups] + [('B', bool(k % 2)) for k in range(args.hands)]
-    order = iter(rng.permutation(len(folders)))
-    while wants:
-        docs = [(path.parent, json.loads(path.read_bytes())) for path in sorted(folders[next(order)].glob('traj_*/trajectory.json'))]
-        docs = [path for path, doc in docs if doc['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion'] and doc['robot_sha256'] == arm.robot.sha256 and 'engine' in doc and allowed(args.data, doc, args.evaluation)]
-        if not docs:
-            continue
-        path = docs[rng.integers(len(docs))]
-        recording, (what, kind) = load_trajectory(path), wants[0]
-        try:
-            low = arm.site(recording['tick_joint_positions_rad'][start_tick(recording, 'close')])[:3]
-            begins = start_tick(recording, 'approach')
-        except (ValueError, KeyError):
-            continue
-        ticks = recording.observation_ticks
-        away = np.array([np.linalg.norm(arm.site(q)[:3] - low) for q in recording['joint_positions_rad']])
-        lowest, highest = (.025, .10) if what == 'A' else (.03, .08)
-        fits = np.flatnonzero((away >= lowest) & (away <= highest) & (ticks > begins + 300) & (ticks < start_tick(recording, 'close') - 25))
-        if not len(fits):
-            continue
-        if what == 'A' and not lies_free(planner.Scene(recording.pile.part_bytes, np.asarray(recording['body_poses_xyz_wxyz'][0], float), recording.static_boxes), recording.command['target_index']):
-            tight += 1
-            continue
-        offset = round(float((ticks[fits[rng.integers(len(fits))]] - begins) * DT), 4)
-        job = dict(what=what, kind=kind if what == 'A' else 'hand', name=f'{path.parent.name}-turn{what}-{len(found):03d}', recording=f'{path.parent.name}/{path.name}', late=dict(phase='approach', offset_s=offset, occurrence=0))
-        if what == 'A':
-            job['hold'] = int(rng.integers(6, 45)) if kind == 'standing' else 0
-        if what == 'B':
-            job.update(roll=float(rng.uniform(-math.pi / 2, math.pi / 2)), moving=kind, hold=int(rng.integers(6, 45)), go=float(rng.uniform(.01, .02)), speed=float(rng.uniform(.04, .08)))
-        found.append(job)
-        wants.pop(0)
-    print(tight, 'recordings passed over: their piece does not lie free')
+    """Moments drawn at random, for A only of pieces that lie free. A pile gives one scene, or ``--moments`` where its piece is near-square or in an evaluation set, each from another height."""
+    rng, found = np.random.default_rng(args.seed), []
+    known = candidates(args, arm)
+    print(len(known), 'recordings;', sum(free for _, _, free in known), 'pieces lie free,', sum(square and free for _, square, free in known), 'of them near-square', flush=True)
+    known = [known[k] for k in rng.permutation(len(known))]
+    wide, rest = [row for row in known if row[1] and row[2]], [row for row in known if row[2] and not row[1]]
+    many = args.moments
+    for what, sources, wanted in (('A', wide * many, round(args.groups * args.square)), ('A', rest * (many if args.evaluation else 1), args.groups), ('B', known, args.groups + args.hands)):
+        used = {}
+        for path, square, _ in sources:
+            pile = path.parent.name
+            if len(found) == wanted:
+                break
+            if used.get(pile, 0) >= (many if what == 'A' and (square or args.evaluation) else 1):
+                continue
+            recording = load_trajectory(path)
+            try:
+                low, begins, closes = arm.site(recording['tick_joint_positions_rad'][start_tick(recording, 'close')])[:3], start_tick(recording, 'approach'), start_tick(recording, 'close')
+            except (ValueError, KeyError):
+                continue
+            ticks, away = recording.observation_ticks, np.array([np.linalg.norm(arm.site(q)[:3] - low) for q in recording['joint_positions_rad']])
+            lowest, highest = (.025, .10) if what == 'A' else (.03, .08)
+            fits = np.flatnonzero((away >= lowest) & (away <= highest) & (ticks > begins + 300) & (ticks < closes - 25))
+            if not len(fits):
+                continue
+            tick = ticks[fits[rng.integers(len(fits))]]
+            moving = len(found) % 2 == 0
+            job = dict(what=what, kind='moving' if moving else 'standing', name=f'{pile}-turn{what}{args.seed}-{len(found):04d}', recording=f'{pile}/{path.name}', late=dict(phase='approach', offset_s=round(float((tick - begins) * DT), 4), occurrence=0))
+            if what == 'A':
+                job['hold'] = 0 if moving else int(rng.integers(6, 45))
+            else:  # Within what the wrist can still turn, with 3 degrees to spare.
+                now, least, most = float(recording['requested_joint_targets_rad'][tick][4]), *np.asarray(arm.world.arm_limits(), float)[4]
+                spare = math.radians(3)
+                job.update(roll=float(rng.uniform(max(-math.pi / 2, least + spare - now), min(math.pi / 2, most - spare - now))), moving=moving, hold=int(rng.integers(6, 45)), go=float(rng.uniform(.01, .02)), speed=float(rng.uniform(.04, .08)))
+            found.append(job)
+            used[pile] = used.get(pile, 0) + 1
+    print({what: sum(job['what'] == what for job in found) for what in 'AB'}, 'jobs', flush=True)
     return found
 
 
@@ -295,6 +310,8 @@ def main():
     parser.add_argument('--hands', type=int, default=30)
     parser.add_argument('--processes', type=int, default=4)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--square', type=float, default=1 / 3, help='share of near-square pieces in A, as far as there are any')
+    parser.add_argument('--moments', type=int, default=2, help='scenes from one pile, where near-square or for evaluation')
     parser.add_argument('--evaluation', action='store_true')
     args = parser.parse_args()
     args.corrections = args.out / 'all'

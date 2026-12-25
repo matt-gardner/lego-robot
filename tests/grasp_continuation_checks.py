@@ -224,6 +224,32 @@ def test_a_hand_that_stands_higher_near_the_piece_gets_going_at_once_but_not_one
     assert gone['near'] > .018 and gone['above'] < .013 and gone['far'] < .015, gone
 
 
+def test_a_hand_on_another_course_starts_to_turn_at_once_with_early_and_a_far_one_at_rest_does_not(arm):
+    pile, end = [PILE[0], [.2, -.12, REST, *FLAT]], hand(arm, .2, .1, .08)
+
+    def rolling():
+        """The wrist still rolls the wrong way."""
+        episode = Episode(arm, pile, end - np.r_[0., 0., 0., 0., .3, 0.])
+        for k in range(150):
+            episode.demo.recorder.request = end - np.r_[0., 0., 0., 0., .3 - (k + 1) * DT, 0.]
+            episode.demo.recorder.tick()
+        return episode
+
+    def resting():
+        episode = Episode(arm, pile, end)
+        episode.demo.recorder.hold(.5)
+        return episode
+
+    done = {}
+    for name, begin, make in (('soft', rolling, continuation.Continuation), ('early', rolling, continuation.Early), ('rest', resting, continuation.Continuation), ('early rest', resting, continuation.Early)):
+        *_, (report, going) = continuation.corrections(begin, arm.site(end), make=make)
+        assert report['success'], (name, report)
+        done[name] = np.asarray(going.recorder.requested)[going.from_tick:]
+    left = {name: np.linalg.norm(way[250, :5] - way[-1, :5]) for name, way in done.items()}
+    assert left['early'] < left['soft'] - .05, left
+    np.testing.assert_array_equal(done['rest'], done['early rest'])
+
+
 def test_the_quick_way_keeps_the_path_the_first_speed_and_the_limits(arm):
     a, b = hand(arm, .2, .03, .02), hand(arm, .2, 0., .01)
     way = np.vstack([a, continuation.quick_way(arm, [a, b], np.zeros(6), [1.])])
