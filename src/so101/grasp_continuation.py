@@ -51,8 +51,10 @@ LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways f
 STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to rest before going down: the highest within reach.
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
-HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
+MEETS_STEP = .085  # Radians. ``Arm.contact`` looks at jaw angles this far apart, so jaws that touch may seem to be past the piece by so much.
 CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a hand that stands, are closing on the piece.
+CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
+HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
@@ -406,8 +408,20 @@ class Continuation:
         return meets is not None and joints[5] >= meets - slack
 
     def closes(self):
-        """Whether the jaws of a standing hand are closing on the piece. To break that off and start again for a slightly better place leads nowhere."""
-        return self.stands and (self.speed[5] < -CLOSING or self.recorder.request[5] < CLOSED + .02) and self.surrounds(.05)
+        """Whether the jaws of a standing hand are closing on the piece. To break that off and start again for a slightly better place leads nowhere.
+
+        Around a thin plate they are shut before ``surrounds`` can tell.
+        """
+        shut_order = self.recorder.request[5] < CLOSED + .02
+        return self.stands and ((shut_order or self.speed[5] < -CLOSING) and self.surrounds(MEETS_STEP) or bool(shut_order) and self.at_grasp())
+
+    def at_grasp(self):
+        """Whether the hand is where a grasp of the piece would have it, whatever its jaws do."""
+        arm, demo = self.arm, self.demo
+        joints = np.asarray(demo_joints(demo), float)
+        hand, scene = arm.site(joints), planner.Scene(demo.scene.parts, np.asarray(demo.world.poses(), float), demo.scene.walls)
+        return any(np.linalg.norm(site[:2] - hand[:2]) < IN_PLACE[0] and abs(site[2] - hand[2]) < IN_PLACE[1] and turn_between(quaternion(turn), hand[3:]) < IN_PLACE[2]
+                   for _, site, turn, *_ in nearest_grasps(arm, scene, demo.target, hand, joints)[:20])
 
     def fit(self, obstacles, option, joints, as_recorded=False):
         """``fit``, which other commands narrow to grasps they can go on from."""
@@ -418,15 +432,16 @@ class Continuation:
         return self.demo.grasp()
 
     def in_place(self):
-        """Whether the hand rests at a grasp with the piece between its open jaws, so that all that is missing is to close them."""
+        """Whether the hand rests at a grasp with the piece between its open jaws, so that all that is missing is to close them.
+
+        One jaw may touch the piece already: while they close one is always first, and opening again there would never end.
+        """
         arm, demo = self.arm, self.demo
         joints = np.asarray(demo_joints(demo), float)
         hand, before = arm.site(joints), arm.site(self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))])
-        if demo.target in self.touches or self.stuck or np.linalg.norm(hand[:3] - before[:3]) / .05 > IN_PLACE[3] or not self.surrounds():
+        if self.stuck or np.linalg.norm(hand[:3] - before[:3]) / .05 > IN_PLACE[3] or not self.surrounds(MEETS_STEP if demo.target in self.touches else 0.):
             return False
-        scene = planner.Scene(demo.scene.parts, np.asarray(demo.world.poses(), float), demo.scene.walls)
-        return any(np.linalg.norm(site[:2] - hand[:2]) < IN_PLACE[0] and abs(site[2] - hand[2]) < IN_PLACE[1] and turn_between(quaternion(turn), hand[3:]) < IN_PLACE[2]
-                   for _, site, turn, *_ in nearest_grasps(arm, scene, demo.target, hand, joints)[:20])
+        return self.at_grasp()
 
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
@@ -538,9 +553,14 @@ class Continuation:
         recorder.hold(.3)
         self.lift(plan['lift'])
 
-    def lift(self, joints):
-        demo = self.demo
-        demo.phase('lift').move([np.r_[joints, CLOSED]], 1.5)
+    def lift(self, joints, speed=None):
+        """Raise the piece; with ``speed`` as the rest of a lift that has begun."""
+        demo, end = self.demo, np.r_[joints, CLOSED]
+        demo.phase('lift')
+        if speed is None:
+            self.recorder.move([end], LIFT_S)
+        elif np.abs(end - self.recorder.request).max() > .01:
+            self.go_on(end, np.r_[speed[:5], 0.], LIFT_S)
         self.recorder.hold(.3)
         if demo.pose[2] - demo.start[2] < .01:
             raise demo_recorder.Failed('piece was not picked up')
@@ -553,18 +573,27 @@ class Continuation:
         shut_s = (len(orders) if orders.all() else int(np.argmin(orders[::-1]))) * DT
         demo.phase('close')
         if not shut_s:  # Once the order is to close all the way, nothing is left but to hold as long as recordings do, and lift.
-            seconds, pace, left = .5 if self.pressed else 1., max(0., -self.speed[5]), joints[5] - CLOSED  # A second, as in recordings.
-            if pace > CLOSING:  # Jaws that are closing already go on as fast; from rest again and again they would take several times as long.
-                seconds = min(seconds, max(.2, 1.875 * left / pace))
-            for recorder.request in smooth_way([joints, np.r_[joints[:5], CLOSED]], np.r_[np.zeros(5), -pace], [seconds]):
-                recorder.tick()
+            if self.speed[5] < -CLOSING:  # Jaws that are closing go on at their speed.
+                self.go_on(np.r_[joints[:5], CLOSED], np.r_[np.zeros(5), self.speed[5]], CLOSE_S)
+            else:
+                recorder.move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else CLOSE_S)
         recorder.hold(0. if self.pressed and not shut_s else HOLD_S - shut_s)
-        raised = next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., d))) is not None), None)
+        done = max(0., float(demo.pose[2] - demo.start[2])) if self.pressed and shut_s else 0.  # Of the lift.
+        raised = next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., max(0., d - done)))) is not None), None)
         if raised is None:
             raise demo_recorder.Failed('cannot rise any further')
         turn = rotation(self.arm.site(joints)[3:])
         demo.plan = dict(heading=math.atan2(turn[1, 0], turn[0, 0]), pitch=0.)
-        self.lift(raised)
+        self.lift(raised, *([self.speed] if done > .001 else []))
+
+    def go_on(self, end, speed, whole):
+        """Finish a motion of ``whole`` seconds that has reached this ``speed``, in the time that is left of it."""
+        recorder = self.recorder
+        change = end - recorder.request
+        seconds = max(LEAST_S, time_left(whole, change, speed)) if speed @ change > 0 else whole
+        for order in smooth_way([recorder.request, end], speed, [seconds]):
+            recorder.request = order
+            recorder.tick()
 
     def run(self, kind, skip=(), plan=None, height=None):
         """Carry out one ``kind`` of continuation and judge it. Returns the report; the motion stays in the recorder.

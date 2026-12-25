@@ -218,6 +218,51 @@ def test_a_stuck_hand_starts_from_where_it_is_and_not_from_its_order(arm):
     assert not continuation.is_stuck(moving.demo.recorder, arm)  # It only trails.
 
 
+def test_asked_again_while_the_jaws_close_it_never_opens_them(arm):
+    """One jaw reaches the piece before the other. Opening again there would go on for ever."""
+    grasp = np.array(tried(arm, hand(arm, .19, .01, .02), hand(arm, .2, 0., .005))[-1][0]['grasp_joints'])
+    grasp[:5] = continuation.move_hand(arm, grasp, (0., -.003, 0.))
+    touching = 0
+    for asked_s in (.4, .5, .55, .6, .65, .7, .8):
+        def begin():
+            episode = Episode(arm, PILE, grasp)
+            episode.demo.recorder.settle_at(grasp)
+            closing = np.linspace(episode.demo.recorder.request, np.r_[episode.demo.recorder.request[:5], planner.CLOSED], round(1. / DT) + 1)[1:]
+            for order in closing[:round(asked_s / DT)]:
+                episode.demo.recorder.request = order
+                episode.demo.recorder.tick()
+            return episode
+        episode = begin()
+        pressed = continuation.both_jaws_press(episode.demo.recorder)
+        touching += not pressed and bool(continuation.arm_touches(episode.demo.world))
+        report, going = next(continuation.corrections(begin, arm.site(grasp), pressed=pressed))
+        orders = np.asarray(going.recorder.requested[going.from_tick - 1:])[:, 5]
+        assert report['success'] and report['kind'] == 'carry on' and np.diff(orders).max() < 1e-6
+        assert going.recorder.tick_phase[going.from_tick:].index('lift') * DT < 1.35 - asked_s / 2  # It goes on closing and does not begin again.
+    assert touching
+
+
+def test_a_lift_goes_on_and_ends_where_it_would_have(arm):
+    start = np.array(tried(arm, hand(arm, .19, .01, .02), hand(arm, .2, 0., .005))[-1][0]['grasp_joints'])
+    for raised_s in (.6, .9):
+        def begin():
+            episode = Episode(arm, PILE, start)
+            recorder = episode.demo.recorder
+            recorder.settle_at(start)
+            recorder.move([np.r_[recorder.request[:5], planner.CLOSED]], 1.)
+            recorder.hold(.3)
+            way = continuation.smooth_way([recorder.request, np.r_[continuation.move_hand(arm, recorder.request, (0., 0., .05)), planner.CLOSED]], np.zeros(6), [1.5])
+            for order in way[:round(raised_s / DT)]:
+                recorder.request = order
+                recorder.tick()
+            return episode
+        report, going = next(continuation.corrections(begin, arm.site(start), pressed=True))
+        lift = np.flatnonzero(np.array(going.recorder.tick_phase[going.from_tick:]) == 'lift')
+        assert report['success'] and report['kind'] == 'carry on'
+        assert (lift[-1] - lift[0]) * DT < 1.5 - raised_s + .3 + .15
+        assert .04 < arm.site(going.recorder.requested[going.from_tick + lift[-1]])[2] - arm.site(start)[2] < .06
+
+
 def test_a_hand_that_touches_a_piece_moves_as_little_as_needed(arm):
     down = hand(arm, .2, 0., .006)
     down[5] = planner.CLOSED + .35
