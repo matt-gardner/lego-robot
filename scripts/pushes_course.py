@@ -72,6 +72,7 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('attempts', type=Path, nargs='+')
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--limits', type=Path, help='take the limits for "in place" from this earlier --out file: needed to compare weights whose attempts began from other recordings')
     args = parser.parse_args()
     demo_recorder.engine(wheels=args.data / 'engine')
     arm, jobs, begun = planner.Arm(str(args.data / 'robot' / ROBOT)), [], []
@@ -83,6 +84,9 @@ def main():
                 begun += strokes(arm, recording)
     limits = {key: float(np.percentile([look[key] for look in begun], 95)) for key in ('gap', 'angle', 'height')}
     print(len(begun), 'strokes of the recordings; middle and 95%:', {key: (round(float(np.median([look[key] for look in begun])), 1), round(limits[key], 1)) for key in limits})
+    if args.limits:
+        limits = json.loads(args.limits.read_text())['limits']
+        print('limits used, from', args.limits, {key: round(value, 1) for key, value in limits.items()})
     rows = [course(arm, recording, folder, row, limits) for folder, row, recording in jobs]
     if args.out:
         args.out.write_text(json.dumps(dict(limits=limits, rows=rows), indent=1))
