@@ -45,9 +45,21 @@ On validation piles the same construction is a test (`so101.same_state`, `--same
 
 `publish_corrections(root, main_view)` builds the view and returns a reason for each recording left out. `CorrectionBatches` renders and assembles windows with the same code as every other example, scaled with the model's own numbers.
 
-First the moment is drawn (`MOMENTS`: hovering 40%, late 30%, early 15%, close and lift 15%). `--corrections-closing 0.3` draws close and lift more often among the windows drawn singly and leaves the others in proportion; it is off by default. States with several targets hardly ever have that moment, so its share of all windows is lower: 9% of the grasps in the first run with 15%. Within a moment each attempt counts the same, however many corrections it has. Half of the windows start at the decision, the rest later (`at_decision`). The choice can be saved and continued.
+First the moment is drawn (`MOMENTS`: hovering 40%, late 30%, early 15%, close and lift 15%). `--corrections-closing 0.3` draws close and lift more often among the windows drawn singly and leaves the others in proportion; it is off by default. States with several targets hardly ever have that moment, so its share of all windows is lower: 9% of the grasps in the first run with 15%. Within a moment each attempt counts the same, however many corrections it has. Half of the windows start at the decision, the rest later; `--corrections-at-decision 0.8` changes that share for the windows drawn singly (windows of a state with several targets always start there). The choice can be saved and continued.
 
 A separate loader, because the main one makes passes without overlapping windows and wants 32 at a time in four commands. A small set of grasps would leave it waiting.
+
+## How the piece lies: `--lie-input`
+
+`stage_rolling_continuation.py --lie-input` gives a saved state one more input layer, `entity_lie`, from two numbers per piece: elongation times cosine and sine of twice the angle between the long side and the way the jaws close (`lie_between_jaws`).
+
+- **Nothing new is told.** Both numbers are computed from the nine numbers of `entity_box`, inside the model. Training, evaluation and the live server therefore need no other input, and live and recorded poses agree to 0.001.
+- **Why then.** In the nine numbers the outline is 20 to 40 times smaller than the position, and round one's weights do not use it: turning the outline by 90 degrees changed no plan.
+- **What to expect.** Jaws across the long side they show fit 82% of the long pieces (over 2:1) within 100 mm, but only 17% of the near-square ones. Those have to be seen in the picture.
+- **Start.** The layer starts at zero, so the first plans are exactly those of the parent. Its input is scaled by 10, as if this layer alone learned ten times as fast; its optimizer entry starts with the usual gradient size of the position numbers.
+- **What it is worth.** `policy.model.use_lie = False` runs the same weights without it.
+
+A checkpoint with this layer needs this code; older checkpoints load as before.
 
 ## To decide before training
 

@@ -272,3 +272,12 @@ def test_a_batch_has_its_groups_and_every_command_its_share(lego_data, monkeypat
         assert len(set(keys)) == 16 and sum(size == 3 for size in sizes) >= 2
         commands += [windows.command[key] for key in keys]
     np.testing.assert_allclose([commands.count(name) / len(commands) for name in ('grasp', 'place', 'view')], np.array([.5, .2, .1]) / .8, atol=.06)
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    entries = snapshot.view.report['corrections']
+
+    def at_decision(share):
+        windows = CorrectionWindows(snapshot, seed=1, at_decision=share)
+        keys = [key for _ in range(200) for key in windows.draw(4)]
+        return np.mean([int(key.rsplit(':', 1)[1]) == entries[snapshot.segments[snapshot.data[key][2]][0]['recording_id']]['decision_frame'] for key in keys])
+    # Not quite 0 and 1: a window is never drawn twice in a batch, and this set is small.
+    assert at_decision(1.) > .9 and at_decision(0.) < .1 and abs(at_decision(.8) - .8) < .1
