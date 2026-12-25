@@ -20,6 +20,8 @@ from so101.trajectory_data import encode_actions, iter_trajectories, policy_rows
 # When in a grasp the planner took over, and how often each is drawn. Hovering beside the piece is what the policy cannot leave.
 MOMENTS = {'hovering': .4, 'late': .3, 'early': .15, 'close and lift': .15}
 EVALUATION = 'evaluation only'
+# Grasps first: they fail most, and every place begins with one.
+COMMANDS = {'grasp': .5, 'place': .2, 'push': .2, 'view': .1}
 LARGEST = 8.  # Most a target may differ from the one applied before it, in the usual spreads of its row. The error is squared, so one far beyond would rule its batch.
 TARGETS = 4  # Most targets of one state in a batch.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
@@ -137,7 +139,7 @@ def publish_corrections(root, main, evaluation=False):
     piles instead, which no trainer opens.
     """
     root, skipped, names, states = Path(root), {}, set(), {}
-    report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=main.report['reserved_entries'], prefix_audit=[],
+    report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=[] if evaluation else main.report['reserved_entries'], prefix_audit=[],
                   normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, jumping_windows={}, **({'use': EVALUATION} if evaluation else {}))
     waiting = upcoming_piles(main.root.parents[1]).values()
     for trajectory in iter_trajectories(root / 'trajectories'):
@@ -181,52 +183,74 @@ def publish_corrections(root, main, evaluation=False):
 class CorrectionWindows:
     """Which windows to learn from next.
 
-    First the moment, by the shares ``MOMENTS`` among those the set has. Within a moment every attempt counts the same,
-    however many corrections it has: each round goes through all its attempts in a new order.
-    With the chance ``at_decision`` the window starts at the decision itself, where policy and planner part; otherwise
-    at a later frame, where the arm is already under way. Repeatable, and it continues from a saved state.
+    Some of a batch, ``groups``, are states with all their targets (up to ``TARGETS``), each beginning at the decision. The
+    rest are single windows: with the chance ``at_decision`` from the decision itself, where policy and planner part,
+    otherwise from a later frame, where the arm is already under way.
+
+    For either, first the command is drawn, by the shares ``COMMANDS``, then the moment, by ``MOMENTS``, each among those
+    the set has. Then every attempt counts the same, however many corrections it has: each round goes through all of
+    them in a new order. Repeatable, and it continues from a saved state.
     """
 
-    def __init__(self, snapshot, seed=0, at_decision=.5):
+    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0):
         entries = snapshot.view.report.get('corrections')
         if not entries:
             raise ValueError('not a view of corrections')
-        self.rng, self.at_decision, self.queue = np.random.default_rng(seed), at_decision, {}
-        self.pin, self.moments, self.where = snapshot.revision, {}, {}
+        self.rng, self.at_decision, self.groups, self.queue = np.random.default_rng(seed), at_decision, groups, {}
+        self.pin, self.pools, self.where, self.command = snapshot.revision, {}, {}, {}
         self.states, self.state_of = defaultdict(list), {}  # Windows that begin in the same state, with different targets.
-        for key, (_, _, segment, _, _) in snapshot.data.items():
+        for key, (_, command, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
-            name = entry.get('moment', 'late')
-            first, later = self.moments.setdefault(name, defaultdict(dict))[entry['attempt']].setdefault(rid, ([], []))
-            self.where[key] = name
+            self.where[key], self.command[key] = entry.get('moment', 'late'), command
+            pool = self.pools.setdefault('single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
+            first, later = pool[entry['attempt']].setdefault(rid, ([], []))
             if entry.get('same_state') and frame == entry['decision_frame']:
                 self.states[entry['same_state']].append(key)
                 self.state_of[key] = entry['same_state']
             (first if frame == entry['decision_frame'] else later).append(key)
+        for state, keys in self.states.items():
+            if len(keys) > 1:  # A state counts for the command and moment of each of its targets.
+                for key in keys:
+                    self.pools.setdefault('group', {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
+
+    def _next(self, kind):
+        """The next entry of a pool: an attempt's recordings, or the windows of a state."""
+        name = kind
+        pool = self.pools[kind]
+        for shares in (COMMANDS, MOMENTS):
+            names = sorted(pool)
+            weights = np.array([shares[n] for n in names])
+            chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
+            pool, name = pool[chosen], f'{name}/{chosen}'
+        queue = self.queue.setdefault(name, [])
+        if not queue:
+            names = sorted(pool)
+            queue += [names[i] for i in self.rng.permutation(len(names))]
+        return pool[queue.pop()]
 
     def draw(self, count):
-        """``count`` different windows."""
-        most = len(self.where)
-        if count > most:
-            raise ValueError(f'there are only {most} windows')
-        chosen, kinds = [], sorted(self.moments)
-        shares = np.array([MOMENTS[name] for name in kinds])
+        """``count`` different windows; those of one state stand together."""
+        if count > len(self.where):
+            raise ValueError(f'there are only {len(self.where)} windows')
+        chosen, taken = [], set()
+        if 'group' in self.pools:
+            for _ in range(20 * self.groups):  # A state may come up twice; a small set may have too few.
+                if len(taken) == self.groups:
+                    break
+                keys = self._next('group')
+                state = self.state_of[keys[0]]
+                room = count - len(chosen)
+                if state not in taken and room > 1:
+                    taken.add(state)
+                    chosen += [keys[i] for i in self.rng.permutation(len(keys))][:min(TARGETS, room)]
         while len(chosen) < count:
-            name = kinds[self.rng.choice(len(kinds), p=shares / shares.sum())]
-            attempts, queue = self.moments[name], self.queue.setdefault(name, [])
-            if not queue:
-                names = sorted(attempts)
-                queue += [names[i] for i in self.rng.permutation(len(names))]
-            own = attempts[queue.pop()]
+            own = self._next('single')
             first, later = own[sorted(own)[self.rng.integers(len(own))]]
             wanted, other = (first, later) if self.rng.random() < self.at_decision else (later, first)
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
-                chosen.append(key := left[self.rng.integers(len(left))])
-                # The other targets of the same state come along, so that one batch asks for all of them.
-                others = [other for other in self.states.get(self.state_of.get(key), ()) if other not in chosen]
-                chosen += [others[i] for i in self.rng.permutation(len(others))][:min(TARGETS - 1, count - len(chosen))]
+                chosen.append(left[self.rng.integers(len(left))])
         return chosen
 
     def state(self):
@@ -245,14 +269,14 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, workers=1, renderer=None, pool=None, use=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, workers=1, renderer=None, pool=None, use=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
         if self.snapshot.view.report.get('use') != use:
             raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
-        self.windows = CorrectionWindows(self.snapshot, seed, at_decision)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
         if self.index.keys() != self.snapshot.data.keys():
@@ -287,7 +311,7 @@ class CorrectionBatches:
         from torch.utils.data import default_collate
 
         keys = self.windows.draw(count)
-        self.drawn = dict(Counter(self.windows.where[key] for key in keys))
+        self.drawn = dict(Counter(f'{self.windows.command[key]}, {self.windows.where[key]}' for key in keys), groups=len(self.windows.state_of.keys() & keys and {s for s in map(self.windows.state_of.get, keys) if s and sum(self.windows.state_of.get(k) == s for k in keys) > 1}))
         batch = default_collate([packet['sample'] for packet in self.packets(keys)])
         batch['images'] = batch['images'].float().div_(255)
         # Windows of one state get the same noise, so only the target tells their answers apart.

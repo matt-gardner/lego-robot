@@ -47,10 +47,15 @@ def test_training_and_evaluation_sets_are_never_exchanged(lego_data):
     correct(lego_data, 'kept-one', pile='pile_0009', **marked)
     correct(lego_data, 'wrong-pile', **marked)
     correct(lego_data, 'unmarked', pile='pile_0009')
+    kept = next(row for row in main.report['recordings'].values() if row['trajectory'].endswith('kept'))
+    main.report['reserved_entries'].append(dict(pile_sha256=kept['pile_sha256']))  # As the live view keeps its validation piles.
     view, skipped = publish_corrections(lego_data.root / 'corrections/first', main, evaluation=True)
     assert list(view.report['recordings']) == ['kept-one'] and skipped == {'wrong-pile': 'its pile is not in the validation set', 'unmarked': 'not marked for evaluation'}
     with pytest.raises(ValueError, match='evaluation only'):
         CorrectionBatches(lego_data.root / 'corrections/first/sft', None)
+    from so101.train_entity_sim import train
+    with pytest.raises(ValueError, match='evaluation only'):
+        train(lego_data.root / 'corrections/first/sft', None, 'x', 1, 32, 4, 'blind', 'cpu', 1e-4, 0, False, None, None, 1., 0., 1., .1, False, 1., 1., 1, 0., None, 1, 'all')
     with pytest.raises(ValueError, match='no usable'):
         publish_corrections(lego_data.root / 'corrections/first', main)
 

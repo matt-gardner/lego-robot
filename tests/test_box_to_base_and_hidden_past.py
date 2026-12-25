@@ -179,7 +179,7 @@ def test_targets_of_one_state_come_together_with_the_same_noise(lego_data):  # n
     correct(lego_data, 'alone', 'p009a', 2)
     view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
     snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
-    windows, together = CorrectionWindows(snapshot, seed=2, at_decision=1.), 0
+    windows, together = CorrectionWindows(snapshot, seed=2, at_decision=1., groups=1), 0
     for _ in range(30):
         keys = windows.draw(8)
         assert len(set(keys)) == 8
@@ -212,3 +212,20 @@ def test_what_is_not_for_training_stays_out(lego_data, entry, reason):  # noqa: 
     view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
     assert len(view.report['recordings']) == 1 and reason in next(iter(skipped.values()))
 
+
+def test_a_batch_has_its_groups_and_every_command_its_share(lego_data):  # noqa: F811
+    main = main_view(lego_data)
+    for phrase in ('grasp', 'place', 'view'):
+        for state in range(3):
+            for target in range(3):
+                command = dict(phrase=phrase, target_index=1, goal_xy=[.2, 0.] if phrase == 'place' else None, **(dict(goal_point='resting box centre') if phrase == 'place' else {}))
+                correct(lego_data, f'{phrase}{state}{target}', f'{phrase}{state}', 3, state=f'{phrase}{state}', entry=dict(same_state=dict(id=f'{phrase}{state}')), command=command)
+    correct(lego_data, 'alone', 'x', 3)
+    publish_corrections(lego_data.root / 'corrections/first', main)
+    windows, commands = CorrectionWindows(Snapshot(lego_data.root / 'corrections/first/sft'), seed=1, groups=2), []
+    for _ in range(300):
+        keys = windows.draw(16)
+        sizes = [sum(windows.state_of.get(key) == state for key in keys) for state in windows.states]
+        assert len(set(keys)) == 16 and sum(size == 3 for size in sizes) >= 2
+        commands += [windows.command[key] for key in keys]
+    np.testing.assert_allclose([commands.count(name) / len(commands) for name in ('grasp', 'place', 'view')], np.array([.5, .2, .1]) / .8, atol=.06)

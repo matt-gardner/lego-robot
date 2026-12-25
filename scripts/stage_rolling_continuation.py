@@ -116,7 +116,7 @@ def main():
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--box-to-base', type=float, metavar='SHARE', help="train the base model with this share of the box loss's gradient from here on")
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
-    parser.add_argument('--corrections', type=Path, nargs=3, metavar=('VIEW', 'PER_STEP', 'WEIGHT'), help='planner corrections beside the main batch from here on')
+    parser.add_argument('--corrections', nargs=5, metavar=('VIEW', 'PER_STEP', 'WEIGHT', 'GROUPS', 'WORKERS'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
@@ -184,7 +184,7 @@ def main():
         argv += ['--off-path', str(args.off_path)]
     settings = {'--box-to-base': args.box_to_base, '--hide-past': args.hide_past, '--same-state': args.same_state}
     if args.corrections:
-        settings.update(zip(('--corrections', '--corrections-batch', '--corrections-weight'), args.corrections))
+        settings.update(zip(('--corrections', '--corrections-batch', '--corrections-weight', '--corrections-groups', '--corrections-workers'), args.corrections))
     for flag, value in settings.items():
         if value is not None:
             if flag in argv:
