@@ -234,6 +234,11 @@ class Obstacles:
         self.beside = cKDTree(np.vstack([near, planner.table_points(centre)]))
 
 
+def clear_of_table(arm, site, turn, opened, meets):
+    """How far a hand at ``site`` must be raised so that its fingers clear the table, while the jaws close from ``opened`` to ``meets``."""
+    return [max(0., TABLE_Z + planner.SWEEP_CLEARANCE + arm.finger_drop(turn, float(j)) - site[2]) for j in np.linspace(opened, meets, 6)]
+
+
 def fit(arm, obstacles, option, joints, as_recorded=False):
     """Turn one of ``nearest_grasps`` into joints and jaw angles, or None if the fingers or the arm do not fit."""
     _, site, turn, lean, heading, pitch = option
@@ -247,7 +252,7 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
         arm.hand_hits(site - lean[:, 2] * planner.TOUCH, turn, float(j), obstacles.beside) for j in np.linspace(jaw, meets, 4))), None)
     if opened is None:
         return None
-    raises = [max(0., TABLE_Z + planner.SWEEP_CLEARANCE + arm.finger_drop(turn, float(j)) - site[2]) for j in np.linspace(opened, meets, 6)]
+    raises = clear_of_table(arm, site, turn, opened, meets)
     low, site = site + [0, 0, raises[-1]], site + [0, 0, max(raises)]
     at = arm.ik(site, heading, joints, pitch)
     grip = None if at is None else arm.ik(low, heading, np.r_[at, 0.], pitch)
@@ -416,12 +421,16 @@ class Continuation:
         return self.stands and ((shut_order or self.speed[5] < -CLOSING) and self.surrounds(MEETS_STEP) or bool(shut_order) and self.at_grasp())
 
     def at_grasp(self):
-        """Whether the hand is where a grasp of the piece would have it, whatever its jaws do."""
+        """Whether the hand is where a grasp of the piece would have it, whatever its jaws do. Near the table that is higher than the piece alone would ask for."""
         arm, demo = self.arm, self.demo
         joints = np.asarray(demo_joints(demo), float)
         hand, scene = arm.site(joints), planner.Scene(demo.scene.parts, np.asarray(demo.world.poses(), float), demo.scene.walls)
-        return any(np.linalg.norm(site[:2] - hand[:2]) < IN_PLACE[0] and abs(site[2] - hand[2]) < IN_PLACE[1] and turn_between(quaternion(turn), hand[3:]) < IN_PLACE[2]
-                   for _, site, turn, *_ in nearest_grasps(arm, scene, demo.target, hand, joints)[:20])
+        for _, site, turn, *_ in nearest_grasps(arm, scene, demo.target, hand, joints)[:20]:
+            if np.linalg.norm(site[:2] - hand[:2]) < IN_PLACE[0] and turn_between(quaternion(turn), hand[3:]) < IN_PLACE[2]:
+                over = hand[2] - site[2]
+                if abs(over) < IN_PLACE[1] or 0 < over < max(clear_of_table(arm, site, turn, joints[5], CLOSED)) + IN_PLACE[1]:
+                    return True
+        return False
 
     def fit(self, obstacles, option, joints, as_recorded=False):
         """``fit``, which other commands narrow to grasps they can go on from."""

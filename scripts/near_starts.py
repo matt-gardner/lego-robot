@@ -42,6 +42,8 @@ def main():
     parser.add_argument('--piles', type=int, default=600)
     parser.add_argument('--skip', type=Path, nargs='*', default=[])
     parser.add_argument('--spread', type=Path)
+    parser.add_argument('--wound-up', type=float, default=.5, help='share of hands whose order has run ahead; a quarter always arrives, the rest stands')
+    parser.add_argument('--suffix', default='', help='of the names, for a second start on the same piles')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--evaluation', action='store_true')
     args = parser.parse_args()
@@ -77,7 +79,7 @@ def main():
         else:
             angle, away = rng.uniform(0, 2 * math.pi), rng.uniform(*BESIDE)
             place, turn, jaw = away * (math.cos(angle) * outward + math.sin(angle) * across) + [0., 0., rng.uniform(*ABOVE)], rng.uniform(-TURN, TURN), rng.uniform(*JAW)
-        how = rng.choice(('wound up', 'standing', 'arriving'), p=(.5, .25, .25))
+        how = rng.choice(('wound up', 'standing', 'arriving'), p=(args.wound_up, .75 - args.wound_up, .25))
         move, speed, hold = np.zeros(3), WIND_SPEED, int(rng.integers(*STILL_FRAMES, endpoint=True))
         if how == 'wound up':
             way = -rng.uniform(.2, 1.) * outward + rng.uniform(-.3, .3) * across - [0., 0., rng.uniform(.4, 1.)]
@@ -90,7 +92,7 @@ def main():
             continue
         offset = np.r_[moved - high[:5], jaw]
         offset[4] += turn
-        starts.append(dict(name=f'{folders[i].name}-near', recording=f'{path.parent.name}/{path.name}', moment='low beside', decision=2, motion=None, made='near the piece, ' + how, place_mm=(place * 1e3).round(1).tolist(),
+        starts.append(dict(name=f'{folders[i].name}-near{args.suffix}', recording=f'{path.parent.name}/{path.name}', moment='low beside', decision=2, motion=None, made='near the piece, ' + how, place_mm=(place * 1e3).round(1).tolist(),
                            turn_deg=round(math.degrees(turn), 1), move=move.tolist(), move_speed=float(speed), hold_frames=hold, late=dict(phase='close', offset_s=FROM_S, occurrence=0, joint_offset=offset.tolist())))
         if len(starts) == args.piles:
             break
