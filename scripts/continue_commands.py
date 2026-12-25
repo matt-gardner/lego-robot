@@ -49,8 +49,8 @@ WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command is asked, relative to the others.
 # Physics seconds for one way tried, and seconds after which no more ways are tried for one command. A place moves the arm for
 # 15 s and more, and in a pile of a hundred pieces that alone takes a minute.
-TRY_S = dict(view=30., grasp=30., push=90., place=150.)
-ANSWER_S, STATE_S = dict(view=90., grasp=90., push=240., place=360.), 900.  # And no more commands for one state.
+TRY_S = dict(view=60., grasp=75., push=90., place=150.)
+ANSWER_S, STATE_S = dict(view=120., grasp=200., push=240., place=360.), 900.  # And no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
