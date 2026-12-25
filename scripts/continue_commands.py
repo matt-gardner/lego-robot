@@ -143,7 +143,7 @@ def variants(own, scene, pixels, rays, holding, commands, rng):
             chosen.append(piece)
             goals = places(piece, name, 1 if name == 'place' else 2) if name in ('place', 'push') else [None]
             rows += [(name, piece, there, 'other target' if name == command else 'other command') for there in goals]
-        found.append((1, rows))
+        found.append((1 if len(commands) > 1 else 3, rows))  # Asked about one command only, a state is asked about more pieces.
         if name == command and name in ('place', 'push'):
             found.append((1, [(name, target, there, 'other goal') for there in places(target, name, 4)]))
     return found
