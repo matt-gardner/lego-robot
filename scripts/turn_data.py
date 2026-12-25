@@ -76,6 +76,7 @@ def episode(args, arm, recording, late, angle=0.):
     """The recording up to ``late`` with its piece turned. Returns the recording as changed and the running trial."""
     trajectory = load_trajectory(args.data / 'trajectories' / recording)
     trajectory.command = dict(phrase='grasp', target_index=trajectory.command['target_index'], goal_xy=None)
+    trajectory.doc = dict(trajectory.doc, command=trajectory.command)  # What is saved takes its command from here; the source may be a place.
     if angle:
         poses, target = np.array(trajectory['body_poses_xyz_wxyz']), trajectory.command['target_index']
         scene = planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes)

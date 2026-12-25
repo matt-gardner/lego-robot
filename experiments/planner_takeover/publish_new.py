@@ -21,6 +21,7 @@ parser.add_argument('parts', nargs='+')
 parser.add_argument('--again', nargs='*', default=[])
 parser.add_argument('--most-per-pile', type=int)
 parser.add_argument('--evaluation', action='store_true')
+parser.add_argument('--turned', choices=['only', 'without'], help='of turn_data.py: only the scenes with a turned piece (A), or only the turned hands (B)')
 args = parser.parse_args()
 target = args.shared / args.name
 if target.exists():
@@ -44,10 +45,18 @@ for part in args.parts:
             folder = made[row['new']]
             left['made again'] += 1
         doc = json.loads((folder / 'trajectory.json').read_text())
-        same = doc['correction'].get('same_state')
-        groups[same['id'] if same else folder.name].append((folder, doc))
+        same, turned = doc['correction'].get('same_state'), doc['correction'].get('turned')
+        if args.turned and doc['command']['phrase'] != 'grasp':
+            raise SystemExit(f"{folder}: turn_data.py makes grasps, this one says {doc['command']['phrase']}")
+        if args.turned and bool(turned) != (args.turned == 'only'):
+            left['with a turned piece' if turned else 'without a turned piece'] += 1
+            continue
+        groups[(same or turned or dict(id=folder.name))['id']].append((folder, doc))
 chosen, per_pile = [], Counter()
 for key, members in groups.items():
+    if 'turned' in members[0][1]['correction'] and len(members) == 1:
+        left['turned scenes with a single answer'] += 1
+        continue
     same = members[0][1]['correction'].get('same_state')
     if same and same['original_target'] not in [doc['command']['target_index'] for _, doc in members]:
         left['states whose own piece did not work'] += 1
@@ -77,6 +86,7 @@ for folder, doc, size in chosen:
     frames.append((int((at <= 0).sum()), int((at > 0).sum())))
     docs.append(doc)
 total = dict(recordings=len(docs), piles=len(per_pile), states=sum(per_pile.values()), groups=len({doc['correction']['same_state']['id'] for doc in docs if 'same_state' in doc['correction']}),
+             turned_scenes=len({doc['correction']['turned']['id'] for doc in docs if 'turned' in doc['correction']}),
              moments=Counter(doc['correction']['moment'] for doc in docs), kinds=Counter(doc['correction']['kind'] for doc in docs), made=Counter(str(doc['correction'].get('made')) for doc in docs),
              fewest_frames_before_and_after=[min(a for a, _ in frames), min(b for _, b in frames)], most_states_from_one_pile=max(per_pile.values()))
 (partial / 'COUNTS.json').write_text(json.dumps(dict(total=total, parts=args.parts, left_out=left), indent=1))
