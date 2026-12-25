@@ -36,6 +36,7 @@ SLOWEST, MORE_S = 2., 5.  # Times the seconds in one go, and seconds more, after
 LEAST = 2., 2., 2.  # Millimetres and degrees of the hand, and degrees of the jaws. A step with less of each is a standstill.
 DONE = 'at its goal already', 'in the middle already'
 LIFTED = .01
+MOST_BLIND = 6  # Steps in a row without an answer after which it counts as none.
 
 
 def cases(sets, seed):
@@ -135,6 +136,7 @@ def play(job):
         result.update(set=str(Path(path).parent.parent), command=command, target=target, goal=goal, differs=differs, kind=row['kind'], stage=row['stage'], made=state.get('made'), once_s=once)
         continuation.start_command(trial, command, target, goal, differs == 'own')
         slot, recorder, began = Slot(), trial.demo.recorder, len(trial.demo.recorder.requested)
+        rest, told, waited = None, [], 0
         for _ in range(math.ceil((once * SLOWEST + MORE_S) / DT / STEP)):
             clock = time.time()
             report, going, pressed = answer(slot, trial, arm, command, target, goal)
@@ -142,19 +144,22 @@ def play(job):
                 success, facts = verdict(trial, command, goal)
                 result.update(end='done', success=bool(success), **facts)
                 break
-            if not report or not report['success']:
+            blind = not report or not report['success']
+            if blind and (rest is None or not len(rest) or waited == MOST_BLIND):
                 result.update(end='no answer', success=False, why=str(report and report['why']), stood=dict(pressed=bool(pressed), touches=grasping.arm_touches(trial.demo.world)))
                 break
             tick = len(recorder.requested)
-            plan = np.array(going.recorder.requested[tick:tick + STEP], float)
+            waited = waited + 1 if blind else 0
+            if not blind:
+                rest, told = np.array(going.recorder.requested[tick:], float), list(going.recorder.tick_phase[tick:])
+            plan, rest, phase, told = rest[:STEP], rest[STEP:], told[:STEP], told[STEP:]  # Without an answer the last plan goes on, as a policy would do something too.
             first, old, piece = arm.site(recorder.q[-1]), np.array(recorder.q[-1]), trial.demo.pose.copy()
             for request in plan:
                 trial._tick(request)
             recorder.spent = 0.
             last, new = arm.site(recorder.q[-1]), np.array(recorder.q[-1])
-            phase = going.recorder.tick_phase[tick:tick + STEP]
-            result['steps'].append(dict(at_s=(tick - began) * DT, kind=report['kind'], tries=report.get('tries'), phases=list(dict.fromkeys(map(str, phase))), pressed=bool(pressed),
-                                        left_s=(len(going.recorder.requested) - tick) * DT, mm=float(np.linalg.norm(last[:3] - first[:3]) * 1e3), deg=math.degrees(grasping.turn_between(last[3:], first[3:])),
+            result['steps'].append(dict(at_s=(tick - began) * DT, kind='no answer' if blind else report['kind'], why=report and report['why'], phases=list(dict.fromkeys(map(str, phase))), pressed=bool(pressed),
+                                        left_s=(len(plan) + len(rest)) * DT, mm=float(np.linalg.norm(last[:3] - first[:3]) * 1e3), deg=math.degrees(grasping.turn_between(last[3:], first[3:])),
                                         jaw_deg=float(np.degrees(new[5] - old[5])), piece_mm=float(np.linalg.norm(trial.demo.pose[:3] - piece[:3]) * 1e3), seconds=time.time() - clock))
         else:
             result.update(end='not finished in time', success=False)
