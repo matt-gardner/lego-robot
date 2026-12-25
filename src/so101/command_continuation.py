@@ -33,6 +33,7 @@ PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 m
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
+RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little above the table: 2.1 mm at the median, 3.0 mm for 95% of 171.
 SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
@@ -439,15 +440,15 @@ class Place(Going):
         return self.set_down(lambda stop: False, heading, 0. if recorder.request[5] > CLOSED + .05 else max(0., SET_DOWN_S - rested))
 
 
-def at_goal(going):
-    """Whether the piece lies flat on the table where it belongs."""
+def at_goal(going, up=.001):
+    """Whether the piece is where it belongs, its lowest point within ``up`` of the table."""
     demo = going.demo
-    return np.linalg.norm(demo.resting_centre()[:2] - going.trial.goal) <= AT_GOAL and abs(demo.points()[:, 2].min() - TABLE_Z) <= .001
+    return np.linalg.norm(demo.resting_centre()[:2] - going.trial.goal) <= AT_GOAL and -.001 <= demo.points()[:, 2].min() - TABLE_Z <= up
 
 
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
     first = Place.ready(begin(), toward, pressed)
-    if at_goal(first):
+    if at_goal(first, RELEASE_UP if pressed else .001):
         if not first.recorder.touching:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
             return
