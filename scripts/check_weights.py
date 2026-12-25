@@ -48,13 +48,16 @@ def from_rest(kind):
 
 
 def pushes(rows):
-    rest, near = [row for row in rows if from_rest(row['kind'])], [row for row in rows if not from_rest(row['kind'])]
+    rest = [row for row in rows if from_rest(row['kind'])]
+    near = [row for row in rows if not from_rest(row['kind']) and row['kind'] != 'push near']  # Brought there by the recording.
+    placed = [row for row in rows if row['kind'] == 'push near']  # Made starts: the hand was put near the piece.
     count = lambda some, good: [sum(bool(good(row)) for row in some), len(some)]
     short = [row['along'] / row['start_left'] for row in near if not row['success'] and row['along'] > STROKE]
     return {'pushes from rest: succeed': count(rest, lambda row: row['success']), 'pushes from rest: ever low, near and behind': count(rest, lambda row: row['in_place_s'] > 0),
             "pushes from rest: on the goal's side when closest": count(rest, lambda row: row['at_closest']['angle'] > 90),
             f'pushes from rest: piece moved over {STROKE} mm toward the goal': count(rest, lambda row: row['along'] > STROKE),
-            'pushes brought near: succeed': count(near, lambda row: row['success']), 'pushes brought near, failed strokes: share of the way (middle)': float(np.median(short)) if short else None}
+            'pushes, hand placed near: succeed': count(placed, lambda row: row['success']), 'pushes brought near: succeed': count(near, lambda row: row['success']),
+            f'pushes brought near: piece moved over {STROKE} mm toward the goal': count(near, lambda row: row['along'] > STROKE), 'pushes brought near, failed strokes: share of the way (middle)': float(np.median(short)) if short else None}
 
 
 def grasps(report):
