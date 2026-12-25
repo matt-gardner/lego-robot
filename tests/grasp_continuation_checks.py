@@ -148,6 +148,26 @@ def test_a_hand_that_rests_at_a_grasp_closes_at_once(arm):
             assert report['success'] and going.recorder.tick_phase[going.from_tick] == 'close'
 
 
+def test_a_plan_that_leads_nowhere_closes_at_once(arm, monkeypatch):
+    """However ``in_place`` judges, a hand that stands where its plan ends must not be told to wait and close later, again and again."""
+    grasp = np.array(tried(arm, hand(arm, .19, .01, .02), hand(arm, .2, 0., .005))[-1][0]['grasp_joints'])
+    monkeypatch.setattr(continuation.Continuation, 'in_place', lambda self: False)
+
+    def begin(at=grasp):
+        episode = Episode(arm, PILE, grasp)
+        episode.demo.recorder.settle_at(at, rounds=4)
+        episode.demo.recorder.hold(.3)
+        return episode
+    for _ in range(3):  # Until the nearest grasp is where the hand stands.
+        going = continuation.Continuation(begin(grasp), arm.site(grasp))
+        going.look()
+        plan = going.choose()
+        grasp = np.r_[plan['at'], plan['opened']]
+    report, going = list(continuation.corrections(lambda: begin(grasp), arm.site(grasp)))[-1]
+    assert report['success'] and report['kind'] in ('straight', 'small move')
+    assert going.recorder.tick_phase[going.from_tick] == 'close'
+
+
 def test_a_hand_already_told_to_close_all_the_way_lifts_without_closing_again(arm):
     grasp = np.array(tried(arm, hand(arm, .19, .01, .02), hand(arm, .2, 0., .005))[-1][0]['grasp_joints'])
     for held in (.1, .5):

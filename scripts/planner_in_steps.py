@@ -30,7 +30,7 @@ from so101 import grasp_continuation as continuation
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import PreparedStart, Slot
 from so101.other_targets import retarget
-from so101.policy_trial import next_frame_tick
+from so101.policy_trial import LIFTED, next_frame_tick
 from so101.trajectory_data import load_trajectory
 
 SLOWER, SPARE_S = 3., 5.  # Steps may take so many times as long as one go, and so much longer, before it counts as never finishing.
@@ -100,9 +100,18 @@ def in_steps(arm, trial, own, limit_s, remember):
         going_on = trial.run(ours[:EVERY + 1])
         after = arm.site(recorder.q[-1])
         row.update(moved_mm=float(np.linalg.norm(after[:3] - before[:3]) * 1e3), turned_deg=float(np.degrees(continuation.turn_between(after[3:], before[3:]))),
-                   jaw_moved_deg=float(np.degrees(recorder.q[-1][5] - jaw)), piece_rose_mm=float((trial.demo.pose[2] - piece[2]) * 1e3))
+                   jaw_moved_deg=float(np.degrees(recorder.q[-1][5] - jaw)), piece_rose_mm=float((trial.demo.pose[2] - piece[2]) * 1e3), window_open=trial.opened is not None, report={key: float(value) for key, value in trial.report.items()},
+                   slip_mm=None if trial.before is None else float(np.linalg.norm(trial.demo.in_hand() - trial.before) * 1e3))
         rows.append(row)
     return rows
+
+
+def lifted_after(trial, tick):
+    """Seconds from ``tick`` until the piece is ``LIFTED`` up for good, or None. The verdict itself may come later: it starts its 1.4 s again whenever a jaw's contact flickers."""
+    recorder, start = trial.demo.recorder, trial.demo.start[2]
+    low = [row[0] for row in recorder.observations if row[4][trial.demo.target][2] - start < LIFTED]
+    done = max(low, default=0.) - tick * DT
+    return max(0., done) if recorder.observations[-1][0] - tick * DT > done + .01 else None
 
 
 def study(args, arm, case):
@@ -132,10 +141,10 @@ def study(args, arm, case):
     told = at_frames(motion['requested_joint_targets_rad'], case['tick'])
     trial.run(np.vstack([told, np.repeat(told[-1:], 45, 0)]))
     one_go = (len(trial.demo.recorder.requested) - case['tick']) * DT
-    result.update(one_go=dict(success=bool(trial.success), seconds=one_go))
+    result.update(one_go=dict(success=bool(trial.success), seconds=one_go, lifted_s=lifted_after(trial, case['tick'])))
     trial = stand()
     rows = in_steps(arm, trial, target, SLOWER * one_go + SPARE_S, args.remember)
-    result.update(steps=rows, in_steps=dict(success=bool(trial.success), seconds=(len(trial.demo.recorder.requested) - case['tick']) * DT, why=trial.failure or (None if trial.success else rows[-1]['why'])))
+    result.update(steps=rows, in_steps=dict(success=bool(trial.success), lifted_s=lifted_after(trial, case['tick']), seconds=(len(trial.demo.recorder.requested) - case['tick']) * DT, why=trial.failure or (None if trial.success else rows[-1]['why'])))
     return result
 
 
@@ -148,7 +157,7 @@ def check(job):
         result = study(args, planner.Arm(str(args.data / 'robot' / ROBOT)), case)
         (args.out / f"{case['name']}.json").write_text(json.dumps(dict(result, wall_s=time.time() - clock)))
         a, b = result['one_go'], result['in_steps']
-        return f"{case['name']}: one go {a['success']} {a['seconds']:.1f} s; in steps {b['success']} {b['seconds']:.1f} s {b['why'] or ''}"
+        return f"{case['name']}: one go {a['success']}, up after {a['lifted_s'] or 0:.1f} s; in steps {b['success']}, up after {b['lifted_s'] or 0:.1f} s {b['why'] or ''}"
     except Exception:
         return f"{case['name']}: {traceback.format_exc()[-1200:]}"
 

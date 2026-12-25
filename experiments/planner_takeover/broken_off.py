@@ -54,7 +54,9 @@ def main():
     with multiprocessing.get_context('spawn').Pool(5) as pool:
         rows = pool.map(look, jobs, chunksize=20)
     out.write_text(json.dumps(rows))
-    print(len(rows), 'recordings')
+    concerned = [row['id'] for row in rows if row['kind'] != 'carry on' and (row['closes'] or row['in_place_touching']) or row['kind'] == 'carry on' and (row['jaw_speed_deg'] < -3 or row['lifted_mm'] > 5)]
+    out.with_suffix('.ids.json').write_text(json.dumps(concerned))
+    print(len(rows), 'recordings,', len(concerned), 'to make again')
     for name in sorted({row['set'] for row in rows}) + [None]:
         some = [row for row in rows if name in (None, row['set'])]
         ready = [row for row in some if (row['closes'] or row['in_place_touching'])]

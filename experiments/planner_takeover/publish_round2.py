@@ -21,6 +21,10 @@ NEW = {'grasp-close-now-20261225': 'close-now', 'EVALUATION-ONLY-grasp-close-now
 for first in list(OLD):  # The same sets with their standing low hands done once more.
     OLD[first.replace('-20261225', '-final-20261225')] = first, 'quick-' + first
 
+AGAIN = {f'grasp-{name}-final2-20261225': (f'grasp-{name}-final-20261225' if name != 'close-now' else 'grasp-close-now-20261225', f'again/{name}')
+         for name in ('attempts-remade', 'same-state-remade', 'close-now')}  # Only the few whose answer began anew or opened the jaws again.
+OLD.update({name: (old, part if part.endswith('close-now') else part + '-final') for name, (old, part) in AGAIN.items()})
+
 
 def through(base, found):
     """What became of the recordings that ``base``'s own list starts from, after ``found`` changed ``base`` itself."""
@@ -49,6 +53,8 @@ for name in sys.argv[3:]:
         before, after = folders(shared / old if isinstance(old, str) else old), folders(work / part)
         for state in states(work / part):
             found.update(state)
+        if name in AGAIN:
+            found.update({key: dict(kept='its answer goes on as it should') for key in before.keys() - found.keys()})
         missing = before.keys() - found.keys()
         if missing:
             raise SystemExit(f'{name}: {len(missing)} old recordings have no answer yet')
