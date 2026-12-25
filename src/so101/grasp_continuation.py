@@ -51,6 +51,7 @@ LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways f
 STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to rest before going down: the highest within reach.
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
+THERE = .003, math.radians(3), .05  # Metres, turn and jaw angle left of a way that is not worth going any more. The arm may stay 2 mm beside where it is told to be, however long it settles.
 MEETS_STEP = .085  # Radians. ``Arm.contact`` looks at jaw angles this far apart, so jaws that touch may seem to be past the piece by so much.
 CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a hand that stands, are closing on the piece.
 CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
@@ -452,6 +453,17 @@ class Continuation:
             return False
         return self.at_grasp()
 
+    def nowhere_to_go(self, plan):
+        """Whether a standing hand is already where ``plan`` leads, open enough. Then it closes at once.
+
+        The shortest way still takes half a second with its settling. Whoever asks again after half a second would never see the jaws close.
+        """
+        if not self.stands or self.held() or 'first_part' in plan and plan['first_part']:
+            return False
+        joints = np.asarray(demo_joints(self.demo), float)
+        hand, end = self.arm.site(joints), self.arm.site(np.r_[plan['at'], plan['opened']])
+        return bool(np.linalg.norm(hand[:3] - end[:3]) < THERE[0] and turn_between(hand[3:], end[3:]) < THERE[1] and plan['opened'] - joints[5] < THERE[2])
+
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
         demo, recorder = self.demo, self.recorder
@@ -624,7 +636,7 @@ class Continuation:
                     self.loosen()
                 self.look()
                 demo.plan = plan = plan or (self.choose_recorded if kind == 'as recorded' else self.choose)(skip)
-                demo.pick = self.pick
+                demo.pick = self.carry_on if self.nowhere_to_go(plan) else self.pick
                 report.update(grasp=plan['pose'].tolist(), cost_mm=plan['cost'] * 1e3, bend_mm=plan['bend'] * 1e3, opened=plan['opened'], way_s=len(plan['way']) * DT,
                               grasp_joints=[*map(float, plan['at']), plan['opened']])
             success, measured = self.finish()
