@@ -82,6 +82,7 @@ def main():
     parser.add_argument('--moving', action='store_true', help='leave out answers, except views, in whose first half second hardly anything moves: a policy carries out no more of them and would wait')
     parser.add_argument('--replaced', type=Path, nargs='+', default=[], help='sets that were made in place of single recordings (list_remade.py): leave those old ones out. Name them among the SETs as well')
     parser.add_argument('--without', type=Path, nargs='+', default=[], help='sets made by this script before: leave out what they have')
+    parser.add_argument('--leave-out', type=Path, nargs='+', default=[], help='files with the ids of single recordings to leave out')
     args = parser.parse_args()
     found = gather(args.sets, *reserved_piles(args.data))
     if args.kinds:
@@ -91,6 +92,9 @@ def main():
     if args.replaced:
         gone = {old for new in args.replaced for old, entry in json.loads((new / 'replacements.json').read_text()).items() if 'kept' not in entry}
         found = {key: value for key, value in found.items() if key[1] not in gone}
+    if args.leave_out:
+        named = {name for path in args.leave_out for name in path.read_text().split()}
+        found = {key: value for key, value in found.items() if key[1] not in named}
     if args.moving:
         aside = {key for key, (_, _, row) in found.items() if row['kind'] == 'let go' and row.get('from_goal_mm', {}).get('goal', 'below') != 'below'}  # Let go beside a goal that others from the same state are carried to: that would teach that the goal does not matter.
         seen, copies = {}, set()
