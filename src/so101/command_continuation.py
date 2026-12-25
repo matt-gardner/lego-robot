@@ -35,6 +35,7 @@ OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recor
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 UPRIGHT = math.radians(12)
+SLANT = math.radians(3)  # A stroke that leads farther past the goal than this goes round something.
 TRIES, WINNERS = 6, 2  # Ways carried out at most, and how many must work before the shortest of them is taken.
 ENDED = ('retract', 'rest', 'view', 'hold')  # Phases after the work is done.
 
@@ -513,6 +514,9 @@ class Push(Going):
             if stroke is not None:
                 for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True)[:3]:
                     (above if rise else on_table).append((length + far, 'from above' if rise else 'straight', stroke, way))
+        slanted = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
+        if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.
+            on_table, above = ([row for row in rows if not slanted(row)] for rows in (on_table, above))
         groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above))]
         if not any(groups):
             raise planner.NoPlan('no free way to a stroke')
