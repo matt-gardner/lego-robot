@@ -22,7 +22,7 @@ for path in sorted((data / 'trajectories').glob('pile_*/traj_*/trajectory.json')
         continue
     name, command = '/'.join(path.parts[-3:-1]), doc['command']['phrase']
     phases = load_trajectory(path.parent, piles=data / 'piles', robots=data / 'robot')['phase']
-    lates = [('whole', dict(phase=str(phases[0]), offset_s=.034, occurrence=0), 2)]
+    lates = [('whole', dict(phase='approach', offset_s=.034, occurrence=0), 2)]  # As in attempts-4 and -5.
     if command == 'push':
         lates += [('late', dict(phase=phase, offset_s=offset, occurrence=0), 1) for phase, offset in (('descend', .1), ('push', .2))]
     for kind, late, seeds in lates:
@@ -39,5 +39,5 @@ used = {doc['pile_id'] for doc in docs if (doc.get('correction') or {}).get('use
 for command, starts in found.items():
     mine = {start['trajectory'].split('/')[0] for start in starts}
     print(command, len(starts), 'starts on', len(mine), 'piles;', {kind: sum(start['kind'] == kind for start in starts) for kind in ('whole', 'late')}, '; piles also in training corrections:', sorted(mine & used), '; of', len(used), '; not marked as reserved:', len(mine - reserved))
-    (out / f'starts-{command}s-validation.json').write_text(json.dumps(starts, indent=1))
+    (out / f"starts-{dict(push='pushes', grasp='grasps')[command]}-validation.json").write_text(json.dumps(starts, indent=1))
 print('skipped', skipped)
