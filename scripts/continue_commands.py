@@ -297,6 +297,9 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     pixels = planner.WristViewAside(arm, scene).seen(joints, scene.poses)
     state.update(own=own, pressed=pressed, lifted=lifted, touches=touched, hand=hand.tolist(), joints=joints.tolist(), rows=[])
     listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng)
+    if args.answers < 4 and not args.own_only and not args.near_goal:  # With room for few answers, each state gives other ones.
+        first = int(bool(listed) and listed[0][1][0][3] == 'own')
+        listed[first:] = [listed[first + i] for i in rng.permutation(len(listed) - first)]
     room, began = args.answers, time.time()
     for wanted, choices in listed:
         for choice in choices:
