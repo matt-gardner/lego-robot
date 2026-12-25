@@ -194,10 +194,18 @@ def variants(own, scene, pixels, rays, holding, commands, rng, first=(), least=L
 def close_goals(scene, piece, rng):
     """Goals for a held piece: one right below it, then ``CLOSE_MM`` away on all four sides, too near to the arm, too far, left and right alike."""
     centre = planner.box_centre(scene.clouds[piece])[:2]
-    first, away = rng.uniform(0, 2 * math.pi, 2)
-    goals = [(first, rng.uniform(*BELOW_MM)), *((away + side * math.pi / 2 + rng.uniform(-.35, .35), rng.uniform(*CLOSE_MM)) for side in rng.permutation(4))]
+    below, turned = rng.uniform(0, 2 * math.pi), math.atan2(centre[1], centre[0]) + rng.uniform(-.4, .4)  # Together with what follows less than 45 degrees, so that each side gets its goal.
+    goals = [(below, rng.uniform(*BELOW_MM)), *((turned + side * math.pi / 2 + rng.uniform(-.35, .35), rng.uniform(*CLOSE_MM)) for side in rng.permutation(4))]
     goals = [centre + np.array([math.cos(a), math.sin(a)]) * far / 1e3 for a, far in goals]
     return [goal.tolist() for goal in goals if continuation.walled_in(scene, goal) == continuation.walled_in(scene, centre)]
+
+
+def from_goal(cloud, goal):
+    """Where a piece is from its goal in millimetres: ``out`` away from the arm's base, ``side`` to the left seen from there, ``up`` its lowest point above the table. ``goal`` names that: below, too_near, too_far, too_left or too_right."""
+    away, out = (planner.box_centre(cloud)[:2] - goal) * 1e3, np.asarray(goal, float) / np.linalg.norm(goal)
+    far, side = float(away @ out), float(away @ [-out[1], out[0]])
+    where = 'below' if np.linalg.norm(away) < (BELOW_MM[1] + CLOSE_MM[0]) / 2 else ('too_far' if far > 0 else 'too_near') if abs(far) > abs(side) else 'too_left' if side > 0 else 'too_right'
+    return dict(out=far, up=float((cloud[:, 2].min() - planner.TABLE_Z) * 1e3), side=side, goal=where)
 
 
 def keep(args, recording, going, row, state):
@@ -220,7 +228,7 @@ def keep(args, recording, going, row, state):
         outcome={key: value for key, value in last.items() if key.endswith(('_mm', '_ticks', '_share', '_pixels', '_centre', '_deg')) or key in ('strokes', 'lifts', 'ends')},
         correction=dict(**({'use': 'evaluation only'} if args.validation else {}), attempt=state['id'], decision=state.get('decision', row['variant']), decision_tick=tick, policy_from_tick=state['policy_from_tick'], recording=state['recording'], late=state['late'],
                         weights=state['weights'], **{key: state[key] for key in ('source_state', 'policy', 'made', 'still_s', 'replaces') if key in state}, variant=row['variant'],
-                        kind=last['kind'], tries=row['tries'],        state_repeats=True, stuck=row['stuck'], order_ahead=row['order_ahead'], spreads=row['spreads'], moment=row['moment'], stage=row['stage'], differs=row['differs'], shift_mm=state['shift_mm'],
+                        kind=last['kind'], **({'from_goal_mm': row['from_goal_mm']} if 'from_goal_mm' in row else {}), tries=row['tries'],        state_repeats=True, stuck=row['stuck'], order_ahead=row['order_ahead'], spreads=row['spreads'], moment=row['moment'], stage=row['stage'], differs=row['differs'], shift_mm=state['shift_mm'],
                         same_state=dict(id=state['id'], original_target=state['own'][1], original_command=state['own'][0], original_goal=state['own'][2], target_pixels=row['target_pixels'])))
     return str(save_trajectory(args.out / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
@@ -459,6 +467,8 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     stage = 'holding' if lifted else 'gripped' if pressed else 'touching' if target in touched else 'touching others' if touched else 'near' if gap < NEAR else 'on the way'
     row = dict(variant=number, command=phrase, target=target, goal=goal, differs=differs, stage=stage, moment=state.get('moment') or ('early' if stage == 'on the way' else 'late'), target_pixels=int(pixels[target]),
                reach_m=float(np.hypot(*centre[:2])), azimuth_rad=math.atan2(centre[1], centre[0]), tries=[])
+    if args.close_goals:
+        row['from_goal_mm'] = from_goal(scene.clouds[target], goal)
     toward, going = aim(arm, ahead) if differs == 'own' and phrase in ('grasp', 'place') else None, None
     demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase]
     try:
