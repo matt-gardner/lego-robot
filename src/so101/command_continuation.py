@@ -37,6 +37,7 @@ RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little
 SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
+AT_EDGE = .025  # Metres from the hand to the nearest edge of a piece that it is about to push.
 UPRIGHT = math.radians(12)
 SLANT = math.radians(3)  # A stroke that leads farther past the goal than this goes round something.
 TRIES, WINNERS = 6, 2  # Ways carried out at most, and how many must work before the shortest of them is taken.
@@ -493,6 +494,11 @@ class Push(Going):
         points = self.demo.points()
         return max(points[:, 2].min() + max(.0015, .35 * np.ptp(points[:, 2])), TABLE_Z + .0015) + .007
 
+    def low(self, points):
+        """Whether the hand is down beside the piece. Strokes begin at its edge, which in a large piece is far from its middle: a hand on its way down there would be sent up again."""
+        hand = self.arm.site(np.asarray(self.demo.world.joints(), float))
+        return grasping.low_beside(hand, points) or bool(hand[2] - points[:, 2].max() < grasping.LOW and np.linalg.norm(points[:, :2] - hand[:2], axis=1).min() < AT_EDGE)
+
     def go_on(self, stroke=None):
         """The stroke that begins right here, or None if the closed jaws are not square behind the piece.
 
@@ -549,7 +555,7 @@ class Push(Going):
         far, on_table, above = float(np.linalg.norm(goal - centre[:2])), [], []
         if far <= demo_recorder.PUSH_DONE:
             raise planner.NoPlan('the piece is at its goal already')
-        if not self.touches and not grasping.low_beside(arm.site(np.asarray(demo.world.joints(), float)), points):
+        if not self.touches and not self.low(points):
             return self.strokes_from_above(points, centre, start, goal, far)
         here = self.go_on()
         if start[5] < CLOSED + .05 and attitude(arm, start)[2] < UPRIGHT:
