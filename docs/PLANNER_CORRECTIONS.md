@@ -41,6 +41,10 @@ Recordings with the same `same_state.id` must agree to the bit up to the decisio
 
 On validation piles the same construction is a test (`so101.same_state`, `--same-state`): the error of each plan, and `separation`, how far the policy's plans for two targets part along the way the planner's do. 1 is as far as the planner's, 0 means that the target makes no difference.
 
+### One scene with its target turned
+
+Recordings with the same `turned.id` (`turned = {id, angle_deg, source, piece}`) are one scene in which the target piece was turned before anything moved. Up to the decision the arm, its orders and the target's rest must agree exactly, other pieces to 1 µm, because the pile settles anew; one that does not agree is left out. `--corrections-turned 1` brings one such scene per step with up to four of its turns, all starting at the decision and with the same noise, in place of single windows, those of the same command first. It is 0 by default. A scene counts as one attempt among the single windows. On an evaluation set `--same-state` also reports `turned.follows`: how far the policy's jaw directions for two turns of the piece part, as a share of the planner's.
+
 ## Into a batch
 
 `publish_corrections(root, main_view)` builds the view and returns a reason for each recording left out. `CorrectionBatches` renders and assembles windows with the same code as every other example, scaled with the model's own numbers.

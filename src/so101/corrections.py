@@ -27,6 +27,7 @@ EVALUATION = 'evaluation only'
 COMMANDS = {'grasp': .5, 'place': .2, 'push': .2, 'view': .1}
 LARGEST = 8.  # Most a target may differ from the one applied before it, in the usual spreads of its row. The error is squared, so one far beyond would rule its batch.
 TARGETS = 4  # Most targets of one state in a batch.
+SETTLED, STAYS = 1e-6, 1e-4  # Metres and parts of a quaternion: what the other pieces of a turned scene may differ, and its target move.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 
 
@@ -119,6 +120,27 @@ def beginning(trajectory):
     return found.hexdigest()
 
 
+def turned_difference(first, other):
+    """Why two recordings are not one scene with only the target piece turned before anything moved, or ''.
+
+    Up to the decision the arm, its orders and every other piece are the same, and the target lies still. The pile settles
+    anew with the turned piece, so the others may differ by ``SETTLED``, far less than a picture or box can show.
+    """
+    tick, frame, target = first.doc['correction']['decision_tick'], decision_frame(first), first.command['target_index']
+    if (first.command, first.doc['pile_sha256'], tick) != (other.command, other.doc['pile_sha256'], other.doc['correction']['decision_tick']):
+        return 'another command, pile or decision than the others of its turned scene'
+    for name, end in (('time_s', frame + 1), ('joint_positions_rad', frame + 1), ('arm_poses_xyz_wxyz', frame + 1), ('requested_joint_targets_rad', tick),
+                      ('applied_joint_targets_rad', tick), ('tick_joint_positions_rad', tick + 1), ('tick_joint_velocities_rad_s', tick + 1)):
+        if (name in first) != (name in other) or name in first and not np.array_equal(first[name][:end], other[name][:end]):
+            return 'its arm differs from the others of its turned scene'
+    one, two = (t['body_poses_xyz_wxyz'][:frame + 1] for t in (first, other))
+    if one.shape != two.shape or np.abs(np.delete(one, target, 1) - np.delete(two, target, 1)).max(initial=0.) > SETTLED:
+        return 'another piece than the target differs from the others of its turned scene'
+    if any(np.abs(poses[:, target] - poses[:1, target]).max() > STAYS for poses in (one, two)):
+        return 'its target moves before the decision'
+    return ''
+
+
 def refusal(trajectory, main, waiting=(), evaluation=False):
     """Why this recording cannot be used as a correction beside the view ``main``, or ''. With ``evaluation`` only validation piles are."""
     doc, report = trajectory.doc, main.report
@@ -168,7 +190,7 @@ def publish_corrections(root, main, evaluation=False):
     left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
     """
-    root, skipped, names, states = Path(root), {}, set(), {}
+    root, skipped, names, states, scenes = Path(root), {}, set(), {}, {}
     report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=[] if evaluation else main.report['reserved_entries'], prefix_audit=[],
                   normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, jumping_windows={}, **({'use': EVALUATION} if evaluation else {}))
     waiting = upcoming_piles(main.root.parents[1]).values()
@@ -181,6 +203,9 @@ def publish_corrections(root, main, evaluation=False):
         state = (doc.get('correction') or {}).get('same_state')
         if not reason and state and states.setdefault(state['id'], beginning(trajectory)) != beginning(trajectory):
             reason = 'its beginning differs from the others of the same state'
+        turned = ((doc.get('correction') or {}).get('turned') or {}).get('id')
+        if not reason and turned:
+            reason = 'it belongs to a state with several targets and to a turned scene' if state else turned_difference(scenes.setdefault(turned, trajectory), trajectory)
         added = {}
         if not reason:
             frame = decision_frame(trajectory)
@@ -202,7 +227,8 @@ def publish_corrections(root, main, evaluation=False):
         report['train_segments'].extend(added)
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
-        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'))
+        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'),
+                                          **({'turned': turned} if turned else {}))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -222,7 +248,8 @@ class CorrectionWindows:
     them in a new order. Repeatable, and it continues from a saved state.
     """
 
-    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None):
+    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0):
+        self.turned = turned  # Scenes per batch that come with several turns of their target, in place of single windows of their command.
         self.closing = closing  # Share of 'close and lift' among single windows; states with several targets rarely have that moment.
         entries = snapshot.view.report.get('corrections')
         if not entries:
@@ -230,20 +257,27 @@ class CorrectionWindows:
         self.rng, self.at_decision, self.groups, self.queue = np.random.default_rng(seed), at_decision, groups, {}
         self.pin, self.pools, self.where, self.command = snapshot.revision, {}, {}, {}
         self.states, self.state_of = defaultdict(list), {}  # Windows that begin in the same state, with different targets.
+        self.scenes = defaultdict(list)  # And those that begin alike but for how the target lies.
+        if turned and not any(entry.get('turned') for entry in entries.values()):
+            raise ValueError('this set has no turned scenes')
         for key, (_, command, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
             self.where[key], self.command[key] = entry.get('moment', 'late'), command
             pool = self.pools.setdefault('single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
-            first, later = pool[entry['attempt']].setdefault(rid, ([], []))
+            # The turns of one scene count as one attempt, or they would crowd out the others.
+            first, later = pool[f"turned {entry['turned']}" if entry.get('turned') else entry['attempt']].setdefault(rid, ([], []))
+            if entry.get('turned') and frame == entry['decision_frame']:
+                self.scenes[entry['turned']].append(key)
+                self.state_of[key] = f"turned {entry['turned']}"
             if entry.get('same_state') and frame == entry['decision_frame']:
                 self.states[entry['same_state']].append(key)
                 self.state_of[key] = entry['same_state']
             (first if frame == entry['decision_frame'] else later).append(key)
-        for state, keys in self.states.items():
+        for kind, state, keys in [('group', *item) for item in self.states.items()] + [('turned', *item) for item in self.scenes.items()]:
             if len(keys) > 1:  # A state counts for the command and moment of each of its targets.
                 for key in keys:
-                    self.pools.setdefault('group', {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
+                    self.pools.setdefault(kind, {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
 
     def _next(self, kind):
         """The next entry of a pool: an attempt's recordings, or the windows of a state."""
@@ -284,7 +318,26 @@ class CorrectionWindows:
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
                 chosen.append(left[self.rng.integers(len(left))])
-        return chosen
+        return self._with_turned(chosen) if self.turned else chosen
+
+    def _with_turned(self, chosen):
+        """``chosen`` with whole turned scenes in place of as many single windows, those of the same command first, so that the commands keep their shares."""
+        grouped = Counter(map(self.state_of.get, chosen))
+        fixed = [key for key in chosen if self.state_of.get(key) in self.states and grouped[self.state_of[key]] > 1]
+        single, scenes = [key for key in chosen if key not in fixed], {}
+        for _ in range(20 * self.turned):
+            if len(scenes) == self.turned:
+                break
+            keys = self._next('turned')
+            scene = self.state_of[keys[0]]
+            keys = [keys[i] for i in self.rng.permutation(len(keys))][:TARGETS]
+            room = len(single) - sum(map(len, scenes.values()))
+            if scene not in scenes and room > 1:
+                scenes[scene] = keys[:room]
+        own = [key for keys in scenes.values() for key in keys]
+        commands = {self.command[key] for key in own}
+        single = sorted((key for key in single if key not in own), key=lambda key: self.command[key] in commands)  # Stable; the last are given up.
+        return fixed + own + single[:len(chosen) - len(fixed) - len(own)]
 
     def state(self):
         return dict(pin=self.pin, rng=self.rng.bit_generator.state, queue={name: list(queue) for name, queue in self.queue.items()})
@@ -302,14 +355,14 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, workers=1, renderer=None, pool=None, use=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, workers=1, renderer=None, pool=None, use=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
         if self.snapshot.view.report.get('use') != use:
             raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
-        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
         if self.index.keys() != self.snapshot.data.keys():

@@ -119,6 +119,7 @@ def main():
     parser.add_argument('--corrections', nargs=5, metavar=('VIEW', 'PER_STEP', 'WEIGHT', 'GROUPS', 'WORKERS'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--corrections-closing', type=float, help="share of 'close and lift' among the single correction windows from here on; 0.15 without it")
     parser.add_argument('--corrections-at-decision', type=float, metavar='CHANCE', help='chance from here on that a single correction window begins where the planner took over; 0.5 without it')
+    parser.add_argument('--corrections-turned', type=int, metavar='SCENES', help='scenes per step from here on that come with several turns of their target; none without it')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
     parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
@@ -195,6 +196,8 @@ def main():
         settings['--corrections-closing'] = str(args.corrections_closing)
     if args.corrections_at_decision is not None:
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
+    if args.corrections_turned is not None:
+        settings['--corrections-turned'] = str(args.corrections_turned)
     for flag, value in settings.items():
         if value is not None:
             if flag in argv:

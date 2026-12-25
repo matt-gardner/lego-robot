@@ -45,6 +45,35 @@ def compare(states, plans, wanted, apart=APART, piles=None):
                 chance=float(np.mean([1 / len(own) for own in groups.values() if len(own) > 1 for _ in own])) if right else None)
 
 
+def between(a, b):
+    """Angle from ``b`` to ``a`` in degrees, for jaws that grip the same after half a turn: from -90 to 90."""
+    return (np.asarray(a, float) - b + 90) % 180 - 90
+
+
+def compare_turns(scenes, plans, wanted, apart=10., clear=75.):
+    """Does the hand turn with the piece? ``plans`` and ``wanted`` are the jaws' directions [example, moment] in degrees.
+
+    ``follows`` is how far the policy's directions for two turns of one piece part, as a share of the planner's: 1 is as far,
+    0 not at all. Pairs whose planner's directions differ by ``apart`` to ``clear`` degrees count; beyond, the short way round is
+    unclear. Medians over the pairs of each scene, then over scenes. ``off_deg`` is the usual miss of the planner's direction.
+    """
+    plans, wanted = np.asarray(plans, float), np.asarray(wanted, float)
+    groups = defaultdict(list)
+    for i, scene in enumerate(scenes):
+        groups[scene].append(i)
+    follows, compared = [], []
+    for moment in range(plans.shape[1]):
+        found = []
+        for own in groups.values():
+            pairs = [(between(plans[a, moment], plans[b, moment]), between(wanted[a, moment], wanted[b, moment])) for a, b in combinations(own, 2)]
+            shares = [plan / way for plan, way in pairs if apart <= abs(way) <= clear]
+            if shares:
+                found.append(float(np.median(shares)))
+        follows.append(round(float(np.median(found)), 3) if found else None)
+        compared.append(len(found))
+    return dict(scenes=len(groups), examples=len(plans), follows=follows, scenes_compared=compared, off_deg=np.median(np.abs(between(plans, wanted)), 0).round(1).tolist())
+
+
 class SameState:
     """The states of one evaluation set, rendered once and kept in memory. ``evaluate`` samples each plan with noise that a state's targets share."""
 
@@ -56,7 +85,7 @@ class SameState:
         try:
             entries, segments = batches.snapshot.view.report['corrections'], batches.snapshot.segments
             groups = {}  # Targets are compared within one command: another command is another task, not another target.
-            for state, keys in batches.windows.states.items():
+            for state, keys in [*batches.windows.states.items(), *((f'turned {scene}', keys) for scene, keys in batches.windows.scenes.items())]:
                 for key in sorted(keys):
                     groups.setdefault(f'{batches.windows.command[key]}/{state}', []).append(key)
             groups = {state: keys for state, keys in groups.items() if len(keys) > 1}
@@ -85,22 +114,25 @@ class SameState:
             batches.close()
 
     def hands(self, chunks, statistics):
+        """The hand's positions [example, moment, 3] in metres and the jaws' directions [example, moment] in degrees."""
         from so101.trajectory_data import decode_actions, decode_joints
 
-        found = []
+        found, ways = [], []
         for chunk, sample, robot, limits in zip(chunks, self.samples, self.robots, self.limits, strict=True):
             last = np.asarray(sample['history_action'])[-1] * np.asarray(statistics['action_std']) + np.asarray(statistics['action_mean'])
             rows = decode_joints(decode_actions(np.asarray(chunk, np.float32), last.astype(np.float32), statistics), limits)
             limits = np.asarray(limits)
-            found.append([robot.hand(np.clip(rows[row - 1], limits[:, 0], limits[:, 1])) for row in AHEAD])
-        return np.array(found)
+            rows = [np.clip(rows[row - 1], limits[:, 0], limits[:, 1]) for row in AHEAD]
+            found.append([robot.hand(q) for q in rows])
+            ways.append([np.degrees(np.arctan2(turn[1, 0], turn[0, 0])) for turn in (robot.frames(q)[4][1] for q in rows)])
+        return np.array(found), np.array(ways)
 
     def evaluate(self, policy, config, device, mode, coefficients, statistics, batch=32):
         from torch.utils.data import default_collate
 
         from so101.train_entity_sim import isolated_evaluation, supervised_batch_losses
 
-        wanted, plans = self.hands([np.asarray(sample['actions'])[..., :6] for sample in self.samples], statistics), []
+        (wanted, wanted_ways), plans, ways = self.hands([np.asarray(sample['actions'])[..., :6] for sample in self.samples], statistics), [], []
         with isolated_evaluation(policy, device):
             for draw in range(self.draws):
                 chunks = []
@@ -110,11 +142,22 @@ class SameState:
                     chosen = supervised_batch_losses(policy, part, config, device, mode, False, 1., *coefficients, micro_batch_size=batch,
                                                      window_seeds=[(seed + 1000003 * draw) & 0x7fffffff for seed in self.seeds[low:low + batch]], sample_actions=True)
                     chunks.append(chosen.float().cpu().numpy())
-                plans.append(self.hands(np.concatenate(chunks), statistics))
+                hands, turns = self.hands(np.concatenate(chunks), statistics)
+                plans.append(hands)
+                ways.append(turns)
         plans = np.mean(plans, 0)
-        result = dict(compare(self.states, plans, wanted, piles=self.piles), rows=list(AHEAD))
+        twice = np.exp(2j * np.radians(ways)).mean(0)  # The mean of directions that repeat after half a turn.
+        ways = np.degrees(np.angle(twice)) / 2
+        turned = [i for i, state in enumerate(self.states) if '/turned ' in state]
+        result = {}
+        if turned:
+            result = dict(turned=compare_turns([self.states[i] for i in turned], ways[turned], wanted_ways[turned]))
+        same = [i for i in range(len(self.states)) if i not in set(turned)]
+        if not same:
+            return dict(result, rows=list(AHEAD))
+        result.update(compare([self.states[i] for i in same], plans[same], wanted[same], piles=[self.piles[i] for i in same]), rows=list(AHEAD))
         for name, labels in (('moment', self.where), ('command', [state.split('/')[0] for state in self.states])):
-            for value in sorted(set(labels)):
-                own = [i for i, label in enumerate(labels) if label == value]
+            for value in sorted({labels[i] for i in same}):
+                own = [i for i in same if labels[i] == value]
                 result[value if name == 'moment' else f'command {value}'] = compare([self.states[i] for i in own], plans[own], wanted[own], piles=[self.piles[i] for i in own])
         return result
