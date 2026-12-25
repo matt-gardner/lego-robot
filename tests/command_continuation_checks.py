@@ -110,7 +110,7 @@ def test_a_held_piece_is_carried_on_without_letting_go(arm, lift):
 
 def test_a_piece_not_yet_held_is_grasped_and_then_placed(arm):
     report, going = tried('place', arm, hand(arm, .19, .01, .05), [.19, -.07])[-1]
-    assert report['success'] and report['kind'] == 'straight'
+    assert report['success'] and report['kind'] == 'as recorded'
     phases = list(dict.fromkeys(going.recorder.tick_phase[going.from_tick:]))
     assert phases.index('close') < phases.index('transport') < phases.index('release')
 
@@ -125,7 +125,12 @@ TILES = [[.2, 0., FLAT_REST, *FLAT], [.2, .12, FLAT_REST, *FLAT]]
 
 def test_a_push_starts_from_anywhere_above(arm):
     report, going = tried('push', arm, np.r_[hand(arm, .19, .03, .05)[:5], CLOSED], [.2, -.05], TILES, [TILE] * 2)[-1]
-    assert report['success'] and report['kind'] in ('straight', 'from above') and report['goal_error_mm'] <= 8
+    assert report['success'] and report['kind'] == 'as recorded' and report['goal_error_mm'] <= 8
+    phases = going.recorder.tick_phase
+    first = phases.index('push')
+    assert 'descend' in phases[:first]
+    turns = [arm.site(q)[3:] for q in (going.recorder.requested[phases.index('descend')], going.recorder.requested[first - 1])]
+    assert grasping.turn_between(*turns) < math.radians(3)  # Turned before it goes down.
 
 
 def behind(arm, y, x=.2):

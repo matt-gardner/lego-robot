@@ -72,14 +72,42 @@ def tried(arm, joints, toward, poses=PILE, tries=3):
     return list(continuation.corrections(lambda: Episode(arm, poses, joints), arm.site(toward), tries))
 
 
-def test_a_free_hand_goes_straight_to_the_grasp_nearest_to_where_the_other_was_heading(arm):
+def test_a_low_free_hand_goes_straight_to_the_grasp_nearest_to_where_the_other_was_heading(arm):
     for aside in (-.004, .004):
-        report, going = tried(arm, hand(arm, .19, .01, .05), hand(arm, .2 + aside, 0., .005))[-1]
+        report, going = tried(arm, hand(arm, .19, .01, .025), hand(arm, .2 + aside, 0., .005))[-1]
         assert report['success'] and report['kind'] == 'straight'
         assert np.sign(report['grasp'][0] - .2) == np.sign(aside)
         way = np.asarray(going.recorder.requested[going.from_tick:])
         heights = [arm.site(q)[2] for q in way[:round(report['way_s'] / DT):25]]
         assert max(heights) < heights[0] + .003  # It never backs up.
+
+
+def test_any_other_free_hand_stops_above_the_piece_turned_and_then_goes_straight_down(arm):
+    for x, y, z, heading, stop in ((.18, -.04, .08, math.pi / 2, .05), (.2, .03, .07, math.pi / 2, .05), (.2, .08, .03, math.pi / 2, None)):
+        start = hand(arm, x, y, z, heading)
+        report, going = tried(arm, start, start, [PILE[0], [.2, -.12, REST, *FLAT]])[-1]
+        assert report['success'] and report['kind'] == 'as recorded'
+        phases, q = np.array(going.recorder.tick_phase), np.asarray(going.recorder.q)
+        down, close = (int(np.flatnonzero(phases == name)[0]) for name in ('descend', 'close'))
+        above, end = arm.site(q[down]), arm.site(q[close])
+        assert np.linalg.norm(above[:2] - end[:2]) < .006 and continuation.turn_between(above[3:], end[3:]) < math.radians(4)
+        assert np.linalg.norm(arm.site(q[down + 10])[:3] - arm.site(q[down - 10])[:3]) / (20 * DT) < .03  # It rests there.
+        if stop:
+            assert abs(above[2] - end[2] - stop) < .004
+        else:  # Low but far away: it does not rise to the usual height.
+            assert above[2] - end[2] < .04
+
+
+def test_the_border_depends_on_the_hand_and_the_piece_alone():
+    points = np.array([[.19, -.01, 0.], [.21, .01, .01]])
+    for hand_at, low in (((.2, 0., .034), True), ((.2, 0., .036), False), ((.239, 0., .02), True), ((.241, 0., .02), False)):
+        assert continuation.low_beside(np.array(hand_at), points) is low
+
+
+def test_time_left_is_that_of_a_minimum_jerk_motion():
+    for u in (0., .2, .5, .8):
+        s, pace = u ** 3 * (10 - 15 * u + 6 * u * u), 30 * u ** 2 * (1 - u) ** 2 / 2.5
+        assert abs(continuation.time_left(2.5, np.full(5, 1 - s), np.full(5, pace)) - (1 - u) * 2.5) < .01
 
 
 def test_it_continues_at_the_speed_the_hand_had(arm):

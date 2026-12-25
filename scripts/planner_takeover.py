@@ -22,6 +22,7 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 import traceback
@@ -42,7 +43,7 @@ from so101.policy_trial import next_frame_tick
 from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
-PATIENT_S, TRY_S = 600., 30.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
+PATIENT_S, TRY_S = 600., 300.  # Physics seconds for an attempt itself, and for one way tried. Most need 5, in dense piles often more than 60, and a hand that jams the pile far more.
 
 
 class Moment(PreparedStart):
@@ -142,7 +143,7 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first, target
     changed = {}
     if target is not None:
         x, y = going.demo.scene.centre(target)[:2]
-        changed = dict(command=dict(old['command'], target_index=target),
+        changed = dict(command=dict(phrase='grasp', target_index=target, goal_xy=None),
                        placement=dict(target_azimuth_rad=float(math.atan2(y, x)), target_radius_m=float(math.hypot(x, y)), pile_turn_rad=(old['placement'] or {}).get('pile_turn_rad'), pieces_above=None))
     doc = dict(
         trajectory_id='traj_' + checksum[:20], recording_id=f"{old['pile_id']}-correction-{name}-{checksum[:8]}", recording_sha256=checksum,
@@ -152,6 +153,7 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first, target
         outcome={key: last[key] for key in ('slip_mm', 'supported_ticks', 'rise_mm', 'grip_share', 'drift_mm', 'camera_overlap_mm') if key in last},
         correction=dict(dict(attempt=attempt['name'], decision=row['decision'], decision_tick=tick, policy_from_tick=first, recording=attempt['recording'], late=attempt['late'],
                              weights=attempt.get('weights'), kind=row['kind'], tries=row['tries'], policy_plan_rad=policy.tolist(), state_repeats=bool(attempt.get('motion'))), **dict(more)))
+    shutil.rmtree(args.corrections / 'trajectories' / doc['pile_id'] / doc['trajectory_id'], ignore_errors=True)  # An interrupted run may have left the same motion with another list of tries.
     return str(save_trajectory(args.corrections / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
 
@@ -264,7 +266,7 @@ def check(job):
         np.savez_compressed(partial, **kept)
         partial.rename(args.out / f"{attempt['name']}.npz")
         (args.out / f"{attempt['name']}.json").write_text(json.dumps(dict(attempt=attempt, decisions=rows)))
-        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('small move', 'm'), ('back up', 'b')])[row['kind']] if row['success'] else '-' for row in rows)
+        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('small move', 'm'), ('back up', 'b'), ('as recorded', 'r')])[row['kind']] if row['success'] else '-' for row in rows)
     except Exception as error:
         return attempt['name'], f'{type(error).__name__}: {error}\n{traceback.format_exc()[-1500:]}'
 

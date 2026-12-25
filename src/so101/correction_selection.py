@@ -12,7 +12,7 @@ import math
 
 import numpy as np
 
-FRAMES = 53  # Camera frames needed from the decision on: 50 targets and the frames around them.
+FRAMES = 55  # Camera frames needed from the decision on: 50 targets and the frames around them.
 SAME_GRASP, SAME_HAND = (.010, 20.), (.008, 10.)  # Metres and degrees.
 STILL, SAME_RISE, MOST_RISE = .002, .008, .020  # Metres: the piece has not moved; two answers rise alike; the most a hand may rise.
 AGREE_SHARE = 2 / 3  # Of the answers to nearly the same picture that must be nearly the same for one of them to count.
@@ -101,7 +101,7 @@ def choose(rows, moments=MOMENTS):
             why = 'the answer changes too abruptly'
         elif not row['first_choice']:
             why = 'the nearest grasp failed, a clearly different one was used'
-        elif row['kind'] != 'straight' and row['rise'] > MOST_RISE:
+        elif row['kind'] not in ('straight', 'as recorded') and row['rise'] > MOST_RISE:
             why = 'rises too far'
         elif (others := [agree(row, other) for other in rows if other is not row and alike(row, other)]) and 1 + sum(others) < AGREE_SHARE * (1 + len(others)):
             why = DIFFERS

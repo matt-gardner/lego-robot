@@ -34,7 +34,8 @@ class Panel:
         self.start = int(np.searchsorted(recording.observation_ticks, entry['decision_tick']))
         self.first = max(0, self.start - round(before * FPS))
         self.target, self.goal = command['target_index'], command['goal_xy']
-        self.title = command['phrase'] + {'own': '', 'other target': ' another piece', 'other goal': ' to another goal', 'other command': ' instead'}[entry['differs']]
+        differs = entry.get('differs') or ('own' if self.target == entry['same_state']['original_target'] else 'other target')  # Groups of one command only do not say it.
+        self.title = command['phrase'] + {'own': '', 'other target': ' another piece', 'other goal': ' to another goal', 'other command': ' instead'}[differs]
         self.kind, self.phases = entry['kind'], recording['phase']
         self.bodies, self.links = recording['body_poses_xyz_wxyz'], recording['arm_poses_xyz_wxyz']
         self.picture = PosePicture(recording.parts, recording.static_boxes, self.target, WIDTH, HEIGHT, fine=False)

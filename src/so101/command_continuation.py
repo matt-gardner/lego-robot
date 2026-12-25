@@ -7,7 +7,7 @@ recorder's own check passes; what happened before this moment is not the planner
 
 ``view``   one motion to the nearest joints from which the camera has the piece in the middle of its picture.
 ``place``  held already: ``carry`` it on, rising only as far as the way needs. Lying at the goal: ``let go``. Else grasp it first.
-``push``   behind the piece already: ``go on``. Else ``straight`` or ``along the table`` round it to a stroke, or ``from above`` where that is blocked.
+``push``   the hand well above or away from the piece: ``as recorded``. Behind the piece already: ``go on``. Else ``straight`` or ``along the table`` round it to a stroke, or ``from above`` where that is blocked.
 """
 import math
 
@@ -306,9 +306,9 @@ def shortest(plans, make, act):
 # --- place ----------------------------------------------------------------------------------------------------------
 
 class Place(Going):
-    def fit(self, obstacles, option, joints):
+    def fit(self, obstacles, option, joints, as_recorded=False):
         """Only grasps with which the goal can be reached."""
-        grasp = super().fit(obstacles, option, joints)
+        grasp = super().fit(obstacles, option, joints, as_recorded)
         if grasp is None:
             return None
         before, lift, demo = self.arm.site(np.r_[grasp['grip'], CLOSED]), self.arm.site(np.r_[grasp['lift'], CLOSED]), self.demo
@@ -482,6 +482,22 @@ class Push(Going):
         there = arm.ik([*site[:2], z], heading, joints)
         return None if there is None else dict(aim=goal, heading=heading, path=[np.r_[there, CLOSED]])
 
+    def strokes_from_above(self, points, centre, start, goal, far):
+        """As ``strokes``, for a hand that is not down beside the piece: as recordings begin a push, and tried in their order."""
+        obstacles, rows = grasping.Obstacles(self.demo.scene, self.demo.target), []
+        for quarter in (1, 0, -1, 2):
+            stroke = planner.next_stroke(self.arm, points, centre, goal, (self.arm.home, start), self.pieces, quarters=(quarter,))
+            if stroke is None:
+                continue
+            begin = dict(site=self.arm.site(stroke['path'][0])[:3], up=(0., 0., 1.), at=stroke['path'][0][:5], opened=CLOSED, heading=stroke['heading'], pitch=0.)
+            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits)
+            if found is not None:
+                rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
+        if not rows:
+            raise planner.NoPlan('no free way to a stroke')
+        slant = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
+        return [[row] for row in sorted(rows, key=slant)]  # Straight at the goal before round something.
+
     def strokes(self):
         """Ways to go on as ``(least length, kind, stroke, way or None)``, in groups: a later one is only for when an earlier one fails.
 
@@ -492,6 +508,8 @@ class Push(Going):
         far, on_table, above = float(np.linalg.norm(goal - centre[:2])), [], []
         if far <= demo_recorder.PUSH_DONE:
             raise planner.NoPlan('the piece is at its goal already')
+        if not self.touches and not grasping.low_beside(arm.site(np.asarray(demo.world.joints(), float)), points):
+            return self.strokes_from_above(points, centre, start, goal, far)
         here = self.go_on()
         if start[5] < CLOSED + .05 and attitude(arm, start)[2] < UPRIGHT:
             stroke, shift = demo.again(goal)
@@ -537,7 +555,11 @@ class Push(Going):
                 self.play(follow([recorder.request, *way], self.speed, max(.8, length / demo_recorder.SHIFT_SPEED)))
             elif kind != 'go on':
                 recorder.phase = 'approach'
-                self.play(way)
+                first_part = stroke.get('first_part', len(way))
+                self.play(way[:first_part])
+                if first_part < len(way):
+                    recorder.phase = 'descend'
+                    self.play(way[first_part:])
                 recorder.hold(.2)
         success, report = demo.push(reach, speed, self.trial.first)
         return success, dict(report, **demo.surroundings())

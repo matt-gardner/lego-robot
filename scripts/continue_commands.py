@@ -54,7 +54,7 @@ TRY_S = dict(view=60., grasp=75., push=90., place=150.)
 ANSWER_S, STATE_S = dict(view=120., grasp=200., push=240., place=360.), 900.  # And no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
 # Metres to the goal and seconds, for moments near a push. There the hand is low between pieces: it moves less, and never down.
-STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, 1.5, (5., 20.)
+STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, .6, (5., 20.)
 HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
