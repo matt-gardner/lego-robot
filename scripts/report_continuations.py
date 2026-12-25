@@ -13,7 +13,14 @@ import sys
 
 import numpy as np
 
+from continue_commands import ANSWER_S
+
 NOTHING = ('touches a piece already', 'in the middle already', 'at its goal already')
+
+
+def out_of_time(row):
+    """Whether a limit on time ended any way tried for this command, or all of them. It might have worked with more."""
+    return row['seconds'] > ANSWER_S[row['command']] or any('simulation too slow' in str(report.get('why')) for report in row['tries'])
 
 
 def main():
@@ -43,7 +50,9 @@ def main():
         real, good = len(asked) - len(idle), [row for row in asked if row['success']]
         if not asked:
             continue
-        print(f'\n{command}: {len(good)} of {real} ({100 * len(good) / max(1, real):.0f}%), {len({row["pile"] for row in good})} piles; nothing to do {len(idle)}')
+        late = [row for row in asked if not row['success'] and row not in idle and out_of_time(row)]
+        print(f'\n{command}: {len(good)} of {real} ({100 * len(good) / max(1, real):.0f}%), {len({row["pile"] for row in good})} piles; nothing to do {len(idle)}; '
+              f'ran out of time {len(late)}, planner failed {real - len(good) - len(late)}')
         for name in ('stage', 'differs', 'kind'):
             counts = Counter(row[name] for row in good)
             totals = Counter(row[name] for row in asked if row not in idle) if name != 'kind' else {}
@@ -52,7 +61,7 @@ def main():
         if good:
             lengths = [row['tries'][-1].get('length_mm', 0.) for row in good]
             print(f"  hand's way mm: median {np.median(lengths):.0f}, 90% under {np.quantile(lengths, .9):.0f}; seconds of motion: median {np.median([row['seconds_long'] for row in good]):.1f}; computing s: median {np.median([row['seconds'] for row in asked]):.1f}")
-        print('  failed:', dict(Counter(str(row['why'])[:60] for row in asked if not row['success'] and row not in idle).most_common(9)))
+        print('  failed:', dict(Counter(str(row['why'])[:60] for row in asked if not row['success'] and row not in idle and row not in late).most_common(9)))
         if args.lists:
             (args.out / 'lists').mkdir(exist_ok=True)
             (args.out / 'lists' / f'{command}.txt').write_text(''.join(row['saved'] + '\n' for row in good if row['saved']))
