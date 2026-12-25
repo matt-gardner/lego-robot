@@ -8,6 +8,7 @@ on validation or reserved piles, or marked "evaluation only", stop everything.
 """
 import argparse
 from collections import Counter
+import hashlib
 import json
 import math
 import os
@@ -47,8 +48,16 @@ def gather(sets, names, hashes):
                 raise SystemExit(f'not for training: {place}')
             if not doc['success'] or doc['command']['phrase'] != row['command'] or doc['trajectory_id'] != place.name:
                 raise SystemExit(f'the recording and its result differ: {place}')
-            found.setdefault((doc['pile_id'], place.name), (folder.name, state['id'], row))
+            found.setdefault((doc['pile_id'], place.name), (f'{folder.parent.name}/{folder.name}', state['id'], row))
     return found
+
+
+def motion(row):
+    """What tells one motion from another: everything the arm was told, for which command, piece and goal."""
+    with np.load(Path(row['saved']) / 'motion.npz') as file:
+        told = np.round(file['requested_joint_targets_rad'], 6)
+    pile = Path(row['saved']).parent.name
+    return pile, row['command'], row['target'], None if row['goal'] is None else tuple(np.round(row['goal'], 5)), hashlib.sha256(np.ascontiguousarray(told).tobytes()).hexdigest()
 
 
 def waits(data, row):
@@ -83,6 +92,13 @@ def main():
         gone = {old for new in args.replaced for old, entry in json.loads((new / 'replacements.json').read_text()).items() if 'kept' not in entry}
         found = {key: value for key, value in found.items() if key[1] not in gone}
     if args.moving:
+        aside = {key for key, (_, _, row) in found.items() if row['kind'] == 'let go' and row.get('from_goal_mm', {}).get('goal', 'below') != 'below'}  # Let go beside a goal that others from the same state are carried to: that would teach that the goal does not matter.
+        seen, copies = {}, set()
+        for key, (_, _, row) in found.items():
+            if seen.setdefault(motion(row), key) != key:
+                copies.add(key)
+        dropped = dict(let_go_beside_the_goal=len(aside), copies=len(copies - aside))
+        found = {key: value for key, value in found.items() if key not in aside | copies}
         still = {key: value for key, value in found.items() if value[2]['command'] != 'view' and waits(args.data, value[2])}
         found = {key: value for key, value in found.items() if key not in still}
     args.to.mkdir()
@@ -97,7 +113,7 @@ def main():
         (args.to / f'{command}.txt').write_text(''.join(f'{place}\n' for place in places))
     summary = dict(recordings=len(found), commands={command: len(places) for command, places in lists.items()}, piles=len({pile for pile, _ in found}),
                    states=len({state for _, state, _ in found.values()}), sets=dict(Counter(name for name, _, _ in found.values())),
-                   **({'left_out_as_waiting': dict(Counter(f"{name} {row['kind']}" for name, _, row in still.values()))} if args.moving else {}))
+                   **({'left_out_as_waiting': dict(Counter(f"{name} {row['kind']}" for name, _, row in still.values())), **dropped} if args.moving else {}))
     (args.to / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
     print(json.dumps(summary))
 
