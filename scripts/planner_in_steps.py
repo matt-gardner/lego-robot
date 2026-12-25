@@ -76,7 +76,7 @@ def choose(args, arm):
 
 def in_steps(arm, trial, own, limit_s, remember):
     """Ask, carry out half a second, and so on. Returns one row a step."""
-    recorder, target, rows, slot, plan = trial.demo.recorder, trial.demo.target, [], Slot(), None
+    recorder, target, rows, slot, plan, whole = trial.demo.recorder, trial.demo.target, [], Slot(), None, None
     began = len(recorder.requested)
     trial.last_tick, going_on = began + round(limit_s / DT), True
     while going_on:
@@ -89,14 +89,16 @@ def in_steps(arm, trial, own, limit_s, remember):
         tries, going = ask(arm, slot, moment, target, own, toward, 2, pressed, closing)
         row = dict(time_s=(tick - began) * DT, kind=tries[-1]['kind'], works=tries[-1]['success'], why=tries[-1]['why'], tries=len(tries), failed=[(row['kind'], row['why']) for row in tries if not row['success']], pressed=pressed, order_closed=closing,
                    touches=len(continuation.arm_touches(recorder.world)), jaw_deg=float(np.degrees(jaw)))
-        if not row['works']:
+        if row['works']:
+            whole = at_frames(going.recorder.requested, tick)
+            phases = np.asarray(going.recorder.tick_phase)[tick:]
+            row.update(whole_s=len(phases) * DT, closes_in_s=float(np.argmax(phases == 'close') * DT) if (phases == 'close').any() else None,
+                       lifts_in_s=float(np.argmax(phases == 'lift') * DT) if (phases == 'lift').any() else None)
+        elif whole is None or len(rows) > 3 and not any(late['works'] for late in rows[-3:]):  # Else it goes on with what was planned; these moments are counted.
             rows.append(row)
             break
-        ours = at_frames(going.recorder.requested, tick, ROWS + EVERY)
-        phases = np.asarray(going.recorder.tick_phase)[tick:]
-        plan = ours[EVERY:]
-        row.update(whole_s=len(phases) * DT, closes_in_s=float(np.argmax(phases == 'close') * DT) if (phases == 'close').any() else None,
-                   lifts_in_s=float(np.argmax(phases == 'lift') * DT) if (phases == 'lift').any() else None)
+        ours = np.vstack([whole, np.repeat(whole[-1:], EVERY + 1, 0)])
+        plan, whole = ours[EVERY:], whole[EVERY:] if len(whole) > EVERY else whole[-1:]
         going_on = trial.run(ours[:EVERY + 1])
         after = arm.site(recorder.q[-1])
         row.update(moved_mm=float(np.linalg.norm(after[:3] - before[:3]) * 1e3), turned_deg=float(np.degrees(continuation.turn_between(after[3:], before[3:]))),

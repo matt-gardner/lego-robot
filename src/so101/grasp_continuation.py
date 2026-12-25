@@ -388,7 +388,7 @@ class Continuation:
         self.stuck = is_stuck(self.recorder, self.arm)
         now, before = (self.arm.site(q)[:3] for q in (self.recorder.q[-1], self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))]))
         self.stands, self.ahead = bool(np.linalg.norm(now - before) / .05 < IN_PLACE[3]), np.zeros(6)
-        self.pressed = pressed
+        self.pressed, self.told = pressed, np.array(self.recorder.request, float)  # The last order of whoever moved the hand until now.
 
     def let_up(self, meanwhile=False):
         """Stop pushing: bring the order back to where the hand really is, and plan from there. ``meanwhile``: not before the way begins, but during its first moments."""
@@ -454,15 +454,16 @@ class Continuation:
         return self.at_grasp()
 
     def nowhere_to_go(self, plan):
-        """Whether a standing hand is already where ``plan`` leads, open enough. Then it closes at once.
+        """Whether a standing hand is already where ``plan`` leads, or was told to be there and gets no nearer, open enough. Then it closes at once.
 
         The shortest way still takes half a second with its settling. Whoever asks again after half a second would never see the jaws close.
         """
         if not self.stands or self.held() or 'first_part' in plan and plan['first_part']:
             return False
         joints = np.asarray(demo_joints(self.demo), float)
-        hand, end = self.arm.site(joints), self.arm.site(np.r_[plan['at'], plan['opened']])
-        return bool(np.linalg.norm(hand[:3] - end[:3]) < THERE[0] and turn_between(hand[3:], end[3:]) < THERE[1] and plan['opened'] - joints[5] < THERE[2])
+        end = self.arm.site(np.r_[plan['at'], plan['opened']])
+        there = lambda site: np.linalg.norm(site[:3] - end[:3]) < THERE[0] and turn_between(site[3:], end[3:]) < THERE[1]
+        return bool(plan['opened'] - joints[5] < THERE[2] and (there(self.arm.site(joints)) or there(self.arm.site(self.told))))
 
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
