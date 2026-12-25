@@ -13,7 +13,7 @@ from correct_attempts import select
 from other_targets import collect
 
 work, shared = map(Path, sys.argv[1:3])
-SETS = {'grasp-attempts-20261225': [('r1', 'attempts'), ('r2', 'attempts'), ('r3', 'attempts')], 'grasp-same-state-20261225': [('ot1', 'groups'), ('ot2', 'groups'), ('ot3', 'groups'), ('otrec', 'groups')],
+SETS = {'grasp-attempts-20261225': [('r1', 'attempts'), ('r2', 'attempts'), ('r3', 'attempts'), ('r4', 'attempts')], 'grasp-same-state-20261225': [('ot1', 'groups'), ('ot2', 'groups'), ('ot3', 'groups'), ('ot4', 'groups'), ('otrec', 'groups')],
         'EVALUATION-ONLY-grasp-same-state-20261225': [('oteval', 'groups'), ('oteval2', 'groups'), ('oteval3', 'groups')]}
 for name, parts in SETS.items():
     counts, target = {}, shared / name
