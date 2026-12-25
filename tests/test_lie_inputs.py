@@ -91,6 +91,22 @@ def test_it_starts_without_any_effect_learns_and_can_be_switched_off(monkeypatch
     assert torch.equal(made._prefix_with_entities(**given)[0][:, 10], plain._prefix_with_entities(**given)[0][:, 10])
 
 
+def test_a_larger_scale_counts_more_but_leaves_the_gradient_as_it_is(monkeypatch):
+    found = {}
+    for scale in (1., 100.):
+        made = model(monkeypatch, lie_input=True, lie_scale=scale)
+        made.load_state_dict(model(monkeypatch).state_dict(), strict=False)
+        torch.manual_seed(0)
+        given = inputs()
+        first = made._prefix_with_entities(**given)[0]
+        (first * torch.linspace(-1, 1, first.numel()).reshape(first.shape)).sum().backward()
+        with torch.no_grad():
+            made.entity_lie.weight += 1e-3 * torch.linspace(-1, 1, 32).reshape(16, 2)  # The same for all would be taken out by the norm.
+        found[scale] = made.entity_lie.weight.grad, (made._prefix_with_entities(**given)[0] - first).norm()
+    torch.testing.assert_close(found[1.][0].norm(), found[100.][0].norm(), rtol=.5, atol=0)
+    assert found[100.][1] > 20 * found[1.][1]
+
+
 def test_only_its_direction_reaches_the_new_layer(monkeypatch):
     """The same outline elsewhere in the hand's plane is no other lie: a function of the nine numbers and nothing else."""
     boxes = torch.stack([seen((.032, .008, .010), a) for a in (0., .5, 1.)])
@@ -110,9 +126,10 @@ def test_a_saved_state_continues_with_it(monkeypatch):
         add_model_parts(state, lie_input=True)
     state['log']['box_sights'] = True
     kept = {k: v.clone() for k, v in state['model'].items()}
-    add_model_parts(state, lie_input=True)
-    add_model_parts(state, lie_input=True)  # Once is enough.
-    assert state['log']['model_parts'] == dict(role_only_tracking=True, lie_input=True)
+    add_model_parts(state, lie_input=30.)
+    add_model_parts(state, lie_input=30.)  # Once is enough.
+    assert state['log']['model_parts'] == dict(role_only_tracking=True, lie_input=True, lie_scale=30.)
+    assert modeling.EntityModelConfig(box_sights=True, **state['log']['model_parts']).lie_scale == 30
     new = torch.nn.ModuleDict({'model': model(monkeypatch, role_only_tracking=True, lie_input=True)})
     assert list(state['model']) == [k for k, _ in new.named_parameters()]
     new.load_state_dict(state['model'])
@@ -125,7 +142,7 @@ def test_a_saved_state_continues_with_it(monkeypatch):
 
 
 def test_a_checkpoint_says_so_only_with_it(tmp_path):
-    for parts in ({}, dict(lie_input=True)):
+    for parts in ({}, dict(lie_input=True, lie_scale=30.)):
         config = modeling.EntityModelConfig(box_sights=True, **parts)
         policy = type('P', (), dict(model=type('M', (), dict(vlm_with_expert=type('V', (), dict(lm_expert=torch.nn.Linear(1, 1)))()))(), state_dict=lambda self: {}))()
         modeling.save_entity_checkpoint(tmp_path, policy, config, 'x', {}, exist_ok=True)
