@@ -34,6 +34,8 @@ from so101.trajectory_data import load_trajectory
 
 LAST_S, SIDEWAYS, TURN, STILL_FRAMES, MOST = .2, .004, math.radians(4), (15, 90), 2  # Seconds before closing, metres, radians, camera frames, states from one attempt.
 
+NARROWER = .12  # Radians. Recorded jaws come down .08 or .15 wider than the piece.
+
 
 def starts(args, arm):
     """The list of states to make from recordings."""
@@ -56,6 +58,7 @@ def starts(args, arm):
                 continue
             offset = np.r_[moved - joints[:5], 0.]
             offset[4] += rng.uniform(-TURN, TURN)
+            offset[5] = -rng.uniform(0., NARROWER) * (rng.random() < .4)  # Some jaws are half closed already.
             found.append(dict(name=f"{folders[i].name}-{'still' if still else 'now'}", recording=f'{path.parent.name}/{path.name}', shift_mm=shift * 1e3, motion=None, hold_frames=still, decision=2,
                               late=dict(phase='close', offset_s=moment, occurrence=0, joint_offset=offset.tolist())))
         if len({row['recording'] for row in found}) == args.from_recordings:
@@ -117,7 +120,7 @@ def study(args, arm, attempt):
         moving = np.flatnonzero(np.abs(told - told[-1]).max(1) > 1e-3)
         still = (len(told) - 1 - moving[-1]) * DT if len(moving) else len(told) * DT
         more = dict(moment='close and lift', still_s=round(float(still), 3), made='attempt, in place' if motion else 'in place, still' if attempt['hold_frames'] else 'in place',
-                    source_state='attempt' if motion else 'recording', state_repeats=True)
+                    source_state='attempt' if motion else 'recording', state_repeats=True, pieces=len(trial.demo.scene.parts))
         if not motion:
             more.update(policy_plan_rad=None, shift_mm=attempt['shift_mm'])
         if args.evaluation:
