@@ -37,7 +37,12 @@ from so101.policy_trial import next_frame_tick
 from so101.sft_view import SftView, current
 from so101.trajectory_data import load_trajectory
 
-ROWS, MOST_ASKED = 50, 8  # Targets in a plan, and other pieces tried at one state.
+ROWS, MOST_ASKED, MOST_SLOW = 50, 8, 2  # Targets in a plan, other pieces tried at one state, and how many may run out of time there.
+
+
+def out_of_time(asked):
+    """Whether the physics was stopped for taking too long, which says nothing about the grasp."""
+    return not asked['success'] and 'simulation too slow' in (asked['why'] or '')
 
 
 def evaluation_piles(data):
@@ -85,6 +90,8 @@ def judged(row, going, arm):
 
 
 def study(args, arm, attempt):
+    before = args.out / 'states' / f"{attempt['name']}.json"
+    earlier = {(state['id'], asked['target']): asked for state in json.loads(before.read_text()) for asked in state.get('asked', ()) if not out_of_time(asked)} if before.exists() else {}
     trajectory = load_trajectory(args.data / 'trajectories' / attempt['recording'])
     if not allowed(args.data, trajectory.doc, args.evaluation):
         raise ValueError('not a validation pile' if args.evaluation else 'not a training pile')
@@ -133,6 +140,12 @@ def study(args, arm, attempt):
         pixels, worked = planner.WristViewAside(arm, scene).seen(np.asarray(recorder.q[-1]), poses), []
 
         def one(target):
+            known = earlier.get((state, target))
+            if known:  # Asked before, and it did not run out of time.
+                record['asked'].append(known)
+                if 'saved' in known:
+                    worked.append(target)
+                return
             tries, going = ask(arm, slot, moment, target, trial.demo.target, hand, args.tries)
             last = tries[-1]
             row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, target=target, success=last['success'], kind=last['kind'], why=last['why'], tries=tries,
@@ -171,7 +184,7 @@ def study(args, arm, attempt):
             one(target)
             if len(worked) > before:
                 others.append(target)
-            if len(others) == args.others or asked + 1 == MOST_ASKED:
+            if len(others) == args.others or asked + 1 == MOST_ASKED or sum(map(out_of_time, record['asked'])) >= MOST_SLOW:
                 break
         states.append(dict(record, seconds=time.time() - clock))
     return states
@@ -183,7 +196,9 @@ def check(job):
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
         states = study(args, planner.Arm(str(args.data / 'robot' / ROBOT)), attempt)
-        (args.out / 'states' / f"{attempt['name']}.json").write_text(json.dumps(states))
+        path = args.out / 'states' / f"{attempt['name']}.json"
+        path.with_suffix('.partial').write_text(json.dumps(states))
+        path.with_suffix('.partial').rename(path)
         return attempt['name'], ' '.join(state.get('skipped') or f"{sum('saved' in a for a in state['asked'])}/{len(state['asked'])}" for state in states)
     except Exception as error:
         (args.out / 'states' / f"{attempt['name']}.failed").write_text(traceback.format_exc())
@@ -199,7 +214,7 @@ def collect(out):
     for path in sorted((out / 'states').glob('*.json')):
         for state in json.loads(path.read_text()):
             good = [asked for asked in state.get('asked', ()) if 'saved' in asked]
-            counts['asked'].update('worked' if 'saved' in a else a.get('left_out') or ('no plan' if a['why'].startswith('no plan') else 'failed in the engine') for a in state.get('asked', ()))
+            counts['asked'].update('worked' if 'saved' in a else a.get('left_out') or ('no plan' if a['why'].startswith('no plan') else 'ran out of time' if out_of_time(a) else 'failed in the engine') for a in state.get('asked', ()))
             if len(good) < 2:
                 counts['states'][state.get('skipped') or f'only {len(good)} piece(s) worked'] += 1
                 continue
@@ -235,12 +250,17 @@ def main():
     parser.add_argument('--unseen', type=int, default=1, help='further pieces of a group that may lie outside the wrist image')
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--only', nargs='+')
+    parser.add_argument('--redo-slow', action='store_true', help='only states where a grasp ran out of time: ask for that one again, and go on from there')
     parser.add_argument('--count', action='store_true', help='only fill set/ and count what is there')
     args = parser.parse_args()
     args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     began, attempts = time.time(), [] if args.count else [row for row in read_attempts(args.attempts) if not args.only or row['name'] in args.only]
-    attempts = [row for row in attempts if not any((args.out / 'states' / f"{row['name']}{end}").exists() for end in ('.json', '.failed'))]
+    if args.redo_slow:
+        names = {path.stem for path in (args.out / 'states').glob('*.json') if any(out_of_time(asked) for state in json.loads(path.read_text()) for asked in state.get('asked', ()))}
+        attempts = [row for row in attempts if row['name'] in names]
+    else:
+        attempts = [row for row in attempts if not any((args.out / 'states' / f"{row['name']}{end}").exists() for end in ('.json', '.failed'))]
     if attempts:
         with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
             for name, words in pool.imap_unordered(check, [(args, attempt) for attempt in attempts], chunksize=1):

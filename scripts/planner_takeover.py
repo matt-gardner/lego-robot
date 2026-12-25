@@ -43,7 +43,7 @@ from so101.policy_trial import next_frame_tick
 from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
-PATIENT_S, TRY_S = 600., 60.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
+PATIENT_S, TRY_S = 600., 300.  # Physics seconds for an attempt itself, and for one way tried. Most need 5, in dense piles often more than 60, and a hand that jams the pile far more.
 
 
 class Moment(PreparedStart):
