@@ -37,7 +37,8 @@ from so101.policy_trial import next_frame_tick
 from so101.sft_view import SftView, current
 from so101.trajectory_data import load_trajectory
 
-ROWS, MOST_ASKED, MOST_SLOW = 50, 8, 2  # Targets in a plan, other pieces tried at one state, and how many may run out of time there.
+ROWS, MOST_SLOW = 50, 2  # Targets in a plan, and how many pieces may run out of time at one state.
+DENSE, MOST_ASKED = 50, (8, 16)  # Pieces above which a pile is dense, and other pieces tried at one state in a sparse and in a dense one, where most have no room for the hand.
 
 
 def out_of_time(asked):
@@ -135,7 +136,7 @@ def study(args, arm, attempt):
         after = bool(recorder.touched_piece) or tick > first and continuation.shut(np.asarray(recorder.requested[first:], float)) is not None
         stage = 'in contact' if continuation.arm_touches(recorder.world) else 'after a miss' if after else 'before contact'
         record = dict(id=state, speed_mm_s=float(np.linalg.norm(hand[:3] - arm.site(recorder.q[-26])[:3]) / .05 * 1e3), order_mm=float(np.linalg.norm(hand[:3] - arm.site(recorder.request)[:3]) * 1e3),
-                      pile=trajectory.doc['pile_id'], tick=tick, decision=number, stage=stage, own=own, asked=[], start=attempt.get('start_kind') or attempt.get('moment'),
+                      pile=trajectory.doc['pile_id'], pieces=len(poses), most_asked=MOST_ASKED[len(poses) > DENSE], tick=tick, decision=number, stage=stage, own=own, asked=[], start=attempt.get('start_kind') or attempt.get('moment'),
                       weights=bool(attempt.get('motion')), touches=len(continuation.arm_touches(recorder.world)))
         pixels, worked = planner.WristViewAside(arm, scene).seen(np.asarray(recorder.q[-1]), poses), []
 
@@ -172,7 +173,7 @@ def study(args, arm, attempt):
 
         one(own)
         if other_command and not worked:  # Its piece need not be one to grasp; the first that is takes its place.
-            for i in sorted(rng.permutation(len(centres)), key=lambda i: not pixels[i])[:MOST_ASKED]:
+            for i in sorted(rng.permutation(len(centres)), key=lambda i: not pixels[i])[:MOST_ASKED[0]]:
                 if i != own and in_reach(centres[i]):
                     record['own'] = own = int(i)
                     one(own)
@@ -184,10 +185,16 @@ def study(args, arm, attempt):
             one(target)
             if len(worked) > before:
                 others.append(target)
-            if len(others) == args.others or asked + 1 == MOST_ASKED or sum(map(out_of_time, record['asked'])) >= MOST_SLOW:
+            if len(others) == args.others or asked + 1 == MOST_ASKED[len(centres) > DENSE] or sum(map(out_of_time, record['asked'])) >= MOST_SLOW:
                 break
         states.append(dict(record, seconds=time.time() - clock))
     return states
+
+
+def could_ask_more(state):
+    """Whether a finished state gave no group although its own piece worked, and was asked about fewer pieces than a dense pile allows."""
+    good = [asked['target'] for asked in state.get('asked', ()) if 'saved' in asked]
+    return good == [state.get('own')] and state.get('most_asked', MOST_ASKED[0]) < MOST_ASKED[1] and len(state['asked']) > MOST_ASKED[0]
 
 
 def check(job):
@@ -214,6 +221,8 @@ def collect(out):
     for path in sorted((out / 'states').glob('*.json')):
         for state in json.loads(path.read_text()):
             good = [asked for asked in state.get('asked', ()) if 'saved' in asked]
+            if state.get('asked'):
+                counts['pieces asked about at one state'][len(state['asked'])] += 1
             counts['asked'].update('worked' if 'saved' in a else a.get('left_out') or ('no plan' if a['why'].startswith('no plan') else 'ran out of time' if out_of_time(a) else 'failed in the engine') for a in state.get('asked', ()))
             if len(good) < 2:
                 counts['states'][state.get('skipped') or f'only {len(good)} piece(s) worked'] += 1
@@ -251,13 +260,15 @@ def main():
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--only', nargs='+')
     parser.add_argument('--redo-slow', action='store_true', help='only states where a grasp ran out of time: ask for that one again, and go on from there')
+    parser.add_argument('--ask-more', action='store_true', help='only finished states of dense piles that gave no group: ask about further pieces')
+    parser.add_argument('--first', type=int, help='only the first so many starts')
     parser.add_argument('--count', action='store_true', help='only fill set/ and count what is there')
     args = parser.parse_args()
     args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
-    began, attempts = time.time(), [] if args.count else [row for row in read_attempts(args.attempts) if not args.only or row['name'] in args.only]
-    if args.redo_slow:
-        names = {path.stem for path in (args.out / 'states').glob('*.json') if any(out_of_time(asked) for state in json.loads(path.read_text()) for asked in state.get('asked', ()))}
+    began, attempts = time.time(), [] if args.count else [row for row in read_attempts(args.attempts)[:args.first] if not args.only or row['name'] in args.only]
+    if args.redo_slow or args.ask_more:
+        names = {path.stem for path in (args.out / 'states').glob('*.json') if any(could_ask_more(state) if args.ask_more else any(map(out_of_time, state.get('asked', ()))) for state in json.loads(path.read_text()))}
         attempts = [row for row in attempts if row['name'] in names]
     else:
         attempts = [row for row in attempts if not any((args.out / 'states' / f"{row['name']}{end}").exists() for end in ('.json', '.failed'))]
