@@ -53,6 +53,7 @@ OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command 
 TRY_S = dict(view=60., grasp=75., push=90., place=150.)
 ANSWER_S, STATE_S = dict(view=120., grasp=200., push=240., place=360.), 900.  # And no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
+HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
 
@@ -211,12 +212,17 @@ def recorded_state(args, arm, name, seed, rng):
     yield recording, trial, state, ahead, repeats
 
 
-def goal_distance(path, recording, ticks):
-    """Horizontal metres from the target to its goal at these ticks of an attempt."""
+def goal_moments(path, recording, ticks, within):
+    """Which of these ticks of a failed place are near its goal: ``(held up, set down and let go)``, the target within ``within`` metres.
+
+    Set down counts only after the target was lifted, with the jaws clearly more open than when it was highest.
+    """
     with np.load(path, allow_pickle=False) as file:
-        times, places = file['time_s'], file['body_poses_xyz_wxyz'][:, recording.command['target_index'], :2]
+        times, places, jaw = file['time_s'], file['body_poses_xyz_wxyz'][:, recording.command['target_index'], :3], file['joint_positions_rad'][:, 5]
     frames = np.minimum(np.searchsorted(times, np.array(ticks) * DT - 1e-6), len(times) - 1)
-    return np.linalg.norm(places[frames] - np.asarray(recording.command['goal_xy']), axis=1)
+    near = np.linalg.norm(places[frames, :2] - np.asarray(recording.command['goal_xy']), axis=1) < within
+    lift, top = places[:, 2] - places[:, 2].min(), int(places[:, 2].argmax())
+    return near & (lift[frames] > HELD_UP), near & (lift[frames] < SET_DOWN) & (jaw[frames] > jaw[top] + LET_GO) & (frames > top)
 
 
 def used_decisions(out, name, seed):
@@ -244,12 +250,17 @@ def policy_states(args, arm, name, seed, rng):
     still = [np.linalg.norm(hands[min(k + 2, len(hands) - 1)][:3] - hands[k][:3]) < .008 for k in range(len(hands))]
     order = [k for pair in itertools.zip_longest(*([k for k in rng.permutation(len(taken)) if still[k] == wanted] for wanted in (True, False))) for k in pair if k is not None]
     if args.near_goal:
-        off_goal, used = goal_distance(folder / 'motion' / f'{attempt}.npz', recording, [tick for tick, _ in taken]), used_decisions(args.unlike, name, seed)
-        order = [k for k in order if off_goal[k] < args.near_goal / 1e3 and k not in used]
-    for k in order:  # Every other one from where the hand stays about where it is: there a policy is stuck.
-        if len(chosen) < (1 if line['success'] else args.decisions) and all(
-                abs(taken[k][0] - taken[j][0]) * DT >= 1. and np.linalg.norm(hands[k][:3] - hands[j][:3]) + LEVER * turn_between(hands[k][3:], hands[j][3:]) > .008 for j in chosen):
-            chosen.append(k)
+        used = used_decisions(args.unlike, name, seed)
+        held, down = ([k for k in order if wanted[k] and k not in used] for wanted in goal_moments(folder / 'motion' / f'{attempt}.npz', recording, [tick for tick, _ in taken], args.near_goal / 1e3))
+        groups = (held, args.decisions - args.decisions // 3), (down, args.decisions // 3)
+    else:
+        groups = (order, 1 if line['success'] else args.decisions),
+    for order, most in groups:
+        most += len(chosen)
+        for k in order:  # Every other one from where the hand stays about where it is: there a policy is stuck.
+            if len(chosen) < most and all(
+                    abs(taken[k][0] - taken[j][0]) * DT >= 1. and np.linalg.norm(hands[k][:3] - hands[j][:3]) + LEVER * turn_between(hands[k][3:], hands[j][3:]) > .008 for j in chosen):
+                chosen.append(k)
     for k in sorted(chosen):
         tick, plan = taken[k]
         if off := advance(trial, motion, tick):
@@ -405,7 +416,7 @@ def main():
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
-    parser.add_argument('--near-goal', type=float, help='with --attempts: only decisions of failed places with the piece this close to its goal, in millimetres')
+    parser.add_argument('--near-goal', type=float, help='with --attempts: only failed places, from when the piece is this close to its goal in millimetres: two thirds held up, one third set down and let go')
     parser.add_argument('--unlike', type=Path, help='with --near-goal: the set made from the same attempts without it; its decisions are not taken again, and attempts it lacks wait')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')

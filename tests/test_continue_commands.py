@@ -67,12 +67,15 @@ def test_a_killed_process_is_tried_again_and_then_counted_apart(tmp_path):
     assert driver.in_own_process(job, always_killed)[1] == 'done before'
 
 
-def test_the_distance_to_the_goal_is_the_targets_own_at_the_right_time(tmp_path):
-    poses = np.zeros((4, 2, 7))
-    poses[:, 1, 0] = .1, .2, .28, .3
-    np.savez(tmp_path / 'a.npz', time_s=np.array([0., .034, .068, .1]), body_poses_xyz_wxyz=poses)
+def test_moments_near_the_goal_are_held_up_or_set_down_and_let_go(tmp_path):
+    poses, joints = np.zeros((6, 2, 7)), np.zeros((6, 6))
+    poses[:, 1, 0] = .1, .2, .28, .28, .28, .28
+    poses[:, 1, 2] = 0., .05, .04, 0., 0., 0.  # On the table, carried, held near the goal, set down, let go.
+    joints[:, 5] = .4, 0., 0., 0., .3, .3
+    np.savez(tmp_path / 'a.npz', time_s=np.arange(6) * .1, body_poses_xyz_wxyz=poses, joint_positions_rad=joints)
     recording = SimpleNamespace(command=dict(target_index=1, goal_xy=[.3, 0.]))
-    np.testing.assert_allclose(driver.goal_distance(tmp_path / 'a.npz', recording, [0, 34, 50, 90]), [.2, .02, 0., 0.], atol=1e-9)
+    held, down = driver.goal_moments(tmp_path / 'a.npz', recording, [0, 50, 100, 150, 200, 250], .03)
+    assert held.tolist() == [False, False, True, False, False, False] and down.tolist() == [False] * 4 + [True] * 2
 
 
 def scene():
