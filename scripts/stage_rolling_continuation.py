@@ -58,7 +58,7 @@ def use_box_sights(state):
     state['log']['box_sights'] = state['log']['run_config']['box_sights'] = True
 
 
-def add_model_parts(state, role_only=False, hideable_past=False, seed=0):
+def add_model_parts(state, role_only=False, hideable_past=False, seed=0, lie_input=False):
     """Let a saved training state continue with a box predictor that is not told the box, and with a marker for hidden history.
 
     The predictor keeps its weights; it has to learn again what it read from the box. The marker starts as a random
@@ -82,6 +82,20 @@ def add_model_parts(state, role_only=False, hideable_past=False, seed=0):
         state['optimizer']['state'][len(names)] = {name: value.clone() if name == 'step' else torch.zeros_like(marker) for name, value in slot.items()}
         group['params'].append(len(names))
         parts['hideable_past'] = True
+    if lie_input and not parts.get('lie_input'):
+        if not state['log'].get('box_sights'):
+            raise ValueError('how a piece lies is read from box_sights')
+        names = list(state['model'])
+        new = torch.zeros(len(state['model']['model.entity_norm.weight']), 2)
+        state['model']['model.entity_lie.weight'] = new
+        # AdamW divides by the usual gradient size. Without any its first steps would be full ones, whatever the gradient;
+        # at this step count nothing corrects for that, so it starts with that of the position numbers, scaled like its input.
+        from so101.control_model.modeling_entity_smolvla import LIE_SCALE
+        slot = state['optimizer']['state'][names.index('model.entity_numeric_proj.2.bias')]
+        usual = (slot['exp_avg_sq'].float()[:, None] * (LIE_SCALE * .4) ** 2).expand(-1, 2).clone()
+        state['optimizer']['state'][len(names)] = dict(step=slot['step'].clone(), exp_avg=torch.zeros_like(new), exp_avg_sq=usual)
+        group['params'].append(len(names))
+        parts['lie_input'] = True
 
 
 def change_evaluation(state, view):
@@ -116,6 +130,7 @@ def main():
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--box-to-base', type=float, metavar='SHARE', help="train the base model with this share of the box loss's gradient from here on")
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
+    parser.add_argument('--lie-input', action='store_true', help='show the model at a readable size how a piece lies between the jaws, from here on; it starts at zero, so its first predictions are unchanged')
     parser.add_argument('--corrections', nargs=5, metavar=('VIEW', 'PER_STEP', 'WEIGHT', 'GROUPS', 'WORKERS'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--corrections-closing', type=float, help="share of 'close and lift' among the single correction windows from here on; 0.15 without it")
     parser.add_argument('--corrections-at-decision', type=float, metavar='CHANCE', help='chance from here on that a single correction window begins where the planner took over; 0.5 without it')
@@ -139,7 +154,7 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_past:
+    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_past and not args.lie_input:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
@@ -155,8 +170,8 @@ def main():
         if args.box_sights:
             use_box_sights(state)
             receipt['box_sights_from'] = receipt['changed_from']
-        if args.box_to_base or args.hide_past:
-            add_model_parts(state, bool(args.box_to_base), bool(args.hide_past))
+        if args.box_to_base or args.hide_past or args.lie_input:
+            add_model_parts(state, bool(args.box_to_base), bool(args.hide_past), lie_input=args.lie_input)
             receipt['model_parts'] = state['log']['model_parts']
         torch.save(state, out / 'training_state.pt')
         receipt.update(training_state_sha256=sha(out / 'training_state.pt'), training_state_bytes=(out / 'training_state.pt').stat().st_size,

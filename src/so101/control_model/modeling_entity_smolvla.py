@@ -132,6 +132,46 @@ def moments_from_boxes(slots: dict[str, dict[str, Tensor]]) -> dict[str, tuple[T
 
 
 MOTION_KINDS = ("off", "changes", "both")
+
+# How the wrist camera sits on the gripper: columns are its right, down and forward in the gripper's axes. The jaws close
+# along the gripper's x and hinge about its y, so they move in its x-y plane. tests/test_lie_inputs.py holds it against the robot's own files.
+CAMERA_ON_GRIPPER = (
+    (0.9999538073433507, 0.007825207966129424, 0.005581155778355203),
+    (0.009603976089842838, -0.8366046330269248, -0.5477229697950858),
+    (0.0003831746353443875, 0.5477512703026527, -0.8366411411465656),
+)
+# The new weights start at zero and AdamW moves each by about the learning rate per step, so the size of the input says how
+# much it can matter after so many steps. Ten times is as if this one layer learned ten times as fast.
+LIE_SCALE = 10.
+# Share of the foreshortening undone. Over bricks and plates of 8 to 32 mm under hands that lean and stand beside them, 0.7 reads
+# the long side to 2-6 degrees (median; a tenth is worse than 6-17) and favours no direction much for square ones.
+STRETCH = .7
+
+
+def lie_between_jaws(sights: Tensor) -> Tensor:
+    """How a piece lies between the jaws, read from ``live_amodal.sight`` alone: ``[..., 2]`` from ``[..., 9]``.
+
+    ``elongation * (cos 2a, sin 2a)`` with ``a`` the angle of the long side in the plane the jaws close in, from the way they
+    close. Both ways round are the same, and it shrinks smoothly to zero for an outline as long as wide, so nothing jumps.
+    Elongation is (long^2 - short^2) / (long^2 + short^2). Nothing is added to what the nine numbers hold: there the same is
+    in differences some ten times smaller than the position's, and turned with the camera.
+
+    What lies in that plane is foreshortened when the camera looks along it. Most of it is undone here (``STRETCH``); all of it
+    would stretch the height of a brick too. The 0.1 limits it where the line of sight nearly lies in the plane.
+    A standing piece counts by the outline it shows.
+    """
+    x, y, half, even, odd, z, zz, xz, yz = sights.float().unbind(-1)
+    flat = (2 * half - zz) / 2
+    size = torch.stack((flat + even, odd, xz, odd, flat - even, yz, xz, yz, zz), -1).unflatten(-1, (3, 3))
+    plane = size.new_tensor(CAMERA_ON_GRIPPER)[:2].T  # Optical axes by the jaws' two.
+    seen = plane.T @ (size @ size) @ plane
+    toward = torch.stack((x, y, z), -1) @ plane
+    away = (1 - toward.square().sum(-1)).clamp_min(0)
+    back = torch.eye(2, dtype=size.dtype, device=size.device) + STRETCH * toward[..., :, None] * toward[..., None, :] / (away + .1)[..., None, None]
+    seen = back @ seen @ back
+    total = (seen[..., 0, 0] + seen[..., 1, 1]).clamp_min(1e-9)
+    return torch.stack((seen[..., 0, 0] - seen[..., 1, 1], 2 * seen[..., 0, 1]), -1) / total[..., None]
+
 MOTION_STATISTICS = ("state_mean", "state_std", "action_mean", "action_std", "gap_mean", "gap_std", "change_std")
 
 
@@ -154,6 +194,8 @@ class EntityModelConfig:
     # The older frames of the arm's history can be hidden behind a learned marker during training. The current position
     # and the last command are always shown: without them the next motion is not determined.
     hideable_past: bool = False
+    # How the piece lies between the jaws, once more at a readable size (``lie_between_jaws``): nothing the box does not hold.
+    lie_input: bool = False
 
     def __post_init__(self) -> None:
         if self.motion_inputs is not None:
@@ -186,6 +228,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
     rl_replay_implementation = "batch-prefix-vjp-v2"
     # Share of the box loss's gradient that goes on into the base model; the predictor itself always gets all of it.
     box_to_base = 0.
+    # Off in an evaluation shows what ``lie_input`` is worth: the same weights without it.
+    use_lie = True
 
     @contextmanager
     def replay_prefix_batch(self) -> Iterator[None]:
@@ -261,6 +305,12 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         if entity_config.hideable_past:
             # Last, so that a saved training state can be given this weight at its end.
             self.hidden_past = nn.Embedding(1, text_hidden)
+        if entity_config.lie_input:
+            if not entity_config.box_sights:
+                raise ValueError("How a piece lies is read from box_sights")
+            # Also last, and starting at zero: until it is trained the model is the same as without it.
+            self.entity_lie = nn.Linear(2, text_hidden, bias=False)
+            nn.init.zeros_(self.entity_lie.weight)
 
     def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
         """Per history frame: last applied target minus measured joint, and joint change since the frame before.
@@ -328,6 +378,9 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             dim=-1,
         ).to(dtype=self.entity_numeric_proj[0].weight.dtype)
         numeric_embeddings = self.entity_numeric_proj(numeric)
+        if self.entity_config.lie_input and self.use_lie:
+            known = (boxes[..., 2:3] > 0).to(self.entity_lie.weight.dtype)
+            numeric_embeddings = numeric_embeddings + self.entity_lie(LIE_SCALE * lie_between_jaws(boxes).to(known.dtype) * known).to(numeric_embeddings.dtype)
         embeddings = self.entity_norm(roles + numeric_embeddings)
         return embeddings * entity_mask.unsqueeze(-1).to(dtype=embeddings.dtype)
 
@@ -829,7 +882,7 @@ def save_entity_checkpoint(
         config_data.pop("current_grasp_prediction")
     if entity_config.motion_inputs is None:
         config_data.pop("motion_inputs")
-    for name in ("role_only_tracking", "hideable_past"):  # Older code can read a checkpoint without them.
+    for name in ("role_only_tracking", "hideable_past", "lie_input"):  # Older code can read a checkpoint without them.
         if not config_data[name]:
             config_data.pop(name)
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))
