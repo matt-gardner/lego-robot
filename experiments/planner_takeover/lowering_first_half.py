@@ -26,5 +26,5 @@ for out in map(Path, sys.argv[1:]):
             bad.append(path.parent.name)
     rows = np.array(rows)
     far = rows[rows[:, 2] > 5]
-    print(f'{out.name}: {len(rows)} answers, {len(far)} beginning over 5 mm off; nearer and lower after 0.5 s: {len(far) - len(bad)}; not: {bad[:5]}')
+    print(f'{out.name}: {len(rows)} answers, {len(far)} beginning over 5 mm off; nearer and lower after 0.5 s: {len(far) - len(bad)}; not: {bad}')
     print('  of those over 5 mm, middle: off', np.median(far[:, [2, 4, 6]], axis=0).round(1).tolist(), 'mm at 0, 0.5, 1 s; height', np.median(far[:, [3, 5, 7]], axis=0).round(1).tolist(), '; sinking before', round(float(np.median(far[:, 1] - far[:, 3])) * 10), 'mm/s, in the first 0.5 s', round(float(np.median(far[:, 3] - far[:, 5])) * 2), 'mm/s')
