@@ -323,7 +323,7 @@ def kept_states(args, arm, name, seed, rng):
     if result.get('validation', False) != args.validation:
         raise ValueError('training and evaluation states must not be mixed')
     for old in result['states']:
-        rows = [row for row in old['rows'] if row.get('saved') and row['kind'] not in UNCHANGED and Path(row['saved']).exists()]
+        rows = [row for row in old['rows'] if row.get('saved') and (row['kind'] not in UNCHANGED or row['kind'] in args.again) and Path(row['saved']).exists()]
         if not rows:
             continue
         recording, tick = load_trajectory(args.data / 'trajectories' / old['recording']), old['tick']
@@ -519,6 +519,7 @@ def main():
     parser.add_argument('--low', action='store_true', help='places of recordings from the second half of the way down to the grasp, the hand 5 to 20 mm off')
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--remake', type=Path, help='an older OUT: ask its states again for the same commands, targets and goals, where the planner now moves differently (scripts/list_remade.py lists old and new)')
+    parser.add_argument('--again', nargs='+', default=[], help='with --remake: kinds of answers to give again although the planner usually goes on as before')
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
@@ -547,7 +548,7 @@ def main():
             (args.out / name).symlink_to(os.path.relpath(args.data / name, args.out))
     if args.remake:
         jobs = [(args, str(path), 0) for path in sorted((args.remake / 'states').glob('*.json'))
-                if any(row.get('saved') and row['kind'] not in UNCHANGED for state in json.loads(path.read_text())['states'] for row in state['rows'])]
+                if any(row.get('saved') and (row['kind'] not in UNCHANGED or row['kind'] in args.again) for state in json.loads(path.read_text())['states'] for row in state['rows'])]
     elif args.attempts:
         lines = [json.loads(line) for line in (args.attempts / 'attempts.jsonl').read_text().splitlines()]
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]

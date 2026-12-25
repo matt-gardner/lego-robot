@@ -396,7 +396,10 @@ class Place(Going):
         def lower(stop):
             if not down:
                 return stop()
-            for recorder.request in follow([recorder.request, *down], self.speed, max(.5, 2 * math.sqrt(height / .05))):
+            seconds, aside = max(.5, 2 * math.sqrt(height / .05)), recorder.request - down[0]
+            way = follow([down[0], *down], self.speed, seconds)  # Sinks from the first moment, as in recordings; what the hand is off is put right meanwhile.
+            u = np.minimum(1., np.arange(1, len(way) + 1) * DT / (.6 * seconds))
+            for recorder.request in way + np.outer(1 - u ** 3 * (10 - 15 * u + 6 * u * u), aside):
                 recorder.tick()
                 if stop():
                     return True
