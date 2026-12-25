@@ -19,6 +19,7 @@ from collect_trajectories import ROBOT
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101.trajectory_data import load_trajectory
+from waiting_at_piece import recording_folder
 
 MOVED, DONE = 1., 8.  # Millimetres: a piece moved, and the check's limit.
 
@@ -72,6 +73,7 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('attempts', type=Path, nargs='+')
     parser.add_argument('--out', type=Path)
+    parser.add_argument('--sets', type=Path, default=Path('/mnt/data/lego-planner-takeover/corrections'), help='where starts from evaluation sets are looked up')
     parser.add_argument('--limits', type=Path, help='take the limits for "in place" from this earlier --out file: needed to compare weights whose attempts began from other recordings')
     args = parser.parse_args()
     demo_recorder.engine(wheels=args.data / 'engine')
@@ -79,7 +81,7 @@ def main():
     for folder in args.attempts:
         for row in map(json.loads, (folder / 'attempts.jsonl').read_text().splitlines()):
             if row['command'] == 'push' and row['motion']:
-                recording = load_trajectory(args.data / 'trajectories' / row['trajectory'], piles=args.data / 'piles', robots=args.data / 'robot')
+                recording = load_trajectory(recording_folder(args, row['trajectory']), piles=args.data / 'piles', robots=args.data / 'robot')
                 jobs.append((folder, row, recording))
                 begun += strokes(arm, recording)
     limits = {key: float(np.percentile([look[key] for look in begun], 95)) for key in ('gap', 'angle', 'height')}
