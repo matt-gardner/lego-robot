@@ -59,6 +59,7 @@ STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, .6, (5., 20.)
 HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
 # Moments to close the jaws or let the piece down at once: millimetres off, degrees turned, seconds before the recording does it, share that first stands still, and for how long.
 NOW_MM, NOW_TURN_DEG, NOW_S, STILL, STILL_S = (0., 4.), 4., .2, .5, (.5, 3.)
+LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
 
@@ -101,7 +102,7 @@ def draw_states(data, count, seed, commands, validation=False):
     return found
 
 
-def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=None):
+def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=None, low=False):
     """An episode at a random moment of the recording, perhaps with the hand shifted. Returns it with ``late`` and the shift in millimetres."""
     ticks, phases = recording.observation_ticks, recording['tick_phase']
     settled = int(np.flatnonzero(phases != 'settle')[0])
@@ -118,6 +119,9 @@ def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=N
     if now:  # The last moments before the recording closes the jaws at its grasp, or lets the piece down over its goal.
         does = int(np.flatnonzero(phases == dict(close='close', lower='place')[now])[0])
         usable, shifted = ticks[(ticks > does - round(NOW_S / DT)) & (ticks <= does)], True
+    if low:  # The second half of the way down to the grasp.
+        closes = int(np.flatnonzero(phases == 'close')[0])
+        usable, shifted = ticks[(ticks > closes - round(LOW_S / DT)) & (ticks < closes)], True
     if far:  # Before the hand has done anything to a piece.
         busy = np.flatnonzero(np.isin(phases, ('close', 'push')))
         usable = usable[usable < (busy[0] if len(busy) else len(phases))]
@@ -131,7 +135,7 @@ def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=N
         if not kinds:
             raise ValueError('no moment near a push')
         usable = kinds[rng.integers(len(kinds))]
-    sideways, up = (NOW_MM, (0., 0.)) if now else (PUSH_SHIFT_MM, (0., UP_MM[1])) if near_push else (SHIFT_MM, UP_MM)
+    sideways, up = (NOW_MM, (0., 0.)) if now else (PUSH_SHIFT_MM, (0., UP_MM[1])) if near_push or low else (SHIFT_MM, UP_MM)
     for _ in range(20):
         tick = int(rng.choice(usable))
         late, shift = moment_of(recording, tick), 0.
@@ -223,14 +227,14 @@ def recorded_state(args, arm, name, seed, rng):
         if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
             raise ValueError('touched a piece on the way')
     else:
-        trial, late, shift = stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now)
+        trial, late, shift = stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now, args.low)
     still = 0
     if args.now and rng.random() < STILL:
         still = round(rng.uniform(*STILL_S) * 30)
         rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + still)
         while len(trial.demo.recorder.requested) < rest:
             trial._tick(trial.demo.recorder.request)
-    if args.now == 'close' and (arm_touches(trial.demo.world) or not grasping.Continuation(trial, arm.site(trial.demo.world.joints())).surrounds()):
+    if args.now == 'close' and (recording.command['target_index'] in arm_touches(trial.demo.world) or not grasping.Continuation(trial, arm.site(trial.demo.world.joints())).surrounds()):
         raise ValueError('the hand is not in place')
     recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
     state = dict(id=f"{recording.doc['pile_id']}-{hashlib.sha256(f'{name} {tick} {late}'.encode()).hexdigest()[:10]}", recording=name, late=late, tick=tick, policy_from_tick=tick, shift_mm=shift,
@@ -467,6 +471,7 @@ def main():
     parser.add_argument('--near-push', action='store_true', help='states of push recordings during a stroke or shortly before one')
     parser.add_argument('--far', action='store_true', help='states of recordings before anything is grasped or pushed, and only pieces the hand is not low beside: these ways go to rest above the piece, as recordings do')
     parser.add_argument('--now', choices=('close', 'lower'), help='places of recordings from right before the jaws close at the grasp, or right before the piece is let down')
+    parser.add_argument('--low', action='store_true', help='places of recordings from the second half of the way down to the grasp, the hand 5 to 20 mm off')
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
@@ -485,6 +490,8 @@ def main():
         parser.error('--far is for moments of recordings, without --near-goal or --near-push')
     if args.now and (args.far or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--now needs --from-commands place --commands place, and recordings')
+    if args.low and (args.far or args.now or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
+        parser.error('--low needs --from-commands place --commands place, and recordings')
     if bool(args.unlike) != bool(args.near_goal and args.attempts):
         parser.error('--unlike belongs to --near-goal with --attempts')
     for name in ('states', 'trajectories'):
