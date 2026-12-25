@@ -153,6 +153,35 @@ def test_low_hands_reach_the_grasp_as_fast_as_recordings_move():
     assert continuation.leg_seconds(0., .015) == pytest.approx(.45) and continuation.leg_seconds(0., .001) == continuation.LEAST_S
 
 
+def test_a_standing_hand_gets_going_at_once_and_a_wound_up_order_is_taken_back_on_the_way(arm):
+    for ahead in (0., .03):
+        start = hand(arm, .2, .02, .012)
+
+        def begin():
+            episode = Episode(arm, [PILE[0], [.2, -.12, REST, *FLAT]], start)
+            episode.demo.recorder.hold(.5)
+            episode.demo.recorder.request = np.r_[continuation.move_hand(arm, start, (0., ahead, 0.)), start[5]] if ahead else episode.demo.recorder.request
+            return episode
+        *_, (report, going) = continuation.corrections(begin, arm.site(start))
+        q, first = going.recorder.q, going.from_tick
+        close = first + int(np.flatnonzero(np.array(going.recorder.tick_phase[first:]) == 'close')[0])
+        end = arm.site(q[close])[:3]
+        whole, left = (np.linalg.norm(arm.site(q[t])[:3] - end) for t in (first, first + 250))
+        assert report['success'] and left < .5 * whole and (close - first) * DT < 1.
+
+
+def test_the_quick_way_keeps_the_path_the_first_speed_and_the_limits(arm):
+    a, b = hand(arm, .2, .03, .02), hand(arm, .2, 0., .01)
+    way = np.vstack([a, continuation.quick_way(arm, [a, b], np.zeros(6), [1.])])
+    sites = np.array([arm.site(q)[:3] for q in way])
+    pace = np.linalg.norm(np.diff(sites, axis=0), axis=1) / DT
+    np.testing.assert_allclose(way[-1], b, atol=1e-12)
+    assert pace.max() < 1.05 * continuation.PEAK[1] and pace[0] < .003 and pace[-1] < .003 and pace[75] > .9 * continuation.PEAK[1]
+    moving = np.vstack([a, continuation.quick_way(arm, [a, b], np.full(6, .05), [1.])])
+    np.testing.assert_allclose((moving[1] - moving[0]) / DT, np.full(6, .05), atol=.01)
+    np.testing.assert_allclose(moving[-1], b, atol=1e-9)
+
+
 def test_a_stuck_hand_starts_from_where_it_is_and_not_from_its_order(arm):
     here, ordered, pile = hand(arm, .2, .03, .02), hand(arm, .2, .09, .02), [PILE[0], [.2, -.12, REST, *FLAT]]
 

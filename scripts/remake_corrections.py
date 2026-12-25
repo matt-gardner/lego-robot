@@ -63,6 +63,9 @@ def remake(args, arm, folders):
             continue
         if correction['decision_tick'] != tick:
             raise ValueError('recordings of one state begin at different ticks')
+        if args.standing_only and (np.linalg.norm(hand[:3] - arm.site(recorder.q[-min(len(recorder.q), round(.05 / DT))])[:3]) / .05 >= continuation.IN_PLACE[3] or not continuation.low_beside(hand, clouds[target])):
+            found[old] = dict(kept='the hand is moving, or not low beside the piece')
+            continue
         if touches and args.skip_touching or correction['kind'] in ('carry on', 'as recorded') or args.far_only and continuation.low_beside(hand, clouds[target]):
             found[old] = dict(kept='closes and lifts already' if correction['kind'] == 'carry on' else 'already in the shape of recordings' if correction['kind'] == 'as recorded' else 'the hand touches something' if touches else 'the hand is low beside the piece')
             continue
@@ -116,6 +119,7 @@ def main():
     parser.add_argument('--processes', type=int, default=14)
     parser.add_argument('--tries', type=int, default=2)
     parser.add_argument('--first', type=int, help='only so many states, spread over the set')
+    parser.add_argument('--standing-only', action='store_true', help='keep the old ones of all hands but those that stand low beside the piece')
     parser.add_argument('--far-only', action='store_true', help='keep the old ones of hands low beside the piece')
     parser.add_argument('--low-only', action='store_true', help='only states of hands low beside the piece, for a trial')
     parser.add_argument('--skip-touching', action='store_true', help='keep the old ones of hands that touch something')
