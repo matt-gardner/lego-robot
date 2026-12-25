@@ -48,9 +48,12 @@ def main():
     parser.add_argument('data', type=Path)
     parser.add_argument('to', type=Path)
     parser.add_argument('sets', type=Path, nargs='+')
+    parser.add_argument('--kinds', choices=('as-recorded', 'others'), help='only answers that come down from rest above the piece, or only the others')
     parser.add_argument('--without', type=Path, nargs='+', default=[], help='sets made by this script before: leave out what they have')
     args = parser.parse_args()
     found = gather(args.sets, *reserved_piles(args.data))
+    if args.kinds:
+        found = {key: value for key, value in found.items() if (value[2]['kind'] == 'as recorded') == (args.kinds == 'as-recorded')}
     for old in args.without:
         found = {key: value for key, value in found.items() if not (old / 'trajectories' / key[0] / key[1]).exists()}
     args.to.mkdir()
