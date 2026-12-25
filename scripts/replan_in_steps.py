@@ -118,7 +118,7 @@ def play(job):
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=data / 'engine')
         arm = planner.Arm(str(data / 'robot' / ROBOT))
-        args = argparse.Namespace(data=data, validation=False, standing_only=False, again=list(commands.UNCHANGED))
+        args = argparse.Namespace(data=data, validation=False, standing_only=False, only=None, again=list(commands.UNCHANGED))
         choice = None
         for _, trial, state, _, _ in commands.kept_states(args, arm, path, 0, None):
             choice = next((asked for key, asked in state['asked'] if key == name), None)
