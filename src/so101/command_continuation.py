@@ -33,6 +33,7 @@ PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 m
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
+OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 UPRIGHT = math.radians(12)
 SLANT = math.radians(3)  # A stroke that leads farther past the goal than this goes round something.
@@ -383,7 +384,8 @@ class Place(Going):
         before = demo.in_hand()
         height = len(down) * .002
         trivial = not rise and np.abs(way[-1] - way[0]).max() < .02
-        if not trivial:
+        over = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)) < OVER_GOAL
+        if not (over and not rise) and not trivial:
             recorder.phase = 'transport'
             self.play(way)
             recorder.hold(.3)
