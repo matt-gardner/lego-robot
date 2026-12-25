@@ -23,6 +23,7 @@ from so101.trajectory_data import load_trajectory
 SHIFTS_MM = (0, 5, 10, 20)
 MOMENTS_S = (-2.25, -1.5, -.75)  # Before the jaws begin to close: still above the piece, halfway down, nearly there.
 LOW_MOMENT_S, LOW_BESIDE_MM, LOW_OVER_MM = -.5, (10., 60.), (3., 20.)  # With the hand down at the grasp, moved beside it and somewhat up.
+HOVER_FROM_S, HOVER_BESIDE_MM, HOVER_OVER_MM = -1.6, (20., 60.), (5., 18.)  # As a policy hovers: typically 34 mm beside and 11 mm above.
 WAY_MOMENTS_S = -3., -1.  # From well above the pile to halfway down.
 
 
@@ -35,6 +36,7 @@ def main():
     parser.add_argument('--low', type=int, default=0, metavar='N', help='instead, N starts a pile with the hand low and LOW_BESIDE_MM beside the grasp, as a policy that stopped at the wrong place')
     parser.add_argument('--mixed', action='store_true', help='instead, for other_targets.py, three starts a pile: arm at rest, somewhere on the way down, and low beside the grasp')
     parser.add_argument('--any-command', action='store_true', help='instead, for other_targets.py, up to three moments of an approach a pile, from recordings of view, place and push')
+    parser.add_argument('--hovering', action='store_true', help='with --low: 20 to 60 mm beside and 5 to 18 mm above the grasp, as the policy hovers, and marked as made')
     parser.add_argument('--evaluation', action='store_true', help='from validation piles, for an evaluation; never to be trained on')
     args = parser.parse_args()
     demo_recorder.engine(wheels=args.data / 'engine')
@@ -45,6 +47,7 @@ def main():
         names, hashes = {path.name for path in (args.data / 'trajectories').glob('pile_*')} - evaluation_piles(args.data), set()
     folders = sorted(path for path in (args.data / 'trajectories').glob('pile_*') if path.name not in names)
     starts, piles = [], 0
+    beside, over = (HOVER_BESIDE_MM, HOVER_OVER_MM) if args.hovering else (LOW_BESIDE_MM, LOW_OVER_MM)
     if args.any_command:
         for folder in folders:
             docs = [(path.parent, json.loads(path.read_bytes())) for path in sorted(folder.glob('traj_*/trajectory.json'))]
@@ -64,7 +67,7 @@ def main():
         return print(len(starts), 'starts from', piles, 'piles')
     for i in rng.permutation(len(folders)):
         docs = [(path.parent, json.loads(path.read_bytes())) for path in sorted(folders[i].glob('traj_*/trajectory.json'))]
-        docs = [path for path, doc in docs if doc['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion']
+        docs = [path for path, doc in docs if doc['command']['phrase'] in (('grasp', 'place') if args.evaluation and args.low else ('grasp',)) and doc['success'] and not doc['sft_exclusion']
                 and doc['robot_sha256'] == arm.robot.sha256 and doc['pile_sha256'] not in hashes and 'engine' in doc]
         if not docs:
             continue
@@ -83,14 +86,22 @@ def main():
             starts.append(dict(of, name=f'{folders[i].name}-rest', moment='rest', decision=0, late=dict(phase='approach', offset_s=0., occurrence=0)))
             starts.append(dict(of, name=f'{folders[i].name}-way', moment='on the way', decision=1, late=dict(phase='close', offset_s=way, occurrence=0)))
         joints = recording['requested_joint_targets_rad'][tick - 1]
-        for number, shift in enumerate(rng.uniform(*LOW_BESIDE_MM, args.low or 1).round(1).tolist() if args.low or args.mixed else SHIFTS_MM):
-            angle, up = rng.uniform(0, 2 * math.pi), rng.uniform(*LOW_OVER_MM) if args.low or args.mixed else 0.
-            moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, up]) / 1e3)
+        down = np.zeros(3)
+        if args.hovering:  # Straight down beside the piece from above, rather than sideways out from around it.
+            low, moment = arm.site(joints)[:3], HOVER_FROM_S
+            try:
+                joints = recording['requested_joint_targets_rad'][start_tick(recording, 'close', moment) - 1]
+            except ValueError:
+                continue
+            down = low - arm.site(joints)[:3]
+        for number, shift in enumerate(rng.uniform(*beside, args.low or 1).round(1).tolist() if args.low or args.mixed else SHIFTS_MM):
+            angle, up = rng.uniform(0, 2 * math.pi), rng.uniform(*over) if args.low or args.mixed else 0.
+            moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, up]) / 1e3 + down)
             if moved is None:
                 continue
             offset = [*(moved - joints[:5]).tolist(), 0.] if shift else [0.] * 6
             starts.append(dict(name=f'{folders[i].name}-low{number}' if args.low or args.mixed else f'{folders[i].name}-{shift}mm', recording=f'{path.parent.name}/{path.name}',
-                               shift_mm=shift, up_mm=up, angle=angle, moment_s=moment, moment='low beside', decision=2,
+                               shift_mm=shift, up_mm=up, angle=angle, moment_s=moment, moment='low beside', decision=2, **(dict(made='made hovering', hold_frames=15) if args.hovering else {}),
                                late=dict(phase='close', offset_s=moment, occurrence=0, joint_offset=offset), motion=None))
         piles += 1
         if piles == args.piles:

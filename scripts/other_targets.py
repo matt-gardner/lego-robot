@@ -33,6 +33,7 @@ from so101.correction_selection import SAME_HAND, choose, describe, near, worth_
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import PreparedStart, Slot
 from so101.other_targets import directions, in_reach, others_to_ask, retarget
+from so101.policy_trial import next_frame_tick
 from so101.sft_view import SftView, current
 from so101.trajectory_data import load_trajectory
 
@@ -102,6 +103,13 @@ def study(args, arm, attempt):
     state_name = attempt.get('state_id')  # A state shared with other sets keeps its name.
     trial, states = Slot().begin(start), []
     own, began = trial.demo.target, trial.demo.pose[:3]
+    if attempt.get('hold_frames'):  # The hand comes to rest first.
+        (tick, policy), recorder = taken[0], trial.demo.recorder
+        while len(recorder.requested) < next_frame_tick(round(tick * DT * 30) + attempt['hold_frames']):
+            trial._tick(recorder.request)
+        taken = [(len(recorder.requested), policy)]
+    if attempt.get('made') and (recorder.touched_piece or continuation.arm_touches(recorder.world)):
+        return [dict(id=attempt['name'], skipped='touched a piece on the way')]
     wanted = moments([arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken], began, args.states) if motion else [0]
     for number in wanted:
         tick, policy = taken[number]
@@ -119,7 +127,8 @@ def study(args, arm, attempt):
         centres = [scene.centre(i) for i in range(len(poses))]
         after = bool(recorder.touched_piece) or tick > first and continuation.shut(np.asarray(recorder.requested[first:], float)) is not None
         stage = 'in contact' if continuation.arm_touches(recorder.world) else 'after a miss' if after else 'before contact'
-        record = dict(id=state, pile=trajectory.doc['pile_id'], tick=tick, decision=number, stage=stage, own=own, asked=[], start=attempt.get('start_kind') or attempt.get('moment'),
+        record = dict(id=state, speed_mm_s=float(np.linalg.norm(hand[:3] - arm.site(recorder.q[-26])[:3]) / .05 * 1e3), order_mm=float(np.linalg.norm(hand[:3] - arm.site(recorder.request)[:3]) * 1e3),
+                      pile=trajectory.doc['pile_id'], tick=tick, decision=number, stage=stage, own=own, asked=[], start=attempt.get('start_kind') or attempt.get('moment'),
                       weights=bool(attempt.get('motion')), touches=len(continuation.arm_touches(recorder.world)))
         pixels, worked = planner.WristViewAside(arm, scene).seen(np.asarray(recorder.q[-1]), poses), []
 
@@ -138,6 +147,8 @@ def study(args, arm, attempt):
             if not chosen:
                 return
             more = dict(moment=facts['moment'], same_state=dict(id=state, original_target=own, target_pixels=pixels[target]), source_state='attempt' if motion else 'recording')
+            if attempt.get('made'):
+                more['made'] = attempt['made']
             if args.evaluation:
                 more['use'] = 'evaluation only'
             if not motion:
