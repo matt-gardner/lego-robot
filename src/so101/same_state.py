@@ -13,18 +13,19 @@ AHEAD = (15, 30, 50)  # Rows of a plan at which the hand is compared; 30 are a s
 APART = .01  # Metres between the planner's hands from which on a pair of targets says something.
 
 
-def compare(states, plans, wanted, apart=APART):
+def compare(states, plans, wanted, apart=APART, piles=None):
     """``states`` names each example's state, ``plans`` and ``wanted`` are the hand's positions [example, moment, 3] in metres.
 
-    Medians over the pairs of each state first and over states then, so a state with many targets counts once.
+    Medians over the pairs of each state first, then over the states of each of ``piles`` if given, then over those: a
+    state with many targets or a pile with many states counts once.
     """
     plans, wanted = np.asarray(plans, float), np.asarray(wanted, float)
     groups = defaultdict(list)
     for i, state in enumerate(states):
         groups[state].append(i)
-    share = defaultdict(list)
+    share, pile_of = defaultdict(lambda: defaultdict(list)), dict(zip(states, piles or states, strict=True))
     right = []
-    for own in groups.values():
+    for state, own in groups.items():
         for moment in range(plans.shape[1]):
             found = []
             for a, b in combinations(own, 2):
@@ -32,14 +33,15 @@ def compare(states, plans, wanted, apart=APART):
                 if np.linalg.norm(way) >= apart:
                     found.append((plans[a, moment] - plans[b, moment]) @ way / (way @ way))
             if found:
-                share[moment].append(float(np.median(found)))
+                share[moment][pile_of[state]].append(float(np.median(found)))
         # Of each plan at its end: is the planner's hand for its own target the nearest of all targets'?
         if len(own) > 1:
             far = np.linalg.norm(plans[own, -1][:, None] - wanted[own, -1][None], axis=-1)
             right += (far.argmin(1) == np.arange(len(own))).tolist()
     error = np.linalg.norm(plans - wanted, axis=-1) * 1e3
-    return dict(states=len(groups), examples=len(plans), error_mm=np.median(error, 0).round(1).tolist(), separation=[round(float(np.median(share[m])), 3) if share[m] else None for m in range(plans.shape[1])],
-                states_compared=[len(share[m]) for m in range(plans.shape[1])], own_target_nearest=float(np.mean(right)) if right else None,
+    by_pile = {m: [float(np.median(own)) for own in share[m].values()] for m in share}
+    return dict(states=len(groups), piles=len(set(pile_of.values())), examples=len(plans), error_mm=np.median(error, 0).round(1).tolist(), separation=[round(float(np.median(by_pile[m])), 3) if m in by_pile else None for m in range(plans.shape[1])],
+                states_compared=[sum(map(len, share[m].values())) for m in range(plans.shape[1])], by_pile={pile: round(float(np.median(own)), 3) for pile, own in share[plans.shape[1] - 1].items()}, own_target_nearest=float(np.mean(right)) if right else None,
                 chance=float(np.mean([1 / len(own) for own in groups.values() if len(own) > 1 for _ in own])) if right else None)
 
 
@@ -60,13 +62,14 @@ class SameState:
             self.samples = [packet['sample'] for packet in batches.packets(keys)]
             self.states, self.draws, self.where = [name for name in names for _ in groups[name]], draws, [batches.windows.where[key] for key in keys]
             self.seeds = [int(np.random.SeedSequence([seed, names.index(state)]).generate_state(1)[0]) & 0x7fffffff for state in self.states]
-            self.robots, self.limits, robots = [], [], {}
+            self.robots, self.limits, self.piles, robots = [], [], [], {}
             for key in keys:
                 recording = segments[batches.snapshot.data[key][2]][0]['recording_id']
                 trajectory = batches.snapshot.view.trajectory(batches.snapshot.view.report['recordings'][recording]['trajectory'])
                 robot = robots.setdefault(trajectory.doc['robot_sha256'], None) or robot_of(trajectory)
                 robots[trajectory.doc['robot_sha256']] = robot
                 self.robots.append(robot)
+                self.piles.append(trajectory.doc['pile_id'])
                 self.limits.append(trajectory.joint_limits)
         finally:
             batches.close()
@@ -99,8 +102,8 @@ class SameState:
                     chunks.append(chosen.float().cpu().numpy())
                 plans.append(self.hands(np.concatenate(chunks), statistics))
         plans = np.mean(plans, 0)
-        result = dict(compare(self.states, plans, wanted), rows=list(AHEAD))
+        result = dict(compare(self.states, plans, wanted, piles=self.piles), rows=list(AHEAD))
         for moment in sorted(set(self.where)):
             own = [i for i, name in enumerate(self.where) if name == moment]
-            result[moment] = compare([self.states[i] for i in own], plans[own], wanted[own])
+            result[moment] = compare([self.states[i] for i in own], plans[own], wanted[own], piles=[self.piles[i] for i in own])
         return result

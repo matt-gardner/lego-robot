@@ -37,6 +37,16 @@ def test_targets_the_planner_treats_alike_say_nothing():
     assert found['states_compared'] == [1, 1] and found['states'] == 2
 
 
+def test_a_pile_with_many_states_counts_once():
+    names, wanted, _ = world(states=6)
+    plans = wanted.copy()
+    plans[:12] = 0  # The four states of one pile are ignored, one state each of two others is followed.
+    piles = ['a'] * 12 + ['b'] * 3 + ['c'] * 3
+    assert compare(names, plans, wanted)['separation'] == [0, 0]
+    found = compare(names, plans, wanted, piles=piles)
+    assert found['separation'] == [1, 1] and found['piles'] == 3 and found['by_pile'] == dict(a=0, b=1, c=1)
+
+
 def test_training_and_evaluation_sets_are_never_exchanged(lego_data):
     pytest.importorskip('torch')
     from so101.corrections import CorrectionBatches, publish_corrections
