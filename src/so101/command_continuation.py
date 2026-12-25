@@ -154,6 +154,9 @@ class Going(grasping.Continuation):
         others = self.demo.scene.others(self.demo.target)
         self.others = cKDTree(others)
         self.pieces = cKDTree(np.vstack([others, self.demo.scene.clouds[self.demo.target]]))
+        # Whether it gets going at once. A hand that still moves but touches nothing does so too: a policy carries out only the
+        # first half second, and with a soft start that is spent on the old course. Letting go and closing ask for ``stands``.
+        self.quick = self.stands or not self.touches
 
     @classmethod
     def ready(cls, *args, **kwargs):
@@ -368,7 +371,7 @@ class Place(Going):
             up_s = 1.5 * math.sqrt(rise / .05)
             lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
             lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
-            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(lengths / .05, DT)) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
+            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(lengths / .05, DT)) if self.quick else follow(level, np.zeros(6) if lead else self.speed, seconds)
             whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
             fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
             way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
@@ -566,7 +569,7 @@ class Push(Going):
             if stroke is None:
                 continue
             begin = dict(site=self.arm.site(stroke['path'][0])[:3], up=(0., 0., 1.), at=stroke['path'][0][:5], opened=CLOSED, heading=stroke['heading'], pitch=0.)
-            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, stands=self.stands)
+            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, stands=self.quick)
             if found is not None:
                 rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
         if not rows:
@@ -608,7 +611,7 @@ class Push(Going):
         for quarter in (1, -1, 0, 2):
             stroke = planner.next_stroke(arm, points, centre, goal, (start, arm.home), self.pieces, quarters=(quarter,))
             if stroke is not None:
-                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.stands)[:3]:
+                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.quick)[:3]:
                     (above if rise else on_table).append((length + far, 'from above' if rise else 'straight', stroke, way))
         slanted = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
         if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.
@@ -633,7 +636,7 @@ class Push(Going):
                 points = [recorder.request.copy(), *way]
                 lengths = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in points], axis=0), axis=1)
                 seconds = lengths.sum() / demo_recorder.SHIFT_SPEED
-                self.play(quick_way(self.arm, points, self.speed, np.maximum(lengths / demo_recorder.SHIFT_SPEED, DT), seconds) if self.stands else follow(points, self.speed, max(.8, seconds)))
+                self.play(quick_way(self.arm, points, self.speed, np.maximum(lengths / demo_recorder.SHIFT_SPEED, DT), seconds) if self.quick else follow(points, self.speed, max(.8, seconds)))
             elif kind == 'go on':
                 if self.ahead.any():
                     self.play(np.repeat(recorder.request[None], round(LET_UP_QUICK_S / DT), 0))

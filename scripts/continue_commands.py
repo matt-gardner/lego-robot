@@ -490,11 +490,11 @@ def kept_states(args, arm, name, seed, rng):
         if args.standing_only and not grasping.Continuation(trial, arm.site(trial.demo.world.joints())).stands:
             continue
         request = trial.demo.recorder.request.copy()
-        if 'policy' in old:
+        if 'first_targets' in old or 'now' in old or old.get('moment') == 'hovering' or old.get('still_s'):  # As when the state was made: the other hand held its order.
+            ahead = np.repeat(request[None], 50, 0)
+        elif 'policy' in old:
             with np.load(args.data.parent / old['policy']['set'] / 'decisions' / f"{old['policy']['attempt']}.npz", allow_pickle=False) as file:
                 ahead = np.asarray(file['plan_rad'][old['policy']['decision']], float)
-        elif 'made' in old:
-            ahead = np.repeat(request[None], 50, 0)
         else:
             ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(old['late'].get('joint_offset', np.zeros(6)))
         state = {key: value for key, value in old.items() if key not in ('rows', 'own', 'pressed', 'lifted', 'touches', 'hand', 'joints')}

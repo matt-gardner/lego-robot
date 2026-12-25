@@ -210,6 +210,26 @@ def test_a_standing_hand_gets_going_at_once(arm):
     assert np.linalg.norm(hands[-1] - hands[0]) > .005
 
 
+def test_a_moving_free_hand_turns_within_the_half_second_a_policy_carries_out(arm):
+    start = np.r_[hand(arm, .19, .03, .05, .8)[:5], CLOSED]
+
+    def drift(episode):
+        recorder = episode.demo.recorder
+        for _ in range(100):  # Going aside at some 80 mm/s and turning.
+            recorder.request = recorder.request + (np.eye(6)[0] + np.eye(6)[4]) * .4 * DT
+            recorder.tick()
+    shares = []
+    for goal in ([.2, -.05], [.25, 0.]):  # Whichever way that has the hand turn.
+        report, going = tried('push', arm, start, goal, TILES, [TILE] * 2, before=drift)[-1]
+        assert report['success'] and not going.stands and going.quick
+        first = going.recorder.tick_phase.index('push', going.from_tick)
+        turns = [arm.site(going.recorder.q[tick])[3:] for tick in (going.from_tick, min(going.from_tick + 250, first), first)]
+        whole = grasping.turn_between(turns[0], turns[2])
+        if whole > math.radians(15):
+            shares.append(1 - grasping.turn_between(turns[1], turns[2]) / whole)
+    assert shares and min(shares) > .25, shares
+
+
 def test_a_covered_piece_is_not_pushed(arm):
     poses = [[.2, 0., FLAT_REST, *FLAT], [.2, 0., FLAT_REST + .0064, *FLAT]]
     report, _ = tried('push', arm, np.r_[hand(arm, .19, .03, .08)[:5], CLOSED], [.2, -.05], poses, [TILE, BRICK])[-1]
