@@ -19,6 +19,7 @@ import numpy as np
 
 from collect_trajectories import ROBOT
 from so101 import arm_planner as planner
+from so101.pile_state import load_pile
 
 DT = .002
 STAGES = dict(near='near', touching='near', gripped='held', holding='held')
@@ -102,8 +103,12 @@ def measure(job):
         if len(touched) and np.linalg.norm(goal - poses[begin, :2]) > .01:
             hit, way = begin + touched[0], (goal - poses[begin, :2]) / np.linalg.norm(goal - poses[begin, :2])
             behind = poses[hit, :2] - hands[hit, :2]
+            # Beside the line counts from the middle of the jaws to the middle of the piece; its catalog origin may lie centimetres off.
+            turn = planner.rotation(poses[hit, 3:])
+            middle = planner.box_centre(planner.surface_points(load_pile(data / 'piles' / doc['pile_id'] / 'pile.json').part_bytes[doc['command']['target_index']]) @ turn.T + poses[hit, :3])[:2]
+            offset = middle - hands[hit, :2] - (planner.rotation(hands[hit, 3:]) @ planner.JAW_FACE)[:2]
             stroke = hands[end, :2] - hands[begin, :2]
-            found.update({'stroke: hand behind piece': behind @ way * 1e3, 'stroke: hand beside line': abs(behind @ np.array([-way[1], way[0]])) * 1e3, 'stroke: hand above table': hands[hit, 2] * 1e3,
+            found.update({'stroke: hand behind piece': behind @ way * 1e3, 'stroke: jaws beside line': abs(offset @ np.array([-way[1], way[0]])) * 1e3, 'stroke: hand above table': hands[hit, 2] * 1e3,
                           'stroke: runs up before contact': np.linalg.norm(hands[hit, :2] - hands[begin, :2]) * 1e3, 'stroke: hand speed': np.median(speed[hit:end + 1]), 'stroke: hand fastest': speed[hit:end + 1].max(),
                           'stroke: piece speed': np.median(moving[hit:end + 1][moving[hit:end + 1] > 5]), 'stroke: length': np.linalg.norm(stroke) * 1e3,
                           'stroke: off the goal line': math.degrees(math.acos(np.clip(stroke @ way / max(np.linalg.norm(stroke), 1e-9), -1, 1)))})
