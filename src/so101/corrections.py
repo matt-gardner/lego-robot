@@ -19,6 +19,9 @@ from so101.trajectory_data import encode_actions, iter_trajectories, policy_rows
 
 # When in a grasp the planner took over, and how often each is drawn. Hovering beside the piece is what the policy cannot leave.
 MOMENTS = {'hovering': .4, 'late': .3, 'early': .15, 'close and lift': .15}
+# A place has two more: the piece is held near its goal and not yet lowered, or was set down beside it. The others share the rest as above.
+NEAR = {'near goal': .25 * 2 / 3, 'set down beside': .25 / 3}
+NEAR_GOAL, AT_GOAL, HELD_UP = .030, .010, .005  # Metres: as near as counts, the recorder's tolerance, lowest point above the table while carried.
 EVALUATION = 'evaluation only'
 # Grasps first: they fail most, and every place begins with one.
 COMMANDS = {'grasp': .5, 'place': .2, 'push': .2, 'view': .1}
@@ -39,6 +42,28 @@ def decision_frame(trajectory):
 def moment(entry):
     """The entry's own ``moment``, or what its decision says: the third and later ones are late."""
     return entry.get('moment') or ('early' if entry['decision'] < 2 else 'late')
+
+
+def shares_of(command):
+    """How often each moment of a command is drawn."""
+    return MOMENTS if command != 'place' else {**{name: share * (1 - sum(NEAR.values())) for name, share in MOMENTS.items()}, **NEAR}
+
+
+def moment_near_goal(trajectory):
+    """For a place whose planner took over near the goal, which of the two moments of ``NEAR`` it was; otherwise None."""
+    if trajectory.command['phrase'] != 'place':
+        return None
+    from so101.arm_planner import TABLE_Z, box_centre, rotation, surface_points
+
+    target, frame = trajectory.command['target_index'], decision_frame(trajectory)
+    cloud, poses = surface_points(trajectory.pile.part_bytes[target]), trajectory['body_poses_xyz_wxyz'][:frame + 1, target]
+    now = cloud @ rotation(poses[-1][3:]).T + poses[-1][:3]
+    away, height = float(np.linalg.norm(box_centre(now)[:2] - np.asarray(trajectory.command['goal_xy']))), float(now[:, 2].min() - TABLE_Z)
+    if away > NEAR_GOAL:
+        return None
+    if height > HELD_UP:
+        return 'near goal' if poses[-1, 2] - poses[0, 2] > .01 else None  # A piece that lies on others is not held.
+    return 'set down beside' if away > AT_GOAL and (poses[:, 2] - poses[0, 2]).max() > .01 else None
 
 
 def windows_of(trajectory):
@@ -109,7 +134,7 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
         return 'not a confirmed success'
     if 'applied_joint_targets_rad' not in trajectory:
         return 'recorder saved no applied controls'
-    if moment(entry) not in MOMENTS:
+    if moment(entry) not in {**MOMENTS, **NEAR}:
         return f'unknown moment {moment(entry)!r}'
     if entry.get('state_repeats') is not True:
         return 'the state at the decision is not the one the policy reached'
@@ -172,7 +197,7 @@ def publish_corrections(root, main, evaluation=False):
         report['train_segments'].extend(added)
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
-        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'))
+        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -187,7 +212,7 @@ class CorrectionWindows:
     rest are single windows: with the chance ``at_decision`` from the decision itself, where policy and planner part,
     otherwise from a later frame, where the arm is already under way.
 
-    For either, first the command is drawn, by the shares ``COMMANDS``, then the moment, by ``MOMENTS``, each among those
+    For either, first the command is drawn, by the shares ``COMMANDS``, then the moment, by ``shares_of``, each among those
     the set has. Then every attempt counts the same, however many corrections it has: each round goes through all of
     them in a new order. Repeatable, and it continues from a saved state.
     """
@@ -218,7 +243,9 @@ class CorrectionWindows:
         """The next entry of a pool: an attempt's recordings, or the windows of a state."""
         name = kind
         pool = self.pools[kind]
-        for shares in (COMMANDS, MOMENTS):
+        shares = COMMANDS
+        for level in range(2):
+            shares = shares if level == 0 else shares_of(chosen)
             names = sorted(pool)
             weights = np.array([shares[n] for n in names])
             chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]

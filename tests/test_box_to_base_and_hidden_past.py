@@ -144,6 +144,36 @@ def test_moments_get_their_shares(lego_data):  # noqa: F811
     np.testing.assert_allclose([count[name] / 1000 for name in ('early', 'late', 'hovering')], np.array([.15, .3, .4]) / .85, atol=.05)
 
 
+def test_places_near_the_goal_get_a_quarter_and_the_rest_keeps_its_split():
+    from so101.corrections import MOMENTS, shares_of
+
+    place, grasp = shares_of('place'), shares_of('grasp')
+    assert grasp == MOMENTS and np.isclose(sum(place.values()), 1)
+    np.testing.assert_allclose([place['near goal'], place['set down beside'], place['hovering']], [1 / 6, 1 / 12, .3])
+
+
+@pytest.mark.parametrize('beside, up, lifted, expected', [
+    (.02, .05, True, 'near goal'), (.05, .05, True, None), (.02, 0., True, 'set down beside'), (.005, 0., True, None), (.02, 0., False, None),
+])
+def test_where_the_piece_is_tells_the_moment_of_a_place(monkeypatch, beside, up, lifted, expected):
+    from types import SimpleNamespace
+
+    from so101 import arm_planner, corrections
+
+    monkeypatch.setattr(arm_planner, 'surface_points', lambda raw: np.array([[-.01, -.01, 0.], [.01, .01, .02]]))
+    poses = np.zeros((3, 1, 7))
+    poses[..., 3], poses[..., 2] = 1., arm_planner.TABLE_Z
+    poses[1, 0, 2] += .05 * lifted
+    poses[2, 0, :3] = .2 + beside, 0., arm_planner.TABLE_Z + up
+
+    class Place(dict):
+        command, pile = dict(phrase='place', target_index=0, goal_xy=[.2, 0.]), SimpleNamespace(part_bytes=[b''])
+    monkeypatch.setattr(corrections, 'decision_frame', lambda t: 2)
+    assert corrections.moment_near_goal(Place(body_poses_xyz_wxyz=poses)) == expected
+    Place.command = dict(Place.command, phrase='grasp')
+    assert corrections.moment_near_goal(Place(body_poses_xyz_wxyz=poses)) is None
+
+
 def test_a_continued_run_gets_the_batches_it_has_not_had(lego_data):  # noqa: F811
     snapshot = moments(lego_data)
 
@@ -213,7 +243,8 @@ def test_what_is_not_for_training_stays_out(lego_data, entry, reason):  # noqa: 
     assert len(view.report['recordings']) == 1 and reason in next(iter(skipped.values()))
 
 
-def test_a_batch_has_its_groups_and_every_command_its_share(lego_data):  # noqa: F811
+def test_a_batch_has_its_groups_and_every_command_its_share(lego_data, monkeypatch):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)  # These pieces have no shape.
     main = main_view(lego_data)
     for phrase in ('grasp', 'place', 'view'):
         for state in range(3):

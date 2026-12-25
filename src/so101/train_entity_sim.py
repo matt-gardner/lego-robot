@@ -600,6 +600,9 @@ def train(
     corrections_groups: int = 0,
     corrections_workers: int = 1,
     same_state: Path | None = None,
+    stop_at: int | None = None,
+    validation_from: int = 0,
+    keep_states: tuple[int, ...] = (),
 ) -> None:
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
@@ -962,8 +965,21 @@ def train(
         targets_panel = SameState(same_state, make_ds, seed=validation_seed, renderer={'samples': render_samples})
     box_ramp_start = log.setdefault('box_to_base_start', start_step - 1) if box_to_base else 0
     policy.model.box_to_base = 0.
+
+    def evaluate_view(step, samples_seen):
+        optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
+        metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,samples_seen)
+        if targets_panel is not None:
+            metrics['same_state'] = targets_panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization())
+        log['validation'].append(metrics);log['status']='training'
+        save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
+            path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
+        atomic_json(output/'sft_training.json',log)
+
+    if dense_panel is not None and completed_step == validation_from > 0:
+        evaluate_view(completed_step, log['pile_consumed_cursor'])  # The starting point, by the same measures.
     for step in range(start_step, steps + 1):
-        if (output / "STOP").exists() or (dense_segment_seconds and time.monotonic()-segment_start>=dense_segment_seconds):
+        if stop_at is not None and step > stop_at or (output / "STOP").exists() or (dense_segment_seconds and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
@@ -1139,15 +1155,11 @@ def train(
             )
             last_save = time.monotonic()
             row['checkpoint_save_seconds'] = last_save - save_started
-        if dense_panel is not None and (step % validation_interval==0 or step==steps):
-            optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
-            metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,row['samples_seen'])
-            if targets_panel is not None:
-                metrics['same_state'] = targets_panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization())
-            log['validation'].append(metrics);log['status']='training'
-            save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
-                path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
-            atomic_json(output/'sft_training.json',log)
+        if step in keep_states:  # The timed save is overwritten; these stay.
+            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log)
+            save_entity_checkpoint(output / 'kept' / f'{step:06d}', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
+        if dense_panel is not None and ((step - validation_from) % validation_interval==0 or step in (steps, stop_at)):
+            evaluate_view(step, row['samples_seen'])
     if pile_loader is not None:
         atexit.unregister(pile_loader.close);pile_loader.close()
     if corrected is not None:
@@ -1208,6 +1220,9 @@ def main() -> None:
     parser.add_argument("--corrections-groups", type=int, default=0, help="States per step that come with all their targets, up to four each")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
     parser.add_argument("--same-state", type=Path, help="Evaluation set of one state with several targets, from publish_corrections(evaluation=True); scored at every validation")
+    parser.add_argument("--stop-at", type=int, help="End after this step, saved so that it can go on; --steps still shapes the learning rate")
+    parser.add_argument("--validation-from", type=int, default=0, help="Step from which --validation-interval counts; an SFT-view run that starts there is scored first")
+    parser.add_argument("--keep-states", type=int, nargs="*", default=(), help="Steps whose weights and optimizer are kept for good, in OUTPUT/kept")
     parser.add_argument("--warmup-fraction", type=float, default=.1)
     parser.add_argument("--validation-split", type=Path)
     parser.add_argument("--validation-interval", type=int, help="Steps between validations; 25 for an SFT view, otherwise 250")
@@ -1330,6 +1345,7 @@ def main() -> None:
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
         box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_workers=args.corrections_workers, same_state=args.same_state,
+        stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
     )
 
 

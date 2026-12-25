@@ -118,6 +118,10 @@ def main():
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
     parser.add_argument('--corrections', nargs=5, metavar=('VIEW', 'PER_STEP', 'WEIGHT', 'GROUPS', 'WORKERS'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
+    parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
+    parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
+    parser.add_argument('--keep-every', type=int, metavar='N', help='keep weights and optimizer every N steps from here, needs --steps-from-here')
+    parser.add_argument('--home', type=Path, help='root of the data now, in place of the one the parent ran with')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
     args = parser.parse_args()
@@ -190,6 +194,18 @@ def main():
             if flag in argv:
                 del argv[argv.index(flag):argv.index(flag) + 2]
             argv += [flag, str(value)]
+    here = receipt['step']
+    if args.score_every:
+        argv[argv.index('--validation-interval') + 1] = str(args.score_every)
+        argv += ['--validation-from', str(here)]
+    if args.steps_from_here:
+        argv += ['--stop-at', str(here + args.steps_from_here)]
+        if args.keep_every:
+            argv += ['--keep-states', *(str(here + n) for n in range(args.keep_every, args.steps_from_here + 1, args.keep_every))]
+    if args.home:  # The base model's files moved with the data.
+        old = prepared['env']['HF_HOME'].removesuffix('/hf')
+        argv = [value.replace(old, str(args.home)) for value in argv]
+        prepared['env'] = {key: value.replace(old, str(args.home)) for key, value in prepared['env'].items()}
     repo = Path(__file__).resolve().parents[1]
     prepared.update(argv=argv, cwd=str(repo), log_root=str(out))
     prepared['env']['PYTHONPATH'] = str(repo / 'src')
