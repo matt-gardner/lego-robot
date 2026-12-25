@@ -42,7 +42,7 @@ from so101.policy_trial import next_frame_tick
 from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
-PATIENT_S, TRY_S = 600., 60.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
+PATIENT_S, TRY_S = 600., 30.  # Physics seconds for an attempt itself, and for one way tried. Most need 5; a hand that jams the pile can take a hundred times as long.
 
 
 class Moment(PreparedStart):
@@ -157,7 +157,7 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first, target
 
 def earlier_result(folder, name):
     """``{decision: (row, arrays)}`` of an earlier run that stay as they are: what worked, unless the hand was stuck or backed up without trying less."""
-    if folder is None:
+    if folder is None or not (folder / f'{name}.json').exists():
         return {}
     rows = json.loads((folder / f'{name}.json').read_text())['decisions']
     stay = {row['decision']: (row, {}) for row in rows if row['success'] and (row['kind'] != 'back up' or 'back_up_mm' in row['tries'][-1])}
