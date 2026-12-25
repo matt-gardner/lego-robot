@@ -101,7 +101,7 @@ def choose(rows, moments=MOMENTS):
             why = 'the answer changes too abruptly'
         elif not row['first_choice']:
             why = 'the nearest grasp failed, a clearly different one was used'
-        elif row['kind'] != 'straight' and row['rise'] > MOST_RISE:
+        elif row['kind'] not in ('straight', 'as recorded') and row['rise'] > MOST_RISE:
             why = 'rises too far'
         elif (others := [agree(row, other) for other in rows if other is not row and alike(row, other)]) and 1 + sum(others) < AGREE_SHARE * (1 + len(others)):
             why = DIFFERS

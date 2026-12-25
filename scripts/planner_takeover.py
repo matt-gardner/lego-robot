@@ -266,7 +266,7 @@ def check(job):
         np.savez_compressed(partial, **kept)
         partial.rename(args.out / f"{attempt['name']}.npz")
         (args.out / f"{attempt['name']}.json").write_text(json.dumps(dict(attempt=attempt, decisions=rows)))
-        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('small move', 'm'), ('back up', 'b')])[row['kind']] if row['success'] else '-' for row in rows)
+        return attempt['name'], ' '.join(dict([('carry on', 'c'), ('straight', 's'), ('small move', 'm'), ('back up', 'b'), ('as recorded', 'r')])[row['kind']] if row['success'] else '-' for row in rows)
     except Exception as error:
         return attempt['name'], f'{type(error).__name__}: {error}\n{traceback.format_exc()[-1500:]}'
 
