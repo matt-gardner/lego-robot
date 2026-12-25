@@ -46,7 +46,7 @@ def compare(states, plans, wanted, apart=APART):
 class SameState:
     """The states of one evaluation set, rendered once and kept in memory. ``evaluate`` samples each plan with noise that a state's targets share."""
 
-    def __init__(self, store, make_dataset, *, seed=0, most=64, workers=1, renderer=None, pool=None, draws=2):
+    def __init__(self, store, make_dataset, *, seed=0, most=200, workers=1, renderer=None, pool=None, draws=2):
         from so101.corrections import EVALUATION, CorrectionBatches
         from so101.off_path import robot_of
 
