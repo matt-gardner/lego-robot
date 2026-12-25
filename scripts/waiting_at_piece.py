@@ -27,12 +27,23 @@ from so101.trajectory_data import load_trajectory
 LOOK = 2  # Camera frames.
 
 
+def recording_folder(args, name):
+    """Where the recording lies that an attempt began from. Starts made from evaluation sets are looked up there by pile and id."""
+    if not name.startswith('..'):
+        return args.data / 'trajectories' / name
+    pile, trajectory = Path(name).parts[-2:]
+    found = sorted(args.sets.glob(f'EVALUATION-ONLY-*/trajectories/{pile}/{trajectory}'))
+    if not found:
+        raise FileNotFoundError(f'no evaluation set has {pile}/{trajectory}')
+    return found[0]
+
+
 def count(job):
     args, attempt = job
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
-        arm, trajectory = planner.Arm(str(args.data / 'robot' / ROBOT)), load_trajectory(args.data / 'trajectories' / attempt['recording'])
+        arm, trajectory = planner.Arm(str(args.data / 'robot' / ROBOT)), load_trajectory(recording_folder(args, attempt['recording']), piles=args.data / 'piles', robots=args.data / 'robot')
         if not allowed(args.data, trajectory.doc, args.evaluation):
             raise ValueError('not a validation pile' if args.evaluation else 'not a training pile')
         start = PreparedStart(arm, trajectory, attempt['late'], build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS), prove=False)
@@ -68,9 +79,14 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--processes', type=int, default=4)
     parser.add_argument('--evaluation', action='store_true')
+    parser.add_argument('--sets', type=Path, default=Path('/mnt/data/lego-planner-takeover/corrections'), help='where the evaluation sets lie')
     args = parser.parse_args()
+    attempts = read_attempts(args.attempts)
+    same = {row['attempt']: row.get('start') for row in map(json.loads, (args.attempts / 'attempts.jsonl').read_text().splitlines())}
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=20) as pool:
-        rows = list(pool.imap_unordered(count, [(args, row) for row in read_attempts(args.attempts)]))
+        rows = list(pool.imap_unordered(count, [(args, row) for row in attempts]))
+    for row in rows:
+        row['start'] = next((start for name, start in same.items() if row['name'].endswith(name)), None)  # Attempts of two weights from one start share it.
     args.out.write_text(json.dumps(sorted(rows, key=lambda row: row['name']), indent=1))
     good = [row for row in rows if 'error' not in row]
     print(len(rows), 'attempts;', len(rows) - len(good), 'not counted:', sorted({row['error'] for row in rows if 'error' in row})[:4])
