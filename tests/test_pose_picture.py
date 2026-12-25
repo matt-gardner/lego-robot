@@ -1,14 +1,8 @@
 """Pictures of poses: LDraw geometry, and that points are drawn where the picture shows them."""
-import os
-
-os.environ.setdefault('MUJOCO_GL', 'egl')  # Before anything imports mujoco.
-
 import numpy as np
 import pytest
 
-pytest.importorskip('mujoco')
-
-from so101 import pose_picture
+pose_picture = pytest.importorskip('so101.pose_picture')  # Before anything else imports mujoco: it says how to render.
 from so101.pose_picture import PosePicture, blend
 
 FRAME = dict(ldraw_to_body=[[1, 0, 0], [0, 0, 1], [0, -1, 0]], metres_per_ldu=.0004)

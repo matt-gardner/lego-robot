@@ -8,11 +8,15 @@ import os
 from pathlib import Path
 import zipfile
 
-os.environ.setdefault('MUJOCO_GL', 'egl')
+given = os.environ.get('MUJOCO_GL')
+os.environ.setdefault('MUJOCO_GL', 'egl')  # Read once, when mujoco is imported.
 
 import cv2
 import mujoco
 import numpy as np
+
+if given is None:
+    del os.environ['MUJOCO_GL']  # Others in this process decide by it whether they can render.
 
 PROFILES = Path(__file__).with_name('renderer_profiles')
 LDRAW = '/mnt/dockyard/lego-robot-data/data/catalog/source'
