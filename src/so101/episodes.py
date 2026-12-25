@@ -28,10 +28,11 @@ def _own(value):
 
 
 class PreparedStart:
-    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False, build=None):
+    def __init__(self, arm, trajectory, late, limit_s=None, allow_achieved=False, build=None, prove=True):
         """``late``, ``limit_s`` and ``build`` as for ``PolicyTrial``. With ``allow_achieved`` starts whose outcome already holds are kept, for measuring.
 
-        In another build than the recording's own, its targets must still succeed from here.
+        In another build than the recording's own, its targets must still succeed from here, unless ``prove`` is off
+        because what follows is judged by itself.
         """
         trial = PolicyTrial(arm, trajectory, limit_s, late, build)
         self.late = trial.outcome()['late_start']
@@ -46,7 +47,7 @@ class PreparedStart:
         recorder.start = np.asarray(recorder.start, float)
         recorder.world = trial.demo.world = None
         self.trial = trial
-        if trial.own_build:
+        if trial.own_build or not prove:
             return
         if any(self.late['joint_offset']):  # The recording's targets do not fit a shifted start, so test the same start without the shift.
             PreparedStart(arm, trajectory, {name: value for name, value in late.items() if name != 'joint_offset'}, limit_s, True, build)
