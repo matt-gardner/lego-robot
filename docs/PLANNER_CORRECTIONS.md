@@ -43,7 +43,7 @@ On validation piles the same construction is a test (`so101.same_state`, `--same
 
 ### One scene with its target turned
 
-Recordings with the same `turned.id` (`turned = {id, angle_deg, source, piece}`) are one scene in which the target piece was turned before anything moved. Up to the decision the arm, its orders and the target's rest must agree exactly, other pieces to 1 µm, because the pile settles anew; one that does not agree is left out. `--corrections-turned 1` brings one such scene per step with up to four of its turns, all starting at the decision and with the same noise, in place of single windows, those of the same command first. It is 0 by default. A scene counts as one attempt among the single windows. On an evaluation set `--same-state` also reports `turned.follows`: how far the policy's jaw directions for two turns of the piece part, as a share of the planner's.
+Recordings with the same `turned.id` (`turned = {id, angle_deg, source, piece}`) are one scene in which the target piece was turned before anything moved. Up to the decision the arm and its orders must agree exactly, the target must lie still (0.1 mm), and other pieces may differ by 1 µm, because the pile settles anew; one that does not agree is left out. `--corrections-turned 1` brings one such scene per step with up to four of its turns, all starting at the decision and with the same noise, in place of single windows, those of the same command first. It is 0 by default. A scene counts as one attempt among the single windows. On an evaluation set `--same-state` also reports `turned.follows`: how far the policy's jaw directions for two turns of the piece part, as a share of the planner's.
 
 ## Into a batch
 
