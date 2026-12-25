@@ -1,0 +1,311 @@
+"""Trial: grasps that differ only by how the told piece lies (A), or by how the hand is turned (B).
+
+usage: turn_trial.py DATA OUT [--groups 30] [--hands 30] [--processes 4] [--seed 1] [--evaluation]
+
+A, a group: one moment of a recording, 25 to 100 mm from the grasp, moving on or standing, played again from the start with the told piece
+turned about the vertical through its middle, so that the hand still has to turn by -67, -22, 22 or 67 degrees, or by -33, -17, 17 or 33 for a
+piece that can be gripped across and along. The arm does the same to the bit until the decision, all other pieces lie the same.
+B, a hand: near the piece, 30 to 80 mm from the grasp, rolled by -90 to 90 degrees, standing or moving on.
+Only answers that turn the least way count, with the piece in view and no other way round nearly as short.
+
+Each is one uninterrupted episode in the engine. It keeps the pile of its recording: a pile is its parts, not where they lie. Its
+``correction.turned`` (``id`` of the group, ``angle_deg``, ``source``) says how the piece lies turned; whoever repeats it from ``recording`` must turn it too.
+OUT gets ``all/trajectories`` and ``states/NAME.json``.
+"""
+import argparse
+import json
+import math
+import multiprocessing
+from pathlib import Path
+import time
+import traceback
+import zlib
+
+from planner_takeover import PATIENT_S, TRY_S, Moment, at_frames, keep_correction  # First: sets thread counts before numpy.
+import numpy as np
+from scipy.spatial import cKDTree
+
+from collect_trajectories import ROBOT
+from other_targets import allowed, judged
+from so101 import arm_planner as planner
+from so101 import demo_recorder
+from so101 import grasp_continuation as continuation
+from so101 import policy_trial
+from so101.correction_selection import choose
+from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
+from so101.episodes import PreparedStart, Slot
+from so101.policy_trial import next_frame_tick, start_tick
+from so101.trajectory_data import load_trajectory
+from turned_near_piece import between, closing_way, fitting
+
+SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; metres free around a turned piece; metres and turn that count as at rest.
+SEEN, TIE = 200, 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
+WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
+ROLL_SPEED = math.radians(120)
+AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
+
+
+def signed(a, b):
+    """The way from closing way ``a`` to ``b``, between -90 and 90 degrees."""
+    return (b - a + math.pi / 2) % math.pi - math.pi / 2
+
+
+def turned_poses(poses, target, middle, angle):
+    """``poses`` with ``target`` turned by ``angle`` about the vertical through ``middle``."""
+    poses, z = np.array(poses, float), np.array([math.cos(angle / 2), 0., 0., math.sin(angle / 2)])
+    c, s = math.cos(angle), math.sin(angle)
+    x, y = poses[target, :2] - middle
+    w0, _, _, z0 = z
+    w, a, b, d = poses[target, 3:]
+    poses[target] = [middle[0] + c * x - s * y, middle[1] + s * x + c * y, poses[target, 2], w0 * w - z0 * d, w0 * a - z0 * b, w0 * b + z0 * a, w0 * d + z0 * w]
+    return poses
+
+
+def lies_free(scene, target):
+    """Whether the piece rests on the table and has ``ROOM`` to every other piece and wall."""
+    return scene.clouds[target][:, 2].min() < planner.TABLE_Z + .001 and cKDTree(scene.others(target)).query(scene.clouds[target])[0].min() > ROOM
+
+
+def episode(args, arm, recording, late, angle=0.):
+    """The recording up to ``late`` with its piece turned. Returns the recording as changed and the running trial."""
+    trajectory = load_trajectory(args.data / 'trajectories' / recording)
+    trajectory.command = dict(phrase='grasp', target_index=trajectory.command['target_index'], goal_xy=None)
+    if angle:
+        poses, target = np.array(trajectory['body_poses_xyz_wxyz']), trajectory.command['target_index']
+        scene = planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes)
+        poses[0] = turned_poses(poses[0], target, scene.centre(target)[:2], angle)
+        if not lies_free(planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes), target):
+            return trajectory, None
+        trajectory._decoded['body_poses_xyz_wxyz'] = poses  # Only the first row is used: where the episode begins.
+    policy_trial.PolicyTrial._pieces_as_recorded = (lambda *_: True) if angle else AS_RECORDED  # The arm is still compared.
+    start = PreparedStart(arm, trajectory, late, build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS), prove=False)
+    return trajectory, Slot().begin(start)
+
+
+class Early(continuation.Continuation):
+    """Gets going at once although the hand is still moving, as hands that stand do. A policy carries out only the first half second."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.stands = self.stands or not self.touches
+
+
+def grasp(arm, slot, moment, hand, make):
+    demo_recorder.ATTEMPT_LIMIT, done = TRY_S, []
+    for report, going in continuation.corrections(lambda: slot.begin(moment), hand, 2, most=5, make=make):
+        done.append(report)
+    demo_recorder.ATTEMPT_LIMIT = PATIENT_S
+    return done, going
+
+
+def course_of(arm, going):
+    """The turn done by each camera frame until the jaws close, in radians, added up as it may be more than 90 degrees; and the joints."""
+    rows = going.recorder.observations[going.seen - 1:]
+    seen, phases = [np.asarray(entry[2], float) for entry in rows], [entry[1] for entry in rows]
+    closes = phases.index('close') if 'close' in phases else len(seen) - 1
+    ways = [closing_way(planner.rotation(arm.site(q)[3:])) for q in seen[:closes + 1]]
+    return np.cumsum([0., *(signed(a, b) for a, b in zip(ways, ways[1:]))]), seen
+
+
+def answer(args, arm, trial, trajectory, job, name, more):
+    """What the planner does from here, saved if it may be used, and how much of its turn is done when."""
+    recorder, target, tick = trial.demo.recorder, trial.demo.target, len(trial.demo.recorder.requested)
+    joints, poses = np.asarray(recorder.q[-1], float), np.asarray(trial.demo.world.poses(), float)
+    hand, scene = arm.site(joints), planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls)
+    now = closing_way(planner.rotation(hand[3:]))
+    row = dict(more, name=name, hand_above_mm=round(float(hand[2] - scene.clouds[target][:, 2].max()) * 1e3, 1), speed_mm_s=round(float(np.linalg.norm(hand[:3] - arm.site(recorder.q[-26])[:3]) / .05 * 1e3)))
+    if continuation.arm_touches(recorder.world) or recorder.touched_piece:
+        return dict(row, result='hand touches a piece')
+    ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, hand, joints)]
+    if not ways:
+        return dict(row, result='no grasp fits')
+    least = min(ways, key=abs)
+    other = min((abs(way) for way in ways if way * least < 0 and between(way, least) > math.radians(15)), default=math.pi)  # The best one the other way round.
+    row.update(least_deg=round(math.degrees(least), 1), tie_deg=round(math.degrees(other - abs(least)), 1), pixels=int(planner.WristViewAside(arm, scene).seen(joints, poses)[target]))
+    if row['pixels'] < SEEN:
+        return dict(row, result='piece not in view')
+    if row['tie_deg'] < TIE:
+        return dict(row, result='both ways round are nearly equal')
+    policy = at_frames(recorder.requested, tick - 1, 50)
+    moment, slot = Moment(trial), Slot()
+    if row['speed_mm_s'] >= 20:  # For comparison: the usual, soft start.
+        tries, going = grasp(arm, slot, moment, hand, continuation.Continuation)
+        course, _ = course_of(arm, going)
+        row['soft'] = dict(success=bool(tries[-1]['success']), turns_deg=round(math.degrees(course[-1]), 1), after_half_s=round(math.degrees(course[min(15, len(course) - 1)]), 1), closes_after_s=round(len(course) / 30, 2))
+    tries, going = grasp(arm, slot, moment, hand, Early)
+    last = tries[-1]
+    if not last['success']:
+        return dict(row, result='planner fails: ' + str(last['why'])[:60])
+    course, seen = course_of(arm, going)
+    at = lambda s: round(math.degrees(course[min(len(course) - 1, round(s * 30))]), 1)
+    row.update(turns_deg=at(99), after_half_s=at(.5), after_one_s=at(1.), closes_after_s=round(len(course) / 30, 2), kind=last['kind'],
+               went_mm=[round(float(np.linalg.norm(arm.site(seen[min(len(course) - 1, k)])[:3] - hand[:3])) * 1e3, 1) for k in (15, 30, len(course) - 1)])
+    if abs(row['turns_deg'] - row['least_deg']) > 15:
+        return dict(row, result='not the least turn')
+    facts, = judged(dict(name=name, decision=0, tick=tick, time_s=0., target=target, success=True, kind=last['kind'], why=None, tries=tries, stage='before contact', moved_mm=0.), going, arm)
+    chosen, left = choose([facts])
+    if not chosen:
+        return dict(row, result='left out: ' + next(why for why, n in left.items() if n))
+    extra = dict(moment=facts['moment'], state_repeats=True, policy_plan_rad=None, attempt=name, source_state='recording')
+    if job['turned']:
+        extra['turned'] = job['turned']
+    if args.evaluation:
+        extra['use'] = 'evaluation only'
+    saved = keep_correction(args, dict(name=name, recording=job['recording'], late=job['late']), trajectory, dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going, policy, tick, None, extra)
+    return dict(row, result='works', saved=saved)
+
+
+def stand(trial, frames):
+    """Keep the last order for ``frames`` camera frames, and end at one."""
+    recorder = trial.demo.recorder
+    frame = round(len(recorder.requested) * DT * 30) + frames
+    while next_frame_tick(frame) < len(recorder.requested):
+        frame += 1
+    while len(recorder.requested) < next_frame_tick(frame):
+        trial._tick(recorder.request)
+
+
+def group(args, arm, job):
+    """The scene as recorded is only looked at: from it follow the angles by which the piece must lie turned so that the hand still has to turn by ``WANTED``."""
+    rows, first = [], None
+    for number in range(5):
+        angle = wanted[number - 1] - needed if number else 0.
+        trajectory, trial = episode(args, arm, job['recording'], job['late'], math.radians(angle))
+        if trial is None:
+            rows.append(dict(angle=round(angle, 1), result='no room to turn'))
+            continue
+        if job['hold']:
+            stand(trial, job['hold'])
+        target, recorder = trial.demo.target, trial.demo.recorder
+        poses = np.asarray(trial.demo.world.poses(), float)
+        scene = planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls)
+        if not number:
+            first = np.array(recorder.q), np.array(recorder.requested), poses
+            if not lies_free(scene, target):
+                return [dict(result='piece does not lie free')]
+            spread = np.linalg.eigvalsh(np.cov((scene.clouds[target][:, :2] - scene.clouds[target][:, :2].mean(0)).T))
+            square, hand = bool(math.sqrt(spread[0] / spread[1]) > SQUARE), arm.site(recorder.q[-1])
+            now = closing_way(planner.rotation(hand[3:]))
+            ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, hand, np.asarray(recorder.q[-1], float))]
+            if not ways:
+                return [dict(result='no grasp fits')]
+            needed = math.degrees(min(ways, key=abs))
+            both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)  # It can be gripped across and along.
+            wanted = WANTED['both' if both else 'one']
+            continue
+        others = [i for i in range(len(poses)) if i != target]
+        begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
+        about = dict(angle=round(angle, 1), square=square, both=both, wanted=wanted[number - 1])
+        if not (np.array_equal(first[0], np.array(recorder.q)) and np.array_equal(first[1], np.array(recorder.requested))):
+            rows.append(dict(about, result='the arm does not do the same'))
+            continue
+        if np.linalg.norm(poses[target, :3] - begun[:3]) > STILL[0] or continuation.turn_between(poses[target, 3:], begun[3:]) > STILL[1] or np.linalg.norm(poses[others, :3] - first[2][others, :3], axis=1).max(initial=0.) > STILL[0]:
+            rows.append(dict(about, result='pieces do not stay at rest'))
+            continue
+        turned = dict(id=job['name'], angle_deg=round(angle, 3), source=job['recording'], piece=int(target))
+        rows.append(answer(args, arm, trial, trajectory, dict(job, turned=turned), f"{job['name']}-{number}", about))
+    return rows
+
+
+def hand(args, arm, job):
+    trajectory, trial = episode(args, arm, job['recording'], job['late'])
+    recorder = trial.demo.recorder
+    begin = recorder.request.copy()
+    ticks = round(abs(job['roll']) / ROLL_SPEED / DT)
+    if not trial.limits[4, 0] < begin[4] + job['roll'] < trial.limits[4, 1]:
+        return [dict(roll=math.degrees(job['roll']), result='wrist cannot turn so far')]
+    for k in range(1, ticks + 1):
+        u = k / ticks
+        trial._tick(begin + np.r_[0., 0., 0., 0., job['roll'] * u * u * (3 - 2 * u), 0.])
+    moved = None
+    if job['moving']:
+        shift = trial.demo.scene.centre(trial.demo.target) - arm.site(recorder.request)[:3]
+        moved = continuation.move_hand(arm, recorder.request.copy(), shift / np.linalg.norm(shift) * job['go'])
+    order = recorder.request.copy()
+    stand(trial, job['hold'])
+    if moved is not None:
+        go = round(job['go'] / job['speed'] / DT)
+        for k in range(1, go + 1):
+            trial._tick(np.r_[order[:5] + (moved - order[:5]) * k / go, order[5]])
+        frame = round(len(recorder.requested) * DT * 30)
+        while next_frame_tick(frame) < len(recorder.requested):
+            frame += 1
+        while len(recorder.requested) < next_frame_tick(frame):  # Goes on at the same speed to the next camera frame.
+            trial._tick(np.r_[recorder.request[:5] + (moved - order[:5]) / go, order[5]])
+    return [answer(args, arm, trial, trajectory, dict(job, turned=None), job['name'], dict(roll=round(math.degrees(job['roll']), 1), moving=job['moving']))]
+
+
+def check(job):
+    args, job = job
+    began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
+    try:
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
+        demo_recorder.engine(wheels=args.data / 'engine')
+        rows = (group if job['what'] == 'A' else hand)(args, planner.Arm(str(args.data / 'robot' / ROBOT)), job)
+    except Exception as error:
+        rows = [dict(result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc())]
+    path.write_text(json.dumps(dict(job, rows=rows, seconds=round(time.time() - began, 1)), default=float, indent=1))
+    return job['name'], [row['result'] for row in rows], round(time.time() - began)
+
+
+def jobs(args, arm):
+    """One moment a pile, drawn at random among whole successful grasp recordings."""
+    rng, found, tight = np.random.default_rng(args.seed), [], 0
+    folders = sorted((args.data / 'trajectories').glob('pile_*'))
+    wants = [('A', kind) for _ in range(args.groups) for kind in ('moving', 'standing')][:args.groups] + [('B', bool(k % 2)) for k in range(args.hands)]
+    order = iter(rng.permutation(len(folders)))
+    while wants:
+        docs = [(path.parent, json.loads(path.read_bytes())) for path in sorted(folders[next(order)].glob('traj_*/trajectory.json'))]
+        docs = [path for path, doc in docs if doc['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion'] and doc['robot_sha256'] == arm.robot.sha256 and 'engine' in doc and allowed(args.data, doc, args.evaluation)]
+        if not docs:
+            continue
+        path = docs[rng.integers(len(docs))]
+        recording, (what, kind) = load_trajectory(path), wants[0]
+        try:
+            low = arm.site(recording['tick_joint_positions_rad'][start_tick(recording, 'close')])[:3]
+            begins = start_tick(recording, 'approach')
+        except (ValueError, KeyError):
+            continue
+        ticks = recording.observation_ticks
+        away = np.array([np.linalg.norm(arm.site(q)[:3] - low) for q in recording['joint_positions_rad']])
+        lowest, highest = (.025, .10) if what == 'A' else (.03, .08)
+        fits = np.flatnonzero((away >= lowest) & (away <= highest) & (ticks > begins + 300) & (ticks < start_tick(recording, 'close') - 25))
+        if not len(fits):
+            continue
+        if what == 'A' and not lies_free(planner.Scene(recording.pile.part_bytes, np.asarray(recording['body_poses_xyz_wxyz'][0], float), recording.static_boxes), recording.command['target_index']):
+            tight += 1
+            continue
+        offset = round(float((ticks[fits[rng.integers(len(fits))]] - begins) * DT), 4)
+        job = dict(what=what, kind=kind if what == 'A' else 'hand', name=f'{path.parent.name}-turn{what}-{len(found):03d}', recording=f'{path.parent.name}/{path.name}', late=dict(phase='approach', offset_s=offset, occurrence=0))
+        if what == 'A':
+            job['hold'] = int(rng.integers(6, 45)) if kind == 'standing' else 0
+        if what == 'B':
+            job.update(roll=float(rng.uniform(-math.pi / 2, math.pi / 2)), moving=kind, hold=int(rng.integers(6, 45)), go=float(rng.uniform(.01, .02)), speed=float(rng.uniform(.04, .08)))
+        found.append(job)
+        wants.pop(0)
+    print(tight, 'recordings passed over: their piece does not lie free')
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--groups', type=int, default=30)
+    parser.add_argument('--hands', type=int, default=30)
+    parser.add_argument('--processes', type=int, default=4)
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--evaluation', action='store_true')
+    args = parser.parse_args()
+    args.corrections = args.out / 'all'
+    (args.out / 'states').mkdir(parents=True, exist_ok=True)
+    demo_recorder.engine(wheels=args.data / 'engine')
+    todo = [job for job in jobs(args, planner.Arm(str(args.data / 'robot' / ROBOT))) if not (args.out / 'states' / f"{job['name']}.json").exists()]
+    print(len(todo), 'to do', flush=True)
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
+        for name, words, seconds in pool.imap_unordered(check, [(args, job) for job in todo], chunksize=1):
+            print(name, seconds, 's', words, flush=True)
+
+
+if __name__ == '__main__':
+    main()
