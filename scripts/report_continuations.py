@@ -28,7 +28,10 @@ def main():
     print(f"{len(states)} states on {len({state['recording'].split('/')[0] for state in states})} piles; {len(rows)} commands asked; {sum(row['success'] for row in rows)} worked, {sum(bool(row.get('saved')) for row in rows)} of them saved; "
           f"left out {dict(Counter(row['left_out'] for row in rows if row.get('left_out')))}; from a stuck hand {sum(bool(row.get('stuck')) for row in rows)}; "
           f"{len(errors) and sum(errors.values())} errors {dict(errors)}")
-    kept = [row for row in rows if row.get('saved')]
+    for row in rows:  # Files taken out of the set later on stay in the results.
+        row['taken_out'] = bool(row.get('saved')) and not Path(row['saved']).exists()
+        row['saved'] = None if row['taken_out'] else row.get('saved')
+    kept = [row for row in rows if row['saved']]
     groups = defaultdict(list)
     for row in kept:
         groups[row['state']].append(row)

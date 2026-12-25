@@ -435,19 +435,28 @@ def demo_joints(demo):
     return demo.world.joints()
 
 
-def small_move(begin, toward, pressed, make=Continuation):
+def jammed(report):
+    """Whether the physics became too slow, as when the hand wedges the pile. Other ways from the same moment would mostly do the same."""
+    return 'simulation too slow' in (report['why'] or '')
+
+
+def small_move(begin, toward, pressed, most=MOST_TRIES, make=Continuation):
     """The shortest way that works. Yields everything tried, the chosen one last.
 
     A way's length is known before it is tried and pushing only adds to it. So once one has worked, only shorter ones
     than its length with pushing are still worth trying.
     """
     first = make(begin(), toward, pressed)
-    first.let_up()
-    first.loosen()
+    try:
+        first.let_up()
+        first.loosen()
+    except demo_recorder.Failed as error:
+        yield dict(kind='small move', success=False, why=str(error)), first
+        return
     first.look()
     best, failed, tried = None, [], 0
     for plan in first.small_moves():
-        if tried == MOST_TRIES or best and plan['length'] * 1e3 >= best[0]['whole_cost_mm']:
+        if tried >= most or best and plan['length'] * 1e3 >= best[0]['whole_cost_mm']:
             break
         heights = [rise for rise, _ in failed]
         if any(plan['bend'] <= rise and heights.count(rise) >= ENOUGH for rise in heights):
@@ -460,6 +469,8 @@ def small_move(begin, toward, pressed, make=Continuation):
         if not report['success']:
             failed.append((plan['bend'], plan['pose']))
             yield report, going
+            if jammed(report):
+                break
         elif best is None or report['whole_cost_mm'] < best[0]['whole_cost_mm']:
             if best:
                 yield best
@@ -472,33 +483,39 @@ def small_move(begin, toward, pressed, make=Continuation):
         yield dict(kind='small move', success=False, no_plan=True, why='no plan: no free small move'), first
 
 
-def corrections(begin, toward, tries=4, pressed=False, closing=False, make=Continuation):
+def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.inf, make=Continuation):
     """Try to finish the grasp from one moment. Yields ``(report, continuation)`` for everything tried, ending with the one to take if any worked.
 
-    ``begin()`` gives a fresh episode standing at that moment. Each kind that applies gets up to ``tries`` different grasps.
+    ``begin()`` gives a fresh episode standing at that moment. Each kind that applies gets up to ``tries`` different grasps,
+    and all together about ``most``: where many have failed, what works in the end is nothing a picture could tell.
     ``pressed``: both jaws press on the piece. ``closing``: the other hand means to close its jaws right now.
     ``make`` may be a ``Continuation`` that goes on after the grasp.
     """
-    first = make(begin(), toward, pressed)
+    first, done = make(begin(), toward, pressed), 0
     touches = bool(first.touches)
     kinds = ['carry on'] if pressed or closing and first.surrounds() else []
     kinds += ['small move', 'back up'] if first.touches else ['straight', 'small move', 'back up']
     for kind in kinds:
+        if done >= most:
+            return
         if kind == 'small move':
-            first, worked = None, False
-            for report, going in small_move(begin, toward, pressed, make):
+            first, worked, stop = None, False, False
+            for report, going in small_move(begin, toward, pressed, min(MOST_TRIES, most - done), make):
                 yield report, going
-                worked = report['success']
-            if worked:
+                done, worked, stop = done + 1, report['success'], jammed(report)
+            if worked or stop:
                 return
             continue
         for height in BACK_UP if kind == 'back up' else (None,):
             skip = []
             for _ in range(1 if kind == 'carry on' else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
+                if done >= most:
+                    return
                 going, first = first or make(begin(), toward, pressed), None
                 report = going.run(kind, skip, height=height)
+                done += 1
                 yield report, going
-                if report['success']:
+                if report['success'] or jammed(report):
                     return
                 if report.get('no_plan'):
                     if not touches and report['why'].endswith(NO_WAY_IN):

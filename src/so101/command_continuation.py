@@ -288,6 +288,8 @@ def shortest(plans, make, act):
         report = act(going, plan)
         if not report['success']:
             yield report, going
+            if grasping.jammed(report):
+                break
             continue
         won += 1
         if best is None or report['length_mm'] < best[0]['length_mm']:

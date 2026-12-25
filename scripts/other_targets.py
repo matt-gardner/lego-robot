@@ -22,7 +22,7 @@ import time
 import traceback
 import zlib
 
-from planner_takeover import Moment, advance, at_frames, decisions, keep_correction, read_attempts  # First: sets thread counts before numpy.
+from planner_takeover import PATIENT_S, TRY_S, Moment, advance, at_frames, decisions, keep_correction, read_attempts  # First: sets thread counts before numpy.
 import numpy as np
 
 from collect_trajectories import ROBOT, reserved_piles
@@ -66,9 +66,10 @@ def ask(arm, slot, moment, target, own, toward, tries):
     def begin():
         trial = slot.begin(moment)
         return trial if target == own else retarget(trial, target)
-    done = []
-    for report, going in continuation.corrections(begin, toward, tries):
+    done, demo_recorder.ATTEMPT_LIMIT = [], TRY_S
+    for report, going in continuation.corrections(begin, toward, tries, most=5):
         done.append(report)
+    demo_recorder.ATTEMPT_LIMIT = PATIENT_S
     return done, going
 
 
@@ -157,7 +158,7 @@ def study(args, arm, attempt):
 def check(job):
     args, attempt = job
     try:
-        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = 600.
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
         states = study(args, planner.Arm(str(args.data / 'robot' / ROBOT)), attempt)
         (args.out / 'states' / f"{attempt['name']}.json").write_text(json.dumps(states))

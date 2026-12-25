@@ -35,6 +35,7 @@ def test_nearly_the_same_hand_must_get_nearly_the_same_answer():
     assert numbers([row(2), row(3, .203, grasp=None, kind='carry on')])[0] == []
     assert numbers([row(2), row(3, .203, grasp=other, moved=.01)])[0] == [2]  # The piece has moved in between.
     assert numbers([row(2), row(3, .203)])[0] == [2]  # They agree; one is enough.
+    assert numbers([row(2, grasp=other), row(3, .203), row(4, .204), row(5, .201)])[0] == [3]  # One odd answer among four.
 
 
 def test_no_attempt_fills_the_set():

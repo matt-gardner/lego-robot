@@ -4,7 +4,7 @@
 from them and says why the others were left out. The rules:
 
 - What the planner did must be what a picture can tell: not where the first grasp tried failed and a clearly different one
-  was used, and not where the hand stands nearly the same twice but gets clearly different answers.
+  was used, and not where nearly the same picture mostly gets a clearly different answer.
 - Hands that rise more than ``MOST_RISE`` to get away are left out, unless nothing was in the way of a straight one.
 - From one attempt a few of each ``moment``, each with the hand standing clearly elsewhere.
 """
@@ -15,6 +15,7 @@ import numpy as np
 FRAMES = 53  # Camera frames needed from the decision on: 50 targets and the frames around them.
 SAME_GRASP, SAME_HAND = (.010, 20.), (.008, 10.)  # Metres and degrees.
 STILL, SAME_RISE, MOST_RISE = .002, .008, .020  # Metres: the piece has not moved; two answers rise alike; the most a hand may rise.
+AGREE_SHARE = 2 / 3  # Of the answers to nearly the same picture that must be nearly the same for one of them to count.
 LOW, BESIDE = .030, .015  # Metres above the grasp, and level distance from it.
 MOMENTS = {'hovering': 5, 'late': 4, 'close and lift': 1, 'early': 1}  # The most from one attempt. The loader draws from each by a fixed share.
 DIFFERS = 'nearly the same hand, clearly different answer'
@@ -102,7 +103,7 @@ def choose(rows, moments=MOMENTS):
             why = 'the nearest grasp failed, a clearly different one was used'
         elif row['kind'] != 'straight' and row['rise'] > MOST_RISE:
             why = 'rises too far'
-        elif any(alike(row, other) and not agree(row, other) for other in rows if other is not row):
+        elif (others := [agree(row, other) for other in rows if other is not row and alike(row, other)]) and 1 + sum(others) < AGREE_SHARE * (1 + len(others)):
             why = DIFFERS
         if why:
             left[why] = left.get(why, 0) + 1

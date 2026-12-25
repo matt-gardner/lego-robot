@@ -28,7 +28,7 @@ for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS'):
 import numpy as np
 
 from collect_trajectories import ROBOT, reserved_piles
-from planner_takeover import Moment, advance, at_frames
+from planner_takeover import PATIENT_S, TRY_S, Moment, advance, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
@@ -47,6 +47,7 @@ SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with t
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command is asked, relative to the others.
+ANSWER_S, STATE_S = 90., 300.  # Seconds after which no more ways are tried for one command, and no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
@@ -248,10 +249,10 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     pixels = planner.WristViewAside(arm, scene).seen(joints, scene.poses)
     state.update(own=own, pressed=pressed, lifted=lifted, touches=touched, hand=hand.tolist(), joints=joints.tolist(), rows=[])
     listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng)
-    room = args.answers
+    room, began = args.answers, time.time()
     for wanted, choices in listed:
         for choice in choices:
-            if wanted and room:
+            if wanted and room and time.time() - began < STATE_S:
                 row = answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice)
                 state['rows'].append(row)
                 wanted -= bool(row.get('saved'))
@@ -268,9 +269,16 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     row = dict(variant=number, command=phrase, target=target, goal=goal, differs=differs, stage=stage, moment='early' if stage == 'on the way' else 'late', target_pixels=int(pixels[target]),
                reach_m=float(np.hypot(*centre[:2])), azimuth_rad=math.atan2(centre[1], centre[0]), tries=[])
     toward, going = aim(arm, ahead) if differs == 'own' and phrase in ('grasp', 'place') else None, None
-    for report, going in continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted,
-                                             closing=mine and shut(ahead[:16]) is not None, toward=toward):
-        row['tries'].append(report)
+    demo_recorder.ATTEMPT_LIMIT = TRY_S
+    try:
+        for report, going in continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted,
+                                                 closing=mine and shut(ahead[:16]) is not None, toward=toward):
+            row['tries'].append(report)
+            if time.time() - began > ANSWER_S:
+                break
+    except demo_recorder.Failed as error:  # Even taking the order back can jam.
+        row['tries'].append(dict(success=False, kind=None, why=str(error)))
+    demo_recorder.ATTEMPT_LIMIT = PATIENT_S
     last = row['tries'][-1] if row['tries'] else dict(success=False, no_plan=True, why='no plan: nothing to try', kind=None)
     row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - began)
     if row['success']:
@@ -292,7 +300,7 @@ def work(job):
         return name, 'done before'
     began, states, words = time.time(), [], ''
     try:
-        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = 240.
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
         arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(seed)
         for found in (policy_states if args.attempts else recorded_state)(args, arm, name, seed, rng):
