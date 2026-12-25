@@ -492,25 +492,31 @@ class Push(Going):
         points = self.demo.points()
         return max(points[:, 2].min() + max(.0015, .35 * np.ptp(points[:, 2])), TABLE_Z + .0015) + .007
 
-    def go_on(self):
-        """The stroke that begins right here, or None if the closed jaws are not square behind the piece."""
+    def go_on(self, stroke=None):
+        """The stroke that begins right here, or None if the closed jaws are not square behind the piece.
+
+        Straight at the goal with the jaws' broad side, or as ``stroke`` does it: that may lead aside, or push with the
+        narrow side. Without it a hand that stands where such a stroke begins would be sent there again and again.
+        """
         arm, demo, joints, goal = self.arm, self.demo, self.recorder.request.copy(), np.asarray(self.trial.goal, float)
         site, z, centre = arm.site(joints), self.stroke_height(), demo.centre()[:2]
         heading, _, tilt = attitude(arm, joints)
-        left = goal - centre
+        aim, beside = (goal, .8) if stroke is None else (np.asarray(stroke['aim'], float), .5)
+        left = aim - centre
         way = math.atan2(*left[::-1])
         ahead, side = np.array([math.cos(way), math.sin(way)]), np.array([-math.sin(way), math.cos(way)])
         face = site[:2] + (rotation(site[3:]) @ planner.JAW_FACE)[:2]
         if joints[5] > CLOSED + .1 or tilt > UPRIGHT or not -.003 < site[2] - z < .006:
             return None
-        if min(abs(turned_by(heading, way + quarter * math.pi / 2)) for quarter in (1, -1)) > SQUARE or abs(side @ (centre - face)) > .8 * demo_recorder.SLID_OFF:
+        facing = [way + quarter * math.pi / 2 for quarter in (1, -1)] if stroke is None else [stroke['heading']]
+        if min(abs(turned_by(heading, turn)) for turn in facing) > SQUARE or abs(side @ (centre - face)) > beside * demo_recorder.SLID_OFF:
             return None
         back = ((demo.points()[:, :2] - centre) @ -ahead).max()
         gap = ahead @ (centre - face) - back
-        if not -.004 < gap < BEHIND or np.linalg.norm(left) < demo_recorder.PUSH_DONE:
+        if not -.004 < gap < BEHIND or np.linalg.norm(left) < (demo_recorder.PUSH_DONE if stroke is None else .003):
             return None
         there = arm.ik([*site[:2], z], heading, joints)
-        return None if there is None else dict(aim=goal, heading=heading, path=[np.r_[there, CLOSED]])
+        return None if there is None else dict(aim=aim, heading=heading, path=[np.r_[there, CLOSED]])
 
     def strokes_from_above(self, points, centre, start, goal, far):
         """As ``strokes``, for a hand that is not down beside the piece: as recordings begin a push. Each is a group of its own, the least turn first."""
@@ -567,6 +573,7 @@ class Push(Going):
         slanted = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
         if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.
             on_table, above = ([row for row in rows if not slanted(row)] for rows in (on_table, above))
+        here = here or next((begun for row in sorted(on_table + above, key=lambda row: row[0]) if (begun := self.go_on(row[2])) is not None), None)
         groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above))]
         if not any(groups):
             raise planner.NoPlan('no free way to a stroke')

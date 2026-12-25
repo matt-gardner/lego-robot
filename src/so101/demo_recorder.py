@@ -467,10 +467,14 @@ class Demonstration:
         if lower(on_table):
             recorder.request = np.r_[np.asarray(self.world.joints())[:5], CLOSED]
         recorder.hold(wait)
-        self.phase('release').move([np.r_[recorder.request[:5], arm.opened]], .8)
-        recorder.hold(.2)
-        if recorder.touching:
-            recorder.move([np.r_[recorder.request[:5], arm.fully_open]], .4)
+        # A hand that takes over from another one may have begun to open the jaws already. What is done takes no time again.
+        self.phase('release')
+        left = min(1., (arm.opened - recorder.request[5]) / (arm.opened - CLOSED - .05))
+        if left > .02:
+            recorder.move([np.r_[recorder.request[:5], arm.opened]], .8 * left)
+            recorder.hold(.2)
+        if recorder.touching and (left := min(1., (arm.fully_open - recorder.request[5]) / (arm.fully_open - arm.opened))) > .02:
+            recorder.move([np.r_[recorder.request[:5], arm.fully_open]], .4 * left)
         away = -np.array([math.cos(heading), math.sin(heading)])  # Backs the fixed jaw off the piece.
         for rise in (0., 0., .008):
             if not recorder.touching:

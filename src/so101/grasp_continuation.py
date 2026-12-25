@@ -52,6 +52,7 @@ STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
 HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
+CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a hand that stands, are closing on the piece.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
@@ -397,12 +398,16 @@ class Continuation:
         """Whether the piece is held or was lifted, so that the jaws must open first."""
         return self.pressed or self.demo.pose[2] - self.demo.start[2] > .002
 
-    def surrounds(self):
-        """Whether the jaws would meet the piece if they closed right here."""
+    def surrounds(self, slack=0.):
+        """Whether the jaws would meet the piece if they closed right here. ``slack``: radians that they may be past that already."""
         demo, joints = self.demo, np.asarray(demo_joints(self.demo), float)
         site = self.arm.site(joints)
         meets = self.arm.contact(site[:3], rotation(site[3:]), cKDTree(demo.points()))
-        return meets is not None and joints[5] >= meets
+        return meets is not None and joints[5] >= meets - slack
+
+    def closes(self):
+        """Whether the jaws of a standing hand are closing on the piece. To break that off and start again for a slightly better place leads nowhere."""
+        return self.stands and (self.speed[5] < -CLOSING or self.recorder.request[5] < CLOSED + .02) and self.surrounds(.05)
 
     def fit(self, obstacles, option, joints, as_recorded=False):
         """``fit``, which other commands narrow to grasps they can go on from."""
@@ -548,7 +553,11 @@ class Continuation:
         shut_s = (len(orders) if orders.all() else int(np.argmin(orders[::-1]))) * DT
         demo.phase('close')
         if not shut_s:  # Once the order is to close all the way, nothing is left but to hold as long as recordings do, and lift.
-            recorder.move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else 1.)  # A second, as in recordings.
+            seconds, pace, left = .5 if self.pressed else 1., max(0., -self.speed[5]), joints[5] - CLOSED  # A second, as in recordings.
+            if pace > CLOSING:  # Jaws that are closing already go on as fast; from rest again and again they would take several times as long.
+                seconds = min(seconds, max(.2, 1.875 * left / pace))
+            for recorder.request in smooth_way([joints, np.r_[joints[:5], CLOSED]], np.r_[np.zeros(5), -pace], [seconds]):
+                recorder.tick()
         recorder.hold(0. if self.pressed and not shut_s else HOLD_S - shut_s)
         raised = next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., d))) is not None), None)
         if raised is None:
@@ -677,7 +686,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     """
     first, done = make(begin(), toward, pressed), 0
     touches = bool(first.touches)
-    kinds = ['carry on'] if pressed or closing and first.surrounds() or first.in_place() else []
+    kinds = ['carry on'] if pressed or closing and first.surrounds() or first.closes() or first.in_place() else []
     if first.touches:
         kinds += ['small move', 'back up']
     elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points()):
