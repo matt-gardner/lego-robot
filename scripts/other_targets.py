@@ -111,12 +111,22 @@ def study(args, arm, attempt):
     state_name = attempt.get('state_id')  # A state shared with other sets keeps its name.
     trial, states = Slot().begin(start), []
     own, began = trial.demo.target, trial.demo.pose[:3]
-    if attempt.get('hold_frames'):  # The hand comes to rest first.
+    if attempt.get('move') or attempt.get('hold_frames'):  # The order goes on for a while (near_starts.py), and then the hand comes to rest.
         (tick, policy), recorder = taken[0], trial.demo.recorder
-        while len(recorder.requested) < next_frame_tick(round(tick * DT * 30) + attempt['hold_frames']):
+        first_order, shift, moved = recorder.request.copy(), np.asarray(attempt.get('move') or np.zeros(3), float), None
+        while np.linalg.norm(shift) > .001 and moved is None:
+            moved = continuation.move_hand(arm, first_order, shift)
+            shift = shift if moved is not None else shift / 2  # As far as the arm reaches.
+        ticks = round(np.linalg.norm(shift) / attempt['move_speed'] / DT) if moved is not None else 0
+        for done in range(1, ticks + 1):
+            trial._tick(np.r_[first_order[:5] + (moved - first_order[:5]) * done / ticks, first_order[5]])
+        frame = round(len(recorder.requested) * DT * 30) + attempt.get('hold_frames', 0)
+        while next_frame_tick(frame) < len(recorder.requested):
+            frame += 1
+        while len(recorder.requested) < next_frame_tick(frame):
             trial._tick(recorder.request)
         taken = [(len(recorder.requested), policy)]
-    if attempt.get('made') and (recorder.touched_piece or continuation.arm_touches(recorder.world)):
+    if attempt.get('made') == 'made hovering' and (recorder.touched_piece or continuation.arm_touches(recorder.world)):
         return [dict(id=attempt['name'], skipped='touched a piece on the way')]
     wanted = moments([arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken], began, args.states) if motion else [0]
     for number in wanted:
@@ -163,6 +173,8 @@ def study(args, arm, attempt):
             more = dict(moment=facts['moment'], same_state=dict(id=state, original_target=own, target_pixels=pixels[target]), source_state='attempt' if motion else 'recording')
             if attempt.get('made'):
                 more['made'] = attempt['made']
+                if attempt['made'].startswith('near'):
+                    more.update(still_s=round(attempt['hold_frames'] / 30, 2), order_ahead_mm=round(record['order_mm'], 1), pieces=len(poses))
             if args.evaluation:
                 more['use'] = 'evaluation only'
             if not motion:
