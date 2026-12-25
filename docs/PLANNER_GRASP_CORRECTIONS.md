@@ -53,13 +53,17 @@ Attempts for training must come from training piles; the scripts refuse others. 
 `check_weights.py DATA OUT ATTEMPTS... --before OUT_OF_OLD_WEIGHTS` compares grasps from rest, places begun while lowering and
 pushes, with a probability for chance. Let the new weights play the same starts and seeds: then attempts are compared in pairs.
 
-Weights 012363: `results/weights/012363` and, on validation starts, `results/weights/012363-validation-places`.
+Test on validation piles only. Attempts on training piles, such as attempts-4 and -5, often begin where the training sets hold
+corrections, so success there may be memory. The plan for the next weights, its limits and all starts: `results/weights/README.md`.
+
+Weights 012363 on validation piles (folders `results/weights/012363-validation-*`):
 
 | | 012363 |
 |---|---|
-| grasps from rest | of 100: within 3 mm 23, turned right 24 (chance 24), closing would have worked 26, succeeded 3 |
-| places begun while lowering | training piles 12 of 25, validation piles 16 of 26 |
-| pushes | from rest 0 of 21, brought near 3 of 26 |
+| grasps from rest | of 50: within 3 mm 12, turned right 11 (chance 12), closing would have worked 11, succeeded 1 |
+| places begun while lowering | 16 of 26 succeeded, 24 ended outward |
+| pushes from rest | of 29: ever low, near and behind the piece 6, succeeded 0 |
+| pushes, hand placed near | 1 of 58 succeeded |
 
 ## Looking
 
