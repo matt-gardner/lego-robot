@@ -149,7 +149,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
             previous_config.setdefault(name, False)
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
-                          "corrections_closing": None, "same_state": None}
+                          "corrections_closing": None, "corrections_at_decision": .5, "same_state": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -599,6 +599,7 @@ def train(
     corrections_weight: float = 0.,
     corrections_groups: int = 0,
     corrections_closing: float | None = None,
+    corrections_at_decision: float = .5,
     corrections_workers: int = 1,
     same_state: Path | None = None,
     stop_at: int | None = None,
@@ -607,6 +608,8 @@ def train(
 ) -> None:
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
+    if not 0 <= corrections_at_decision <= 1:
+        raise ValueError("corrections_at_decision is a chance")
     if (corrections is not None) != (corrections_batch > 0) or (corrections_batch > 0) != (corrections_weight > 0):
         raise ValueError("Corrections need their folder, a number per step and a weight")
     if (collection / 'CURRENT.json').is_file():  # data/sft: start from the latest published view.
@@ -805,7 +808,7 @@ def train(
             "micro_batch_size": micro_batch_size, "off_path": off_path,
             "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
-            "corrections_closing": corrections_closing,
+            "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -959,7 +962,7 @@ def train(
     corrected = None
     if corrections is not None:
         from so101.corrections import CorrectionBatches, Prefetched
-        corrected = Prefetched(CorrectionBatches(corrections, make_ds, seed=seed, groups=corrections_groups, closing=corrections_closing, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
+        corrected = Prefetched(CorrectionBatches(corrections, make_ds, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
         atexit.register(corrected.close)
     targets_panel = None
     if same_state is not None:
@@ -1221,6 +1224,7 @@ def main() -> None:
     parser.add_argument("--corrections-weight", type=float, default=0., help="Weight of the corrections' loss beside the main batch's loss of weight 1")
     parser.add_argument("--corrections-groups", type=int, default=0, help="States per step that come with all their targets, up to four each")
     parser.add_argument("--corrections-closing", type=float, help="Share of 'close and lift' among the single correction windows, instead of 0.15; the other moments keep their proportions")
+    parser.add_argument("--corrections-at-decision", type=float, default=.5, help="Chance that a single correction window begins where the planner took over, and not later")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
     parser.add_argument("--same-state", type=Path, help="Evaluation set of one state with several targets, from publish_corrections(evaluation=True); scored at every validation")
     parser.add_argument("--stop-at", type=int, help="End after this step, saved so that it can go on; --steps still shapes the learning rate")
@@ -1347,7 +1351,7 @@ def main() -> None:
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
-        box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_workers=args.corrections_workers, same_state=args.same_state,
+        box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
     )
 

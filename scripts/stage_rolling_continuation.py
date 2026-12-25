@@ -118,6 +118,7 @@ def main():
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
     parser.add_argument('--corrections', nargs=5, metavar=('VIEW', 'PER_STEP', 'WEIGHT', 'GROUPS', 'WORKERS'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--corrections-closing', type=float, help="share of 'close and lift' among the single correction windows from here on; 0.15 without it")
+    parser.add_argument('--corrections-at-decision', type=float, metavar='CHANCE', help='chance from here on that a single correction window begins where the planner took over; 0.5 without it')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
     parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
@@ -192,6 +193,8 @@ def main():
         settings.update(zip(('--corrections', '--corrections-batch', '--corrections-weight', '--corrections-groups', '--corrections-workers'), args.corrections))
     if args.corrections_closing is not None:
         settings['--corrections-closing'] = str(args.corrections_closing)
+    if args.corrections_at_decision is not None:
+        settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     for flag, value in settings.items():
         if value is not None:
             if flag in argv:
