@@ -76,7 +76,12 @@ def study(job):
             grasps = fitting(arm, scene, target, sites[i], joints[i].astype(float))
             speed = np.linalg.norm(sites[i, :3] - sites[i - 3, :3]) / .1 if i > first + 2 else math.nan
             tick = min(len(told) - 1, round(times[i] / demo_recorder.DT))
-            look = dict(s=round(float(times[i] - times[first]), 2), fits=len(grasps), stands=bool(speed < STANDS), open=bool(joints[i, 5] > OPEN and told[tick, 5] > OPEN))
+            look = dict(s=round(float(times[i] - times[first]), 2), time_s=round(float(times[i]), 4), fits=len(grasps), stands=bool(speed < STANDS), open=bool(joints[i, 5] > OPEN and told[tick, 5] > OPEN))
+            if args.grasps:
+                look.update(hand=np.round(sites[i], 5).tolist(), piece=np.round(bodies[i, target], 5).tolist(), way_deg=round(math.degrees(closing_way(planner.rotation(sites[i, 3:]))), 1),
+                            grasps=[[*np.round(site, 4).tolist(), *np.round(q, 4).tolist(), round(math.degrees(w), 1)] for site, q, w in grasps])
+                if grasps:  # Positive is counterclockwise seen from above.
+                    look['left_to_turn_deg'] = min(((math.degrees(w) - look['way_deg'] + 90) % 180 - 90 for _, _, w in grasps), key=abs)
             if grasps:
                 away = [float(np.linalg.norm(site - sites[i, :3])) for site, _, _ in grasps]
                 way, ways = closing_way(planner.rotation(sites[i, 3:])), [w for _, _, w in grasps]
@@ -100,6 +105,7 @@ def main():
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--sets', type=Path, default=SETS)
     parser.add_argument('--most', type=int, help='only the first attempts, to try it out')
+    parser.add_argument('--grasps', action='store_true', help='also write every fitting grasp (site xyz, attitude wxyz, closing way in degrees), the hand, the piece and the signed turn that is left')
     args = parser.parse_args()
     begins = {row['attempt']: (row['outcome'].get('late_start') or {}).get('time_s') for row in map(json.loads, (args.attempts / 'attempts.jsonl').read_text().splitlines())} if args.attempts.is_dir() else {}
     attempts = read_attempts(args.attempts)[:args.most]
@@ -107,7 +113,7 @@ def main():
         row['first_s'] = next((s for name, s in begins.items() if row['name'].endswith(name) or Path(row['motion']).stem == name), None)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=20) as pool:
         rows = sorted(pool.imap_unordered(study, [(args, row) for row in attempts]), key=lambda row: row['name'])
-    args.out.write_text(json.dumps(rows, indent=1))
+    args.out.write_text(json.dumps(rows, indent=None if args.grasps else 1))
     bad = [row for row in rows if 'error' in row]
     print(args.attempts.name, len(rows), 'attempts;', len(bad), 'not studied:', sorted({row['error'] for row in bad})[:3])
 
