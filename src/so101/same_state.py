@@ -48,16 +48,26 @@ def compare(states, plans, wanted, apart=APART, piles=None):
 class SameState:
     """The states of one evaluation set, rendered once and kept in memory. ``evaluate`` samples each plan with noise that a state's targets share."""
 
-    def __init__(self, store, make_dataset, *, seed=0, most=200, workers=1, renderer=None, pool=None, draws=2):
+    def __init__(self, store, make_dataset, *, seed=0, most=240, workers=1, renderer=None, pool=None, draws=2):
         from so101.corrections import EVALUATION, CorrectionBatches
         from so101.off_path import robot_of
 
         batches = CorrectionBatches(store, make_dataset, seed=seed, workers=workers, renderer=renderer, pool=pool, use=EVALUATION)
         try:
             entries, segments = batches.snapshot.view.report['corrections'], batches.snapshot.segments
-            groups = {state: sorted(keys) for state, keys in batches.windows.states.items() if len(keys) > 1}
+            groups = {}  # Targets are compared within one command: another command is another task, not another target.
+            for state, keys in batches.windows.states.items():
+                for key in sorted(keys):
+                    groups.setdefault(f'{batches.windows.command[key]}/{state}', []).append(key)
+            groups = {state: keys for state, keys in groups.items() if len(keys) > 1}
             names = sorted(groups)
-            names = [names[i] for i in np.random.default_rng(seed).permutation(len(names))[:most]]
+            names = [names[i] for i in np.random.default_rng(seed).permutation(len(names))]
+            turn, order = defaultdict(int), {}  # In turn from each command, so that the largest set does not crowd out the others.
+            for name in names:
+                command = name.split('/')[0]
+                order[name] = turn[command]
+                turn[command] += 1
+            names = sorted(names, key=order.get)[:most]
             keys = [key for name in names for key in groups[name]]
             self.samples = [packet['sample'] for packet in batches.packets(keys)]
             self.states, self.draws, self.where = [name for name in names for _ in groups[name]], draws, [batches.windows.where[key] for key in keys]
@@ -103,7 +113,8 @@ class SameState:
                 plans.append(self.hands(np.concatenate(chunks), statistics))
         plans = np.mean(plans, 0)
         result = dict(compare(self.states, plans, wanted, piles=self.piles), rows=list(AHEAD))
-        for moment in sorted(set(self.where)):
-            own = [i for i, name in enumerate(self.where) if name == moment]
-            result[moment] = compare([self.states[i] for i in own], plans[own], wanted[own], piles=[self.piles[i] for i in own])
+        for name, labels in (('moment', self.where), ('command', [state.split('/')[0] for state in self.states])):
+            for value in sorted(set(labels)):
+                own = [i for i, label in enumerate(labels) if label == value]
+                result[value if name == 'moment' else f'command {value}'] = compare([self.states[i] for i in own], plans[own], wanted[own], piles=[self.piles[i] for i in own])
         return result
