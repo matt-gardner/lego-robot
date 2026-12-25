@@ -33,6 +33,7 @@ PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 m
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
+SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 UPRIGHT = math.radians(12)
@@ -409,7 +410,7 @@ class Place(Going):
             return False
         return self.set_down(lower, heading)
 
-    def set_down(self, lower, heading):
+    def set_down(self, lower, heading, wait=SET_DOWN_S):
         """The recorder's own ending, judged over the planner's part: pieces that came along earlier were not its doing."""
         recorder, judge = self.recorder, self.demo.place_result
 
@@ -420,13 +421,22 @@ class Place(Going):
             finally:
                 recorder.observations = whole
         self.demo.place_result = place_result
-        return self.demo.set_down(lower, heading)
+        return self.demo.set_down(lower, heading, wait)
 
     def let_go_here(self):
-        """The piece lies at the goal and the hand is still at it."""
+        """The piece lies at the goal and the hand is still at it.
+
+        Time that the hand has rested there already counts as the recordings' wait before the jaws open, and jaws that are
+        opening go on. Otherwise a policy that carries out the first half second of every plan would wait for ever.
+        """
         recorder = self.recorder
         heading, _, _ = attitude(self.arm, recorder.request)
-        return self.set_down(lambda stop: self.play(follow([recorder.request], self.speed, .3)), heading)
+        if not self.stands:
+            return self.set_down(lambda stop: self.play(follow([recorder.request], self.speed, .3)), heading, 0. if recorder.request[5] > CLOSED + .05 else SET_DOWN_S)
+        q = np.asarray(recorder.q[-round(SET_DOWN_S / DT):], float)
+        moved = np.abs(q - q[-1]).max(1) > RESTS
+        rested = (len(q) if not moved.any() else int(np.argmax(moved[::-1]))) * DT
+        return self.set_down(lambda stop: False, heading, 0. if recorder.request[5] > CLOSED + .05 else max(0., SET_DOWN_S - rested))
 
 
 def at_goal(going):

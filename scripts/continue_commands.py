@@ -117,9 +117,9 @@ def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=N
         usable = usable[goal_moments(recording.folder / 'motion.npz', recording, usable, near_goal / 1e3)[0]]
         if not len(usable):
             raise ValueError('the piece is never held up near its goal')
-    if now:  # The last moments before the recording closes the jaws at its grasp, or lets the piece down over its goal.
-        does = int(np.flatnonzero(phases == dict(close='close', lower='place')[now])[0])
-        usable, shifted = ticks[(ticks > does - round(NOW_S / DT)) & (ticks <= does)], True
+    if now:  # The last moments before the recording closes the jaws at its grasp, lets the piece down over its goal, or opens the jaws there.
+        does = int(np.flatnonzero(phases == dict(close='close', lower='place', release='release')[now])[0])
+        usable, shifted = ticks[(ticks > does - round(NOW_S / DT)) & (ticks <= does)], now != 'release'  # A shift would drag the piece over the table.
     if low:  # The second half of the way down to the grasp.
         closes = int(np.flatnonzero(phases == 'close')[0])
         usable, shifted = ticks[(ticks > closes - round(LOW_S / DT)) & (ticks < closes)], True
@@ -246,7 +246,7 @@ def recorded_state(args, arm, name, seed, rng):
     if start:
         state.update(id=f"rec-{recording.doc['recording_id']}-{start['name']}-{tick}", made=start['made'], moment='hovering')
     if args.now:
-        state.update(made=dict(close='in place', lower='over the goal')[args.now] + (', still' if still else ''), still_s=still / 30, now=args.now)
+        state.update(made=dict(close='in place', lower='over the goal', release='at the goal')[args.now] + (', still' if still else ''), still_s=still / 30, now=args.now)
 
     def repeats(again):
         for _ in range(100):
@@ -517,7 +517,7 @@ def main():
     parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
     parser.add_argument('--near-push', action='store_true', help='states of push recordings during a stroke or shortly before one')
     parser.add_argument('--far', action='store_true', help='states of recordings before anything is grasped or pushed, and only pieces the hand is not low beside: these ways go to rest above the piece, as recordings do')
-    parser.add_argument('--now', choices=('close', 'lower'), help='places of recordings from right before the jaws close at the grasp, or right before the piece is let down')
+    parser.add_argument('--now', choices=('close', 'lower', 'release'), help='places of recordings from right before the jaws close at the grasp, right before the piece is let down, or right before the jaws open at the goal')
     parser.add_argument('--low', action='store_true', help='places of recordings from the second half of the way down to the grasp, the hand 5 to 20 mm off')
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--remake', type=Path, help='an older OUT: ask its states again for the same commands, targets and goals, where the planner now moves differently (scripts/list_remade.py lists old and new)')

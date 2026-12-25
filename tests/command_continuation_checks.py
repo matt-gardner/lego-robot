@@ -108,6 +108,16 @@ def test_a_held_piece_is_carried_on_without_letting_go(arm, lift):
     assert (told[going.from_tick:][phases == 'transport'][:, 5] <= CLOSED + 1e-6).all()
 
 
+def test_a_piece_already_at_its_goal_is_let_go_at_once(arm):
+    def rests(episode):
+        grip(arm, 0.)(episode)
+        episode.demo.recorder.hold(.5)
+    report, going = tried('place', arm, hand(arm, .19, .01, .05), [.2, 0.], before=rests, pressed=True)[-1]
+    assert report['success'] and report['kind'] == 'let go'
+    jaw = np.asarray(going.recorder.q)[going.from_tick:, 5]
+    assert jaw[250] > jaw[0] + .1
+
+
 def test_a_piece_not_yet_held_is_grasped_and_then_placed(arm):
     report, going = tried('place', arm, hand(arm, .19, .01, .05), [.19, -.07])[-1]
     assert report['success'] and report['kind'] == 'as recorded'

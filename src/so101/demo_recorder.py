@@ -459,14 +459,14 @@ class Demonstration:
             raise Failed('piece was dropped')
         return self.set_down(lambda stop: recorder.move(down, 2., stop=stop), heading)
 
-    def set_down(self, lower, heading):
-        """Bring the held piece down onto the table with ``lower(stop)``, let go of it, and go home. The hand is turned to ``heading``."""
+    def set_down(self, lower, heading, wait=.3):
+        """Bring the held piece down onto the table with ``lower(stop)``, let go of it after ``wait`` seconds, and go home. The hand is turned to ``heading``."""
         arm, recorder = self.arm, self.recorder
         on_table = lambda: any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
         self.phase('place')
         if lower(on_table):
             recorder.request = np.r_[np.asarray(self.world.joints())[:5], CLOSED]
-        recorder.hold(.3)
+        recorder.hold(wait)
         self.phase('release').move([np.r_[recorder.request[:5], arm.opened]], .8)
         recorder.hold(.2)
         if recorder.touching:
