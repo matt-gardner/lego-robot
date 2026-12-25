@@ -28,7 +28,7 @@ VIEW_EFFORT = np.array([1., 1., 1., .7, .5])  # Of turning each joint: the wrist
 RISES = (0., .01, .02, .035, .05, .07)  # Metres above the higher end of a way.
 FREE_AFTER = .25  # Share of a way after which nothing may be touched any more that was touched at its start.
 SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke within which fingers may brush loose pieces.
-CRUISE = .006  # Least height of a carried piece above the table.
+CRUISE, SMALL_RISE = .006, .003  # Least height of a carried piece above the table, and metres that it rises while it goes across, not before.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
@@ -360,10 +360,11 @@ class Place(Going):
             length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1).sum()
             seconds = max(LEAST_S, length / .05 if length > .1 else 2 * math.sqrt(length / .1))
             up_s = 1.5 * math.sqrt(rise / .05)
-            lead = round(.5 * up_s / DT)  # Upward first, then upward and across together.
-            whole = follow(level, np.zeros(6) if lead else self.speed, seconds)
+            lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
+            lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
+            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(lengths / .05, DT)) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
             whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
-            fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / max(up_s, min(.5, seconds)))
+            fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
             way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
             if lead:
                 u = np.minimum(1., np.arange(1, len(way) + 1) * DT / .4)
@@ -511,8 +512,9 @@ class Push(Going):
         facing = [way + quarter * math.pi / 2 for quarter in (1, -1)] if stroke is None else [stroke['heading']]
         if min(abs(turned_by(heading, turn)) for turn in facing) > SQUARE or abs(side @ (centre - face)) > beside * demo_recorder.SLID_OFF:
             return None
-        back = ((demo.points()[:, :2] - centre) @ -ahead).max()
-        gap = ahead @ (centre - face) - back
+        rows = demo.points()[:, :2] - face
+        before = rows[np.abs(rows @ side) < (.01 if abs(math.sin(heading - way)) > .7 else .005)]  # What the jaws would meet: in a hollow that lies behind the piece's outermost edge.
+        gap = ((before if len(before) else rows) @ ahead).min()
         if not -.004 < gap < BEHIND or np.linalg.norm(left) < (demo_recorder.PUSH_DONE if stroke is None else .003):
             return None
         there = arm.ik([*site[:2], z], heading, joints)
