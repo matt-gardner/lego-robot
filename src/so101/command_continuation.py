@@ -483,7 +483,7 @@ class Push(Going):
         return None if there is None else dict(aim=goal, heading=heading, path=[np.r_[there, CLOSED]])
 
     def strokes_from_above(self, points, centre, start, goal, far):
-        """As ``strokes``, for a hand that is not down beside the piece: as recordings begin a push, and tried in their order."""
+        """As ``strokes``, for a hand that is not down beside the piece: as recordings begin a push. Each is a group of its own, the least turn first."""
         obstacles, rows = grasping.Obstacles(self.demo.scene, self.demo.target), []
         for quarter in (1, 0, -1, 2):
             stroke = planner.next_stroke(self.arm, points, centre, goal, (self.arm.home, start), self.pieces, quarters=(quarter,))
@@ -495,8 +495,10 @@ class Push(Going):
                 rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
         if not rows:
             raise planner.NoPlan('no free way to a stroke')
-        slant = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
-        return [[row] for row in sorted(rows, key=slant)]  # Straight at the goal before round something.
+        slant = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1])))
+        now = self.arm.site(start)[3:]
+        turn = lambda row: grasping.turn_between(now, self.arm.site(row[2]['path'][0])[3:])
+        return [[row] for row in sorted(rows, key=lambda row: (max(0., slant(row) - SLANT), turn(row)))]  # Straight at the goal before round something, then the least turn.
 
     def strokes(self):
         """Ways to go on as ``(least length, kind, stroke, way or None)``, in groups: a later one is only for when an earlier one fails.
