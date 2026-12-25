@@ -59,19 +59,21 @@ def remake(args, arm, folders):
     clouds = planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls).clouds
     for folder, doc in zip(folders, docs):
         old, target, correction = doc['trajectory_id'], doc['command']['target_index'], doc['correction']
+        if args.ids and old not in args.ids:
+            continue
         if args.low_only and not continuation.low_beside(hand, clouds[target]):
             continue
         if correction['decision_tick'] != tick:
             raise ValueError('recordings of one state begin at different ticks')
         shut = correction['kind'] == 'carry on' and recorder.request[5] < planner.CLOSED + .02  # Told to close all the way already: it must lift, not close again.
-        if not shut and args.standing_only and (np.linalg.norm(hand[:3] - arm.site(recorder.q[-min(len(recorder.q), round(.05 / DT))])[:3]) / .05 >= continuation.IN_PLACE[3] or not continuation.low_beside(hand, clouds[target])):
+        if not args.ids and not shut and args.standing_only and (np.linalg.norm(hand[:3] - arm.site(recorder.q[-min(len(recorder.q), round(.05 / DT))])[:3]) / .05 >= continuation.IN_PLACE[3] or not continuation.low_beside(hand, clouds[target])):
             found[old] = dict(kept='the hand is moving, or not low beside the piece')
             continue
-        if not shut and (touches and args.skip_touching or correction['kind'] in ('carry on', 'as recorded') or args.far_only and continuation.low_beside(hand, clouds[target])):
+        if not args.ids and not shut and (touches and args.skip_touching or correction['kind'] in ('carry on', 'as recorded') or args.far_only and continuation.low_beside(hand, clouds[target])):
             found[old] = dict(kept='closes and lifts already' if correction['kind'] == 'carry on' else 'already in the shape of recordings' if correction['kind'] == 'as recorded' else 'the hand touches something' if touches else 'the hand is low beside the piece')
             continue
         pressed = continuation.both_jaws_press(recorder)
-        if pressed and not shut:
+        if pressed and not shut and not args.ids:
             found[old] = dict(kept='both jaws press on the piece')
             continue
         plan = correction.get('policy_plan_rad')
@@ -128,6 +130,7 @@ def main():
     parser.add_argument('--far-only', action='store_true', help='keep the old ones of hands low beside the piece')
     parser.add_argument('--low-only', action='store_true', help='only states of hands low beside the piece, for a trial')
     parser.add_argument('--skip-touching', action='store_true', help='keep the old ones of hands that touch something')
+    parser.add_argument('--ids', type=lambda path: set(json.loads(Path(path).read_text())), help='a JSON list of old ids: do these and no others, whatever their kind')
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--only-list', action='store_true', help='only write replacements.json from what is there')
     args = parser.parse_args()
@@ -135,6 +138,8 @@ def main():
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     states = defaultdict(list)
     for path in sorted((args.old / 'trajectories').glob('*/traj_*/trajectory.json')):
+        if args.ids and path.parent.name not in args.ids:
+            continue
         states[state_of(json.loads(path.read_text()))].append(path.parent)
     names = sorted(states)
     if args.first:
