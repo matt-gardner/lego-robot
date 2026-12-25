@@ -60,7 +60,7 @@ def describe(result, kept):
             continue
         k, tries = row['decision'], row['tries']
         sites, phases = kept[f'site_{k}'], kept[f'phase_{k}']
-        closes = int(np.argmax(phases == 'close')) if (phases == 'close').any() else len(sites)
+        closes = 0 if row['kind'] == 'carry on' else int(np.argmax(phases == 'close')) if (phases == 'close').any() else len(sites)
         way = sites[:max(1, closes)]
         hand, grasp = np.r_[sites[0], kept[f'arm_poses_{k}'][0][4, 3:]], tries[-1].get('grasp')
         ended = np.asarray(grasp[:3] if grasp else hand[:3])

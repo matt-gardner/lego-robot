@@ -63,19 +63,24 @@ def remake(args, arm, folders):
             continue
         if correction['decision_tick'] != tick:
             raise ValueError('recordings of one state begin at different ticks')
-        if args.standing_only and (np.linalg.norm(hand[:3] - arm.site(recorder.q[-min(len(recorder.q), round(.05 / DT))])[:3]) / .05 >= continuation.IN_PLACE[3] or not continuation.low_beside(hand, clouds[target])):
+        shut = correction['kind'] == 'carry on' and recorder.request[5] < planner.CLOSED + .02  # Told to close all the way already: it must lift, not close again.
+        if not shut and args.standing_only and (np.linalg.norm(hand[:3] - arm.site(recorder.q[-min(len(recorder.q), round(.05 / DT))])[:3]) / .05 >= continuation.IN_PLACE[3] or not continuation.low_beside(hand, clouds[target])):
             found[old] = dict(kept='the hand is moving, or not low beside the piece')
             continue
-        if touches and args.skip_touching or correction['kind'] in ('carry on', 'as recorded') or args.far_only and continuation.low_beside(hand, clouds[target]):
+        if not shut and (touches and args.skip_touching or correction['kind'] in ('carry on', 'as recorded') or args.far_only and continuation.low_beside(hand, clouds[target])):
             found[old] = dict(kept='closes and lifts already' if correction['kind'] == 'carry on' else 'already in the shape of recordings' if correction['kind'] == 'as recorded' else 'the hand touches something' if touches else 'the hand is low beside the piece')
             continue
-        if continuation.both_jaws_press(recorder):
+        pressed = continuation.both_jaws_press(recorder)
+        if pressed and not shut:
             found[old] = dict(kept='both jaws press on the piece')
             continue
         plan = correction.get('policy_plan_rad')
         toward = hand if plan is None else continuation.aim(arm, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]))
-        tries, going = ask(arm, slot, moment, target, trial.demo.target, toward, args.tries)
+        tries, going = ask(arm, slot, moment, target, trial.demo.target, toward, args.tries, pressed, shut)
         last = tries[-1]
+        if shut and last['kind'] != 'carry on':
+            found[old] = dict(kept='closes and lifts; lifting at once does not work')
+            continue
         row = dict(name=correction['attempt'], decision=correction['decision'], tick=tick, time_s=(tick - first) * DT, target=target, success=last['success'], kind=last['kind'], why=last['why'], tries=tries,
                    stage='before contact', moved_mm=0.)
         if not row['success']:

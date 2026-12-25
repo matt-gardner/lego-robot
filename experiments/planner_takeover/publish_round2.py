@@ -18,6 +18,20 @@ OLD = {'grasp-attempts-remade-20261225': ('grasp-attempts-20261225', 'remake-att
        'EVALUATION-ONLY-grasp-same-state-remade-20261225': ('EVALUATION-ONLY-grasp-same-state-20261225', 'remake-evaluation'),
        'grasp-same-state-new-piles-20261225': (work / 'otrec-shape/set', 'otrec-shape-fast')}
 NEW = {'grasp-close-now-20261225': 'close-now', 'EVALUATION-ONLY-grasp-close-now-20261225': 'close-now-eval'}
+for first in list(OLD):  # The same sets with their standing low hands done once more.
+    OLD[first.replace('-20261225', '-final-20261225')] = first, 'quick-' + first
+
+
+def through(base, found):
+    """What became of the recordings that ``base``'s own list starts from, after ``found`` changed ``base`` itself."""
+    path = base / 'replacements.json'
+    if not path.exists():
+        return found
+    whole = {}
+    for old, row in json.loads(path.read_text()).items():
+        now = found.get(row.get('new', old))
+        whole[old] = row if 'none' in row else dict(none='too few pieces of its state were left') if now is None else now if 'kept' not in now else row
+    return whole
 
 
 def folders(root):
@@ -78,6 +92,13 @@ for name in sys.argv[3:]:
                  evaluation_only=sum(doc['correction'].get('use') == 'evaluation only' for doc in docs), fewest_frames_before_and_after=[min(a for a, _ in frames), min(b for _, b in frames)],
                  most_from_one_pile=max(Counter(doc['pile_id'] for doc in docs).values()))
     if found:
-        (target / 'replacements.json').write_text(json.dumps(found, indent=1))
+        base = shared / old if isinstance(old, str) else old
+        listed = through(base, found)
+        gone = {key for key, row in listed.items() if 'none' not in row and row.get('new', key) not in there}
+        listed.update({key: dict(none='too few pieces of its state were left') for key in gone})
+        if {row.get('new', key) for key, row in listed.items() if 'none' not in row} != there.keys():
+            raise SystemExit(f'{name}: replacements.json and the recordings do not agree')
+        (target / 'replacements.json').write_text(json.dumps(listed, indent=1))
+        facts['since_the_first_set'] = Counter(next(iter(row)) for row in listed.values())
     (target / 'COUNTS.json').write_text(json.dumps(dict(total=total, remade=facts), indent=1))
     print(name, json.dumps(total), json.dumps(facts))

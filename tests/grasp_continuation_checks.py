@@ -148,6 +148,24 @@ def test_a_hand_that_rests_at_a_grasp_closes_at_once(arm):
             assert report['success'] and going.recorder.tick_phase[going.from_tick] == 'close'
 
 
+def test_a_hand_already_told_to_close_all_the_way_lifts_without_closing_again(arm):
+    grasp = np.array(tried(arm, hand(arm, .19, .01, .02), hand(arm, .2, 0., .005))[-1][0]['grasp_joints'])
+    for held in (.1, .5):
+        def begin():
+            episode = Episode(arm, PILE, grasp)
+            episode.demo.recorder.settle_at(grasp)
+            episode.demo.recorder.move([np.r_[episode.demo.recorder.request[:5], planner.CLOSED]], 1.)
+            episode.demo.recorder.hold(.5)
+            orders = episode.demo.recorder.requested
+            for tick in range(1, 501):  # Told to close all the way only ``held`` seconds ago.
+                orders[-tick] = np.r_[orders[-tick][:5], planner.CLOSED + .1 * (tick * DT > held)]
+            return episode
+        report, going = next(continuation.corrections(begin, arm.site(grasp), pressed=True))
+        phases = np.array(going.recorder.tick_phase[going.from_tick:])
+        assert report['success'] and report['kind'] == 'carry on'
+        assert abs(int(np.flatnonzero(phases == 'lift')[0]) * DT - max(0., .3 - held)) < .02
+
+
 def test_low_hands_reach_the_grasp_as_fast_as_recordings_move():
     assert continuation.leg_seconds(0., .05) == pytest.approx(1.5) and continuation.leg_seconds(1.9, 0.) == pytest.approx(2.5)
     assert continuation.leg_seconds(0., .015) == pytest.approx(.45) and continuation.leg_seconds(0., .001) == continuation.LEAST_S
