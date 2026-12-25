@@ -35,6 +35,8 @@ groups, left = defaultdict(list), Counter()
 for part in args.parts:
     for path in sorted((args.work / part / 'trajectories').glob('*/traj_*/trajectory.json')):
         folder, row = path.parent, again.get(path.parent.name, {})
+        while row.get('new') in again and again[row['new']] != row:  # Made again more than once.
+            row = again[row['new']]
         if 'none' in row:
             left['made again, does not work: ' + row['none']] += 1
             continue
