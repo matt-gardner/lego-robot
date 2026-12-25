@@ -1,8 +1,26 @@
 <!doctype html>
 <html lang="en" data-base-path=""><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LEGO · Training</title><link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/rl.css"><script defer src="/rl.js"></script></head>
+<title>LEGO · Training</title><link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/rl.css"><script defer src="/rl.js"></script><script defer src="/sft.js"></script></head>
 <body><!-- dashboard-header -->
 <main class="rl">
+<nav class="rl-views" aria-label="Kind of training"><a id="sft-link" href="#sft">Training on recordings</a><a id="rl-link" href="#rl">Reinforcement learning</a></nav>
+<div id="sft-view" hidden>
+<section class="rl-head">
+  <p id="sft-state" class="rl-state" role="status">Reading the training log…</p>
+  <p id="sft-detail" class="rl-note"></p>
+  <div id="sft-numbers" class="rl-numbers"></div>
+</section>
+<section>
+  <h2>Is it getting better?</h2>
+  <p class="rl-note">Tests on piles it never trains on, at the start and every few hundred steps. These are scores of its plans in fixed moments, not success rates: whether tasks succeed only shows in the attempts after the training.</p>
+  <div class="rl-charts"><div id="sft-follows" class="rl-chart"></div><div id="sft-degrees" class="rl-chart"></div></div>
+</section>
+<section>
+  <h2>Training</h2>
+  <div class="rl-charts"><div id="sft-action" class="rl-chart"></div><div id="sft-box" class="rl-chart"></div><div id="sft-gradient" class="rl-chart"></div><div id="sft-seconds" class="rl-chart"></div></div>
+</section>
+</div>
+<div id="rl-view" hidden>
 <section class="rl-head">
   <p id="rl-state" class="rl-state" role="status">Reading the training log…</p>
   <p id="rl-detail" class="rl-note"></p>
@@ -30,5 +48,6 @@
   <div class="rl-charts"><div id="rl-change" class="rl-chart"></div><div id="rl-time" class="rl-chart"></div></div>
   <div class="table-wrap" id="rl-rounds"></div>
 </section>
+</div>
 <div id="rl-tip" class="rl-tip" hidden></div>
 </main></body></html>

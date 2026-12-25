@@ -1,6 +1,9 @@
 .rl { max-width: 1240px; margin: 0 auto; padding: 24px 26px 60px; }
 .rl section { margin: 0 0 18px; padding: 20px 22px; border: 1px solid var(--border); border-radius: 10px; background: #141518; }
 .rl h2 { font-size: 17px; }
+.rl-views { display: flex; gap: 8px; margin: 0 0 16px; }
+.rl-views a { padding: 7px 14px; border: 1px solid var(--border); border-radius: 7px; color: #a3acba; font-size: 13.5px; text-decoration: none; }
+.rl-views a[aria-current="page"] { border-color: var(--accent); color: #fff; }
 .rl-state { margin: 0; font-size: 21px; font-weight: 550; line-height: 1.35; }
 .rl-state::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 10px; border-radius: 50%; background: #737d8c; }
 .rl-state.active::before { background: var(--accent); }

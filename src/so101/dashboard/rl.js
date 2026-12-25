@@ -87,7 +87,7 @@ function chart(id, {title, about, series = [], stacks = [], legend = series, top
     box.replaceChildren(...heading.filter(Boolean), el("div", {class: "rl-empty"}, empty || "Nothing yet. This fills in after the first round."));
     return;
   }
-  const width = Math.max(300, Math.round(box.clientWidth) || (wide ? 1160 : 560)), height = wide ? 300 : 230, left = 52, right = 12, over = 12, under = 28;
+  const width = Math.max(300, Math.round(box.clientWidth) || (wide ? 1160 : 560)), height = wide ? 300 : 230, left = 52, right = 20, over = 12, under = 28;
   const highest = top ?? Math.max(...values, limit?.value ?? 0) * 1.05, step = tick(highest || 1), most = Math.ceil((highest || 1) / step - 1e-9) * step;
   const first = stacks.length ? .5 : 0, last = Math.max(rounds || 0, ...series.flatMap(line => line.points.map(point => point[0])), ...stacks.map(bar => bar.round)) + (stacks.length ? .5 : 0) || 1;
   const x = round => left + (round - first) / (last - first) * (width - left - right), y = value => height - under - Math.min(value, most) / most * (height - over - under);
