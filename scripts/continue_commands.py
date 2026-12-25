@@ -53,6 +53,8 @@ OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command 
 TRY_S = dict(view=60., grasp=75., push=90., place=150.)
 ANSWER_S, STATE_S = dict(view=120., grasp=200., push=240., place=360.), 900.  # And no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
+# Metres to the goal and seconds, for moments near a push. There the hand is low between pieces: it moves less, and never down.
+STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, 1.5, (5., 20.)
 HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
 
@@ -96,7 +98,7 @@ def draw_states(data, count, seed, commands, validation=False):
     return found
 
 
-def stand(arm, recording, rng, near_goal=None):
+def stand(arm, recording, rng, near_goal=None, near_push=False):
     """An episode at a random moment of the recording, perhaps with the hand shifted. Returns it with ``late`` and the shift in millimetres."""
     ticks, phases = recording.observation_ticks, recording['tick_phase']
     settled = int(np.flatnonzero(phases != 'settle')[0])
@@ -110,13 +112,24 @@ def stand(arm, recording, rng, near_goal=None):
         usable = usable[goal_moments(recording.folder / 'motion.npz', recording, usable, near_goal / 1e3)[0]]
         if not len(usable):
             raise ValueError('the piece is never held up near its goal')
+    if near_push:  # Half while the piece is being pushed, half shortly before a stroke; always with some way still to go.
+        frames = np.searchsorted(ticks, usable)
+        left = np.linalg.norm(recording['body_poses_xyz_wxyz'][frames, recording.command['target_index'], :2] - np.asarray(recording.command['goal_xy']), axis=1)
+        strokes = np.flatnonzero((phases[1:] == 'push') & (phases[:-1] != 'push')) + 1
+        ahead = np.array([min((stroke - tick for stroke in strokes if stroke > tick), default=10 ** 9) for tick in usable]) * DT
+        kinds = [usable[(left > STILL_TO_GO) & chosen] for chosen in (phases[usable] == 'push', (phases[usable] != 'push') & (ahead < BEFORE_STROKE_S))]
+        kinds = [ticks for ticks in kinds if len(ticks)]
+        if not kinds:
+            raise ValueError('no moment near a push')
+        usable = kinds[rng.integers(len(kinds))]
+    sideways, up = (PUSH_SHIFT_MM, (0., UP_MM[1])) if near_push else (SHIFT_MM, UP_MM)
     for _ in range(20):
         tick = int(rng.choice(usable))
         late, shift = moment_of(recording, tick), 0.
         if shifted:
-            angle, shift = rng.uniform(0, 2 * math.pi), rng.uniform(*SHIFT_MM)
+            angle, shift = rng.uniform(0, 2 * math.pi), rng.uniform(*sideways)
             joints = recording['requested_joint_targets_rad'][tick - 1]
-            moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, rng.uniform(*UP_MM)]) / 1e3)
+            moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, rng.uniform(*up)]) / 1e3)
             if moved is None:
                 continue
             late['joint_offset'] = [*(moved - joints[:5]).tolist(), 0.]
@@ -199,7 +212,7 @@ def recorded_state(args, arm, name, seed, rng):
         if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
             raise ValueError('touched a piece on the way')
     else:
-        trial, late, shift = stand(arm, recording, rng, args.near_goal)
+        trial, late, shift = stand(arm, recording, rng, args.near_goal, args.near_push)
     recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
     state = dict(id=f"{recording.doc['pile_id']}-{hashlib.sha256(f'{name} {tick} {late}'.encode()).hexdigest()[:10]}", recording=name, late=late, tick=tick, policy_from_tick=tick, shift_mm=shift,
                  seed=seed, weights=dict(name='recording'), source_state='recording')
@@ -304,6 +317,8 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     if args.answers < 4 and not args.own_only and not args.near_goal:  # With room for few answers, each state gives other ones.
         first = int(bool(listed) and listed[0][1][0][3] == 'own')
         listed[first:] = [listed[first + i] for i in rng.permutation(len(listed) - first)]
+    if args.near_push:  # The same piece to another goal comes before other pieces, two of which are enough.
+        listed = [(min(wanted, 2), rows) for wanted, rows in sorted(listed, key=lambda group: not group[1] or ('own', 'other goal', 'other target').index(group[1][0][3]))]
     room, began = args.answers, time.time()
     for wanted, choices in listed:
         for choice in choices:
@@ -424,6 +439,7 @@ def main():
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
     parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
+    parser.add_argument('--near-push', action='store_true', help='states of push recordings during a stroke or shortly before one')
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
@@ -436,6 +452,8 @@ def main():
         parser.error('--validation takes its states from recordings')
     if args.near_goal and (args.starts or not args.attempts and args.from_commands != ['place']):
         parser.error('--near-goal needs --attempts or --from-commands place')
+    if args.near_push and (args.starts or args.attempts or args.near_goal or args.from_commands != ['push'] or args.commands != ['push']):
+        parser.error('--near-push needs --from-commands push --commands push, and recordings')
     if bool(args.unlike) != bool(args.near_goal and args.attempts):
         parser.error('--unlike belongs to --near-goal with --attempts')
     for name in ('states', 'trajectories'):
