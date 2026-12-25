@@ -38,6 +38,7 @@ RELEASE_STILL = .005  # The same for a hand that has come to rest there: frictio
 SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SLANT_OFF, SLANT_LEAST, SLANT_PER, SINKS = .0165, .006, .4, .008  # Metres that a piece may be off its goal to be steered there on the way down, the height needed for that (so much, and so much more for each metre off), and metres a second that the hand must be sinking.
+ASIDE_S = .25, 18.  # Seconds in which that is put right, and more for each metre off.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 AT_EDGE = .025  # Metres from the hand to the nearest edge of a piece that it is about to push.
 UPRIGHT = math.radians(12)
@@ -315,6 +316,8 @@ def shortest(plans, make, act):
 # --- place ----------------------------------------------------------------------------------------------------------
 
 class Place(Going):
+    not_steered, steered = 'it does not carry the piece down', False  # Until ``carry`` has decided.
+
     def fit(self, obstacles, option, joints, as_recorded=False):
         """Only grasps with which the goal can be reached."""
         grasp = super().fit(obstacles, option, joints, as_recorded)
@@ -391,8 +394,10 @@ class Place(Going):
         """The orders to the table along ``down``, which begins above the goal. It sinks from the first moment, as in recordings; what the hand is off is put right meanwhile."""
         seconds, aside = max(.5, 2 * math.sqrt(len(down) * .002 / .05)), self.recorder.request - down[0]
         way = follow([down[0], *down], self.speed, seconds)
-        u = np.minimum(1., np.arange(1, len(way) + 1) * DT / (.6 * seconds))
-        return way + np.outer(1 - u ** 3 * (10 - 15 * u + 6 * u * u), aside)
+        off = np.linalg.norm(self.demo.resting_centre()[:2] - np.asarray(self.trial.goal, float))
+        aside_s = min(.6 * len(way) * DT, ASIDE_S[0] + ASIDE_S[1] * off)  # Early: a policy that carries out half a second must not be low and still off.
+        u = np.minimum(1., np.arange(1, len(way) + 1) * DT / aside_s)
+        return np.clip(way + np.outer(1 - u ** 3 * (10 - 15 * u + 6 * u * u), aside), self.trial.limits[:, 0], self.trial.limits[:, 1])
 
     def slants(self, down):
         """Why a piece that is a little off its goal cannot be steered there while it goes on down, but has to stop above the goal first. None if it can."""
@@ -404,7 +409,7 @@ class Place(Going):
         if off > SLANT_OFF or height < SLANT_LEAST + SLANT_PER * off:
             return 'too little height for that distance'
         site = arm.site(np.asarray(demo.world.joints(), float))
-        in_hand, way = (demo.points() - site[:3]) @ rotation(site[3:]), np.clip(self.way_down(down), self.trial.limits[:, 0], self.trial.limits[:, 1])
+        in_hand, way = (demo.points() - site[:3]) @ rotation(site[3:]), self.way_down(down)
         shown = way[np.unique(np.linspace(0, len(way) - 1, 25).astype(int))]
         sites = [arm.site(q) for q in shown]
         pieces = [in_hand @ rotation(there[3:]).T + there[:3] for there in sites]
@@ -420,6 +425,7 @@ class Place(Going):
         trivial = not rise and np.abs(way[-1] - way[0]).max() < .02
         over = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)) < OVER_GOAL
         self.not_steered = None if (over or trivial) and not rise else 'it has to rise' if rise else self.slants(down)  # Why it does not go down from the first moment.
+        self.steered = self.not_steered is None
         if self.not_steered:
             recorder.phase = 'transport'
             self.play(way)

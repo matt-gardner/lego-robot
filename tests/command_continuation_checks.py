@@ -120,7 +120,7 @@ def sinking(arm, seconds=.7, aside=.008):
     return act
 
 
-@pytest.mark.parametrize('off', [(-.009, 0.), (.012, 0.), (0., -.01), (.006, .012)])
+@pytest.mark.parametrize('off', [(-.009, 0.), (.012, 0.), (0., -.01), (.006, -.012)])
 def test_a_sinking_piece_a_little_off_its_goal_is_steered_there_on_the_way_down(arm, off):
     where = {}
 
@@ -140,7 +140,7 @@ def test_a_sinking_piece_a_little_off_its_goal_is_steered_there_on_the_way_down(
 
 
 def test_a_standing_hand_still_goes_over_the_goal_first(arm):
-    report, going = tried('place', arm, hand(arm, .19, .01, .05), [.21, 0.], before=grip(arm, .03), pressed=True, lifted=True)[-1]
+    report, going = tried('place', arm, hand(arm, .19, .01, .05), [.2, -.012], before=grip(arm, .03), pressed=True, lifted=True)[-1]
     assert report['success'] and not going.steered and 'transport' in going.recorder.tick_phase[going.from_tick:]
 
 
