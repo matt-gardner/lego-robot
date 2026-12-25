@@ -38,7 +38,7 @@ from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import Slot
 from so101.grasp_continuation import LEVER, aim, arm_touches, both_jaws_press, move_hand, shut, turn_between
 from so101.other_targets import ANGLE, APART, directions
-from so101.policy_trial import PolicyTrial
+from so101.policy_trial import PolicyTrial, next_frame_tick
 from so101.sft_view import SftView, current, upcoming_piles
 from so101.trajectory_data import BOX_GOAL, load_trajectory, save_trajectory
 
@@ -168,20 +168,36 @@ def keep(args, recording, going, row, state):
         engine=dict(version=sys.modules['legophys'].__version__, commit=demo_recorder.ENGINES[ENGINE_SHA256]['commit'], native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS),
         outcome={key: value for key, value in last.items() if key.endswith(('_mm', '_ticks', '_share', '_pixels', '_centre', '_deg')) or key in ('strokes', 'lifts', 'ends')},
         correction=dict(**({'use': 'evaluation only'} if args.validation else {}), attempt=state['id'], decision=state.get('decision', row['variant']), decision_tick=tick, policy_from_tick=state['policy_from_tick'], recording=state['recording'], late=state['late'],
-                        weights=state['weights'], **{key: state[key] for key in ('source_state', 'policy') if key in state}, variant=row['variant'],
+                        weights=state['weights'], **{key: state[key] for key in ('source_state', 'policy', 'made') if key in state}, variant=row['variant'],
                         kind=last['kind'], tries=row['tries'],        state_repeats=True, stuck=row['stuck'], order_ahead=row['order_ahead'], spreads=row['spreads'], moment=row['moment'], stage=row['stage'], differs=row['differs'], shift_mm=state['shift_mm'],
                         same_state=dict(id=state['id'], original_target=state['own'][1], original_command=state['own'][0], original_goal=state['own'][2], target_pixels=row['target_pixels'])))
     return str(save_trajectory(args.out / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
 
 def recorded_state(args, arm, name, seed, rng):
-    """A moment of a training recording, as ``explore`` takes it."""
+    """A moment of a training recording, as ``explore`` takes it. With ``--starts`` the moment is given, and the hand may first come to rest there."""
+    start = None
+    if args.starts:
+        start = next(row for row in json.loads(args.starts.read_text()) if row['name'] == name)
+        name = start['recording']
     recording = load_trajectory(args.data / 'trajectories' / name)
-    trial, late, shift = stand(arm, recording, rng)
+    if start:
+        late, shift = start['late'], start['shift_mm']
+        trial = PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+        rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + start['hold_frames'])
+        while len(trial.demo.recorder.requested) < rest:
+            trial._tick(trial.demo.recorder.request)
+        if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
+            raise ValueError('touched a piece on the way')
+    else:
+        trial, late, shift = stand(arm, recording, rng)
     recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
     state = dict(id=f"{recording.doc['pile_id']}-{hashlib.sha256(f'{name} {tick} {late}'.encode()).hexdigest()[:10]}", recording=name, late=late, tick=tick, policy_from_tick=tick, shift_mm=shift,
                  seed=seed, weights=dict(name='recording'), source_state='recording')
     ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(late.get('joint_offset', np.zeros(6)))
+    if start:
+        state.update(id=f"rec-{recording.doc['recording_id']}-{start['name']}-{tick}", made=start['made'], moment='hovering')
+        ahead = np.repeat(recorder.request[None], 50, 0)
 
     def repeats(again):
         for _ in range(100):
@@ -266,7 +282,7 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     pressed, lifted = mine and state['pressed'], mine and state['lifted']
     gap = float(np.linalg.norm(scene.clouds[target] - hand, axis=1).min())
     stage = 'holding' if lifted else 'gripped' if pressed else 'touching' if target in touched else 'touching others' if touched else 'near' if gap < NEAR else 'on the way'
-    row = dict(variant=number, command=phrase, target=target, goal=goal, differs=differs, stage=stage, moment='early' if stage == 'on the way' else 'late', target_pixels=int(pixels[target]),
+    row = dict(variant=number, command=phrase, target=target, goal=goal, differs=differs, stage=stage, moment=state.get('moment') or ('early' if stage == 'on the way' else 'late'), target_pixels=int(pixels[target]),
                reach_m=float(np.hypot(*centre[:2])), azimuth_rad=math.atan2(centre[1], centre[0]), tries=[])
     toward, going = aim(arm, ahead) if differs == 'own' and phrase in ('grasp', 'place') else None, None
     demo_recorder.ATTEMPT_LIMIT = TRY_S
@@ -327,6 +343,7 @@ def main():
     parser.add_argument('--from-commands', nargs='+', choices=COMMANDS, default=list(COMMANDS), help='recordings to take states from')
     parser.add_argument('--own-only', action='store_true', help='only go on with the recording\'s own command')
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
+    parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
@@ -344,6 +361,13 @@ def main():
     if args.attempts:
         lines = [json.loads(line) for line in (args.attempts / 'attempts.jsonl').read_text().splitlines()]
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]
+    elif args.starts:
+        piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 1000, 0, list(COMMANDS), args.validation)}, {}
+        for row in json.loads(args.starts.read_text()):
+            shown.setdefault(row['recording'].split('/')[0], []).append(row['name'])
+        if wrong := set(shown) - piles:
+            parser.error(f'piles of the other kind: {sorted(wrong)}')
+        jobs = [(args, name, args.seed) for names in itertools.zip_longest(*shown.values()) for name in names if name]  # One of each pile, then a second.
     else:
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=6) as pool:
