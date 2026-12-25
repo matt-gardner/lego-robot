@@ -37,6 +37,7 @@ RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little
 RELEASE_STILL = .005  # The same for a hand that has come to rest there: friction keeps it some millimetres above where it is told to be, and to be told again changes nothing.
 SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
+SLANT_OFF, SLANT_LEAST, SLANT_PER, SINKS = .0165, .006, .4, .008  # Metres that a piece may be off its goal to be steered there on the way down, the height needed for that (so much, and so much more for each metre off), and metres a second that the hand must be sinking.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 AT_EDGE = .025  # Metres from the hand to the nearest edge of a piece that it is about to push.
 UPRIGHT = math.radians(12)
@@ -386,6 +387,31 @@ class Place(Going):
             raise planner.NoPlan(why)
         return found
 
+    def way_down(self, down):
+        """The orders to the table along ``down``, which begins above the goal. It sinks from the first moment, as in recordings; what the hand is off is put right meanwhile."""
+        seconds, aside = max(.5, 2 * math.sqrt(len(down) * .002 / .05)), self.recorder.request - down[0]
+        way = follow([down[0], *down], self.speed, seconds)
+        u = np.minimum(1., np.arange(1, len(way) + 1) * DT / (.6 * seconds))
+        return way + np.outer(1 - u ** 3 * (10 - 15 * u + 6 * u * u), aside)
+
+    def slants(self, down):
+        """Why a piece that is a little off its goal cannot be steered there while it goes on down, but has to stop above the goal first. None if it can."""
+        arm, demo = self.arm, self.demo
+        off, height = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)), len(down) * .002
+        hands = [arm.site(q)[2] for q in (self.recorder.q[-1], self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))])]
+        if (hands[1] - hands[0]) / .05 < SINKS:
+            return 'the hand does not sink'
+        if off > SLANT_OFF or height < SLANT_LEAST + SLANT_PER * off:
+            return 'too little height for that distance'
+        site = arm.site(np.asarray(demo.world.joints(), float))
+        in_hand, way = (demo.points() - site[:3]) @ rotation(site[3:]), np.clip(self.way_down(down), self.trial.limits[:, 0], self.trial.limits[:, 1])
+        shown = way[np.unique(np.linspace(0, len(way) - 1, 25).astype(int))]
+        sites = [arm.site(q) for q in shown]
+        pieces = [in_hand @ rotation(there[3:]).T + there[:3] for there in sites]
+        if any(arm.hits(q, self.others, touch=True) for q in shown) or min(self.others.query(piece)[0].min() for piece in pieces) < PIECE_ROOM:
+            return 'a piece is in the slanted way'
+        return None if arm.camera_clear([*shown], self.others) else 'camera would pass through a piece'
+
     def carry(self, plan=None):
         recorder, demo = self.recorder, self.demo
         rise, way, down, heading = plan or self.carries()[0]
@@ -393,7 +419,8 @@ class Place(Going):
         height = len(down) * .002
         trivial = not rise and np.abs(way[-1] - way[0]).max() < .02
         over = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)) < OVER_GOAL
-        if not (over and not rise) and not trivial:
+        self.not_steered = None if (over or trivial) and not rise else 'it has to rise' if rise else self.slants(down)  # Why it does not go down from the first moment.
+        if self.not_steered:
             recorder.phase = 'transport'
             self.play(way)
             recorder.hold(.3)
@@ -404,10 +431,7 @@ class Place(Going):
         def lower(stop):
             if not down:
                 return stop()
-            seconds, aside = max(.5, 2 * math.sqrt(height / .05)), recorder.request - down[0]
-            way = follow([down[0], *down], self.speed, seconds)  # Sinks from the first moment, as in recordings; what the hand is off is put right meanwhile.
-            u = np.minimum(1., np.arange(1, len(way) + 1) * DT / (.6 * seconds))
-            for recorder.request in way + np.outer(1 - u ** 3 * (10 - 15 * u + 6 * u * u), aside):
+            for recorder.request in self.way_down(down):
                 recorder.tick()
                 if stop():
                     return True

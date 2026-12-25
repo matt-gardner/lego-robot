@@ -108,6 +108,42 @@ def test_a_held_piece_is_carried_on_without_letting_go(arm, lift):
     assert (told[going.from_tick:][phases == 'transport'][:, 5] <= CLOSED + 1e-6).all()
 
 
+def sinking(arm, seconds=.7, aside=.008):
+    """Take hold, lift, and then be on the way down again while drifting aside, broken off in the middle."""
+    def act(episode):
+        grip(arm, .045)(episode)
+        recorder = episode.demo.recorder
+        begin = recorder.request.copy()
+        end = np.r_[grasping.move_hand(arm, begin, (aside, 0, -.04)), CLOSED]
+        for recorder.request in grasping.smooth_way([begin, end], np.zeros(6), [1.6])[:round(seconds / DT)]:
+            recorder.tick()
+    return act
+
+
+@pytest.mark.parametrize('off', [(-.009, 0.), (.012, 0.), (0., -.01), (.006, .012)])
+def test_a_sinking_piece_a_little_off_its_goal_is_steered_there_on_the_way_down(arm, off):
+    where = {}
+
+    def before(episode):
+        sinking(arm)(episode)
+        where.update(centre=episode.demo.resting_centre())
+    tried('place', arm, hand(arm, .19, .01, .05), [.2, 0.], before=before, pressed=True, lifted=True)
+    goal = where['centre'][:2] + off
+    report, going = tried('place', arm, hand(arm, .19, .01, .05), goal.tolist(), before=before, pressed=True, lifted=True)[-1]
+    assert report['success'] and going.steered and report['goal_error_mm'] < 5
+    recorder = going.recorder
+    assert 'transport' not in recorder.tick_phase[going.from_tick:]
+    first, soon = (arm.site(recorder.q[going.from_tick + ticks])[:3] for ticks in (0, 250))
+    left = np.linalg.norm(off) - (soon[:2] - first[:2]) @ np.asarray(off) / np.linalg.norm(off)
+    assert soon[2] < first[2] - .004 and left < .7 * np.linalg.norm(off)  # Lower and nearer after the half second that a policy carries out.
+    assert np.diff([arm.site(q)[2] for q in recorder.q[going.from_tick:going.from_tick + 500:25]]).max() < .0005
+
+
+def test_a_standing_hand_still_goes_over_the_goal_first(arm):
+    report, going = tried('place', arm, hand(arm, .19, .01, .05), [.21, 0.], before=grip(arm, .03), pressed=True, lifted=True)[-1]
+    assert report['success'] and not going.steered and 'transport' in going.recorder.tick_phase[going.from_tick:]
+
+
 def test_a_piece_already_at_its_goal_is_let_go_at_once(arm):
     def rests(episode):
         grip(arm, 0.)(episode)
