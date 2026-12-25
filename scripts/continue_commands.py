@@ -96,7 +96,7 @@ def draw_states(data, count, seed, commands, validation=False):
     return found
 
 
-def stand(arm, recording, rng):
+def stand(arm, recording, rng, near_goal=None):
     """An episode at a random moment of the recording, perhaps with the hand shifted. Returns it with ``late`` and the shift in millimetres."""
     ticks, phases = recording.observation_ticks, recording['tick_phase']
     settled = int(np.flatnonzero(phases != 'settle')[0])
@@ -104,8 +104,12 @@ def stand(arm, recording, rng):
     ends = int(done[0]) if len(done) else len(phases)
     if recording.command['phrase'] in ('place', 'push'):  # After its last stroke or letting go, nothing is left to do.
         ends = int(np.flatnonzero(np.isin(phases, ('push', 'release')))[-1]) + 50
-    shifted = rng.random() < SHIFTED
+    shifted = rng.random() < SHIFTED or bool(near_goal)
     usable = ticks[(ticks > max(settled, 300) + (BLEND if shifted else 0)) & (ticks < ends - 50)]
+    if near_goal:  # A piece held up near its goal, moved off by the shift: what is left is to put it right and set it down.
+        usable = usable[goal_moments(recording.folder / 'motion.npz', recording, usable, near_goal / 1e3)[0]]
+        if not len(usable):
+            raise ValueError('the piece is never held up near its goal')
     for _ in range(20):
         tick = int(rng.choice(usable))
         late, shift = moment_of(recording, tick), 0.
@@ -195,7 +199,7 @@ def recorded_state(args, arm, name, seed, rng):
         if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
             raise ValueError('touched a piece on the way')
     else:
-        trial, late, shift = stand(arm, recording, rng)
+        trial, late, shift = stand(arm, recording, rng, args.near_goal)
     recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
     state = dict(id=f"{recording.doc['pile_id']}-{hashlib.sha256(f'{name} {tick} {late}'.encode()).hexdigest()[:10]}", recording=name, late=late, tick=tick, policy_from_tick=tick, shift_mm=shift,
                  seed=seed, weights=dict(name='recording'), source_state='recording')
@@ -419,7 +423,7 @@ def main():
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
-    parser.add_argument('--near-goal', type=float, help='with --attempts: only failed places, from when the piece is this close to its goal in millimetres: two thirds held up, one third set down and let go')
+    parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
@@ -430,8 +434,10 @@ def main():
         parser.error('training and evaluation states must not share a folder')
     if args.validation and args.attempts:
         parser.error('--validation takes its states from recordings')
-    if bool(args.near_goal) != bool(args.unlike) or args.near_goal and not args.attempts:
-        parser.error('--near-goal needs --attempts and --unlike')
+    if args.near_goal and (args.starts or not args.attempts and args.from_commands != ['place']):
+        parser.error('--near-goal needs --attempts or --from-commands place')
+    if bool(args.unlike) != bool(args.near_goal and args.attempts):
+        parser.error('--unlike belongs to --near-goal with --attempts')
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):  # Readers look for them beside the recordings.
