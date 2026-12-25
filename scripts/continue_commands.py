@@ -228,7 +228,7 @@ def goal_moments(path, recording, ticks, within):
 def used_decisions(out, name, seed):
     """The decisions of this attempt that the set ``out`` has already."""
     path = out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
-    return {state['decision'] for state in json.loads(path.read_text())['states']}
+    return {state['decision'] for state in json.loads(path.read_text())['states']} if path.exists() else set()
 
 
 def policy_states(args, arm, name, seed, rng):
@@ -420,7 +420,7 @@ def main():
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
     parser.add_argument('--near-goal', type=float, help='with --attempts: only failed places, from when the piece is this close to its goal in millimetres: two thirds held up, one third set down and let go')
-    parser.add_argument('--unlike', type=Path, help='with --near-goal: the set made from the same attempts without it; its decisions are not taken again, and attempts it lacks wait')
+    parser.add_argument('--unlike', type=Path, help='with --near-goal: the set made from the same attempts without it; its decisions are not taken again')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
     args = parser.parse_args()
@@ -441,7 +441,7 @@ def main():
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]
         if args.near_goal:
             failed = {f"{args.attempts}/{line['attempt']}" for line in lines if line['command'] == 'place' and not line['success']}
-            jobs = [job for job in jobs if job[1] in failed and state_file(argparse.Namespace(out=args.unlike), *job[1:]).exists()]
+            jobs = [job for job in jobs if job[1] in failed]
     elif args.starts:
         piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 1000, 0, list(COMMANDS), args.validation)}, {}
         for row in json.loads(args.starts.read_text()):

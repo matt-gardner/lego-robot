@@ -1,0 +1,70 @@
+"""Put what continue_commands.py has finished so far, from several of its folders, into one set that no longer changes.
+
+usage: publish_continuations.py DATA TO SET...
+
+A recording counts once its state's result is written, so the SETs may still be growing. TO is made anew and must not exist:
+TO/trajectories links to the recordings, TO/COMMAND.txt lists their folders, and TO/summary.json counts them. Recordings
+on validation or reserved piles, or marked "evaluation only", stop everything.
+"""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import sys
+
+from collect_trajectories import reserved_piles
+
+
+def finished(folder):
+    """``(state, row)`` of every recording that a written result names and that is still there."""
+    for path in sorted((folder / 'states').glob('*.json')):
+        result = json.loads(path.read_text())
+        if result.get('validation'):
+            raise SystemExit(f'evaluation states in {folder}')
+        for state in result['states']:
+            for row in state['rows']:
+                if row.get('saved') and (Path(row['saved']) / 'trajectory.json').exists():
+                    yield state, row
+
+
+def gather(sets, names, hashes):
+    """``{(pile, trajectory): (set, state id, row)}``. The same recording from two sets counts once."""
+    found = {}
+    for folder in sets:
+        for state, row in finished(folder):
+            place = Path(row['saved'])
+            doc = json.loads((place / 'trajectory.json').read_text())
+            if doc['pile_id'] in names or doc['pile_sha256'] in hashes or doc['correction'].get('use'):
+                raise SystemExit(f'not for training: {place}')
+            if not doc['success'] or doc['command']['phrase'] != row['command'] or doc['trajectory_id'] != place.name:
+                raise SystemExit(f'the recording and its result differ: {place}')
+            found.setdefault((doc['pile_id'], place.name), (folder.name, state['id'], row))
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('to', type=Path)
+    parser.add_argument('sets', type=Path, nargs='+')
+    args = parser.parse_args()
+    found = gather(args.sets, *reserved_piles(args.data))
+    args.to.mkdir()
+    for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
+        (args.to / name).symlink_to(os.path.relpath(args.data / name, args.to))
+    for (pile, trajectory), (_, _, row) in found.items():
+        link = args.to / 'trajectories' / pile / trajectory
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(os.path.relpath(row['saved'], link.parent))
+    lists = {command: [row['saved'] for _, _, row in found.values() if row['command'] == command] for command in ('view', 'place', 'push', 'grasp')}
+    for command, places in lists.items():
+        (args.to / f'{command}.txt').write_text(''.join(f'{place}\n' for place in places))
+    summary = dict(recordings=len(found), commands={command: len(places) for command, places in lists.items()}, piles=len({pile for pile, _ in found}),
+                   states=len({state for _, state, _ in found.values()}), sets=dict(Counter(name for name, _, _ in found.values())))
+    (args.to / 'summary.json').write_text(json.dumps(summary, indent=1) + '\n')
+    print(json.dumps(summary))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
