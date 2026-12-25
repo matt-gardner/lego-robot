@@ -42,6 +42,7 @@ ASIDE_S = .25, 18.  # Seconds in which that is put right, and more for each metr
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
 AT_EDGE = .025  # Metres from the hand to the nearest edge of a piece that it is about to push.
 UPRIGHT = math.radians(12)
+REST_OFF = .010  # Metres. A hand that rests with the piece this near to over its goal goes down at once and steers it there on the way.
 SLANT = math.radians(3)  # A stroke that leads farther past the goal than this goes round something.
 TRIES, WINNERS = 6, 2  # Ways carried out at most, and how many must work before the shortest of them is taken.
 ENDED = ('retract', 'rest', 'view', 'hold')  # Phases after the work is done.
@@ -155,6 +156,7 @@ class Going(grasping.Early):
         self.others = cKDTree(others)
         self.pieces = cKDTree(np.vstack([others, self.demo.scene.clouds[self.demo.target]]))
         self.rests = self.stands and self.ramps is not grasping.EARLY  # ``stands`` also covers a free hand under way, which gets going at once as well. Letting go asks whether it really rests.
+        self.hangs = self.rests and self.held()  # The piece was in the resting hand already when this began.
 
     @classmethod
     def ready(cls, *args, **kwargs):
@@ -394,7 +396,11 @@ class Place(Going):
     def way_down(self, down):
         """The orders to the table along ``down``, which begins above the goal. It sinks from the first moment, as in recordings; what the hand is off is put right meanwhile."""
         seconds, aside = max(.5, 2 * math.sqrt(len(down) * .002 / .05)), self.recorder.request - down[0]
-        way = follow([down[0], *down], self.speed, seconds)
+        if self.hangs and len(down) > 1:  # At the greatest speed that this way has anyhow, but at once: a policy that carries out half a second of a soft start hangs there for ever.
+            peak = grasping.PEAK[0], 1.875 * len(down) * .002 / seconds
+            way = quick_way(self.arm, np.asarray(down, float), self.speed, np.full(len(down) - 1, seconds / (len(down) - 1)), peak=peak, ramps=grasping.EARLY)
+        else:
+            way = follow([down[0], *down], self.speed, seconds)
         off = np.linalg.norm(self.demo.resting_centre()[:2] - np.asarray(self.trial.goal, float))
         aside_s = min(.6 * len(way) * DT, ASIDE_S[0] + ASIDE_S[1] * off)  # Early: a policy that carries out half a second must not be low and still off.
         u = np.minimum(1., np.arange(1, len(way) + 1) * DT / aside_s)
@@ -405,7 +411,7 @@ class Place(Going):
         arm, demo = self.arm, self.demo
         off, height = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)), len(down) * .002
         hands = [arm.site(q)[2] for q in (self.recorder.q[-1], self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))])]
-        if (hands[1] - hands[0]) / .05 < SINKS:
+        if (hands[1] - hands[0]) / .05 < SINKS and not (self.hangs and off <= REST_OFF):
             return 'the hand does not sink'
         if off > SLANT_OFF or height < SLANT_LEAST + SLANT_PER * off:
             return 'too little height for that distance'

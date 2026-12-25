@@ -139,8 +139,8 @@ def test_a_sinking_piece_a_little_off_its_goal_is_steered_there_on_the_way_down(
     assert np.diff([arm.site(q)[2] for q in recorder.q[going.from_tick:going.from_tick + 500:25]]).max() < .0005
 
 
-def test_a_standing_hand_still_goes_over_the_goal_first(arm):
-    report, going = tried('place', arm, hand(arm, .19, .01, .05), [.2, -.012], before=grip(arm, .03), pressed=True, lifted=True)[-1]
+def test_a_standing_hand_farther_off_still_goes_over_the_goal_first(arm):
+    report, going = tried('place', arm, hand(arm, .19, .01, .05), [.2, -.02], before=grip(arm, .03), pressed=True, lifted=True)[-1]
     assert report['success'] and not going.steered and 'transport' in going.recorder.tick_phase[going.from_tick:]
 
 
@@ -164,6 +164,22 @@ def test_a_piece_not_yet_held_is_grasped_and_then_placed(arm):
 def test_a_piece_held_in_the_air_is_never_dropped_to_grasp_it_again(arm):
     everything = tried('place', arm, hand(arm, .19, .01, .05), [.6, 0.], before=grip(arm, .03), pressed=True, lifted=True)
     assert [report['kind'] for report, _ in everything] == ['carry'] and everything[0][0]['no_plan']
+
+
+def test_a_piece_held_still_over_its_goal_goes_down_at_once(arm):
+    where = {}
+
+    def still(episode):
+        grip(arm, .03)(episode)
+        episode.demo.recorder.hold(1.)
+        where.update(centre=episode.demo.resting_centre())
+    tried('place', arm, hand(arm, .19, .01, .05), [.2, 0.], before=still, pressed=True, lifted=True)
+    for off in (.001, .008):  # The second one is steered to its goal on the way down.
+        goal = where['centre'][:2] - [0., off]
+        report, going = tried('place', arm, hand(arm, .19, .01, .05), goal.tolist(), before=still, pressed=True, lifted=True)[-1]
+        assert report['success'] and report['kind'] == 'carry' and going.rests and going.steered, report
+        heights = [arm.site(q)[2] for q in going.recorder.q[going.from_tick:going.from_tick + 251:250]]
+        assert heights[0] - heights[1] > .008, heights
 
 
 TILES = [[.2, 0., FLAT_REST, *FLAT], [.2, .12, FLAT_REST, *FLAT]]
