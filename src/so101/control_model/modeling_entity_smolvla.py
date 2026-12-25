@@ -140,9 +140,6 @@ CAMERA_ON_GRIPPER = (
     (0.009603976089842838, -0.8366046330269248, -0.5477229697950858),
     (0.0003831746353443875, 0.5477512703026527, -0.8366411411465656),
 )
-# The new weights start at zero and AdamW moves each by about the learning rate per step, so the size of the input says how
-# much it can matter after so many steps. Ten times is as if this one layer learned ten times as fast.
-LIE_SCALE = 10.
 # Share of the foreshortening undone. Over bricks and plates of 8 to 32 mm under hands that lean and stand beside them, 0.7 reads
 # the long side to 2-6 degrees (median; a tenth is worse than 6-17) and favours no direction much for square ones.
 STRETCH = .7
@@ -196,6 +193,9 @@ class EntityModelConfig:
     hideable_past: bool = False
     # How the piece lies between the jaws, once more at a readable size (``lie_between_jaws``): nothing the box does not hold.
     lie_input: bool = False
+    # What its two numbers are multiplied by. The new weights start at zero and AdamW moves each by about the learning rate per
+    # step, so this says how much they can matter after so many steps: 10 is as if this layer learned ten times as fast.
+    lie_scale: float = 10.
 
     def __post_init__(self) -> None:
         if self.motion_inputs is not None:
@@ -206,7 +206,7 @@ class EntityModelConfig:
                 values = torch.tensor(self.motion_inputs[name], dtype=torch.float64)
                 if values.shape != (6,) or not values.isfinite().all() or name.endswith("std") and not (values > 0).all():
                     raise ValueError(f"Invalid motion input statistics: {name}")
-        if self.max_entities <= 0 or self.history_steps <= 0 or self.role_token_length <= 0:
+        if self.max_entities <= 0 or self.history_steps <= 0 or self.role_token_length <= 0 or not 0 < self.lie_scale < 1e4:
             raise ValueError("Entity model dimensions must be positive")
         if type(self.current_grasp_prediction) is not bool:
             raise ValueError("Current grasp prediction must be a boolean")
@@ -311,6 +311,9 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             # Also last, and starting at zero: until it is trained the model is the same as without it.
             self.entity_lie = nn.Linear(2, text_hidden, bias=False)
             nn.init.zeros_(self.entity_lie.weight)
+            # AdamW's steps do not depend on the size of a gradient, but clipping looks at the length of all of them together:
+            # multiplied by ``lie_scale`` this one alone would fill it and slow everything else down.
+            self.entity_lie.weight.register_hook(lambda gradient: gradient / entity_config.lie_scale)
 
     def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
         """Per history frame: last applied target minus measured joint, and joint change since the frame before.
@@ -380,7 +383,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         numeric_embeddings = self.entity_numeric_proj(numeric)
         if self.entity_config.lie_input and self.use_lie:
             known = (boxes[..., 2:3] > 0).to(self.entity_lie.weight.dtype)
-            numeric_embeddings = numeric_embeddings + self.entity_lie(LIE_SCALE * lie_between_jaws(boxes).to(known.dtype) * known).to(numeric_embeddings.dtype)
+            numeric_embeddings = numeric_embeddings + self.entity_lie(self.entity_config.lie_scale * lie_between_jaws(boxes).to(known.dtype) * known).to(numeric_embeddings.dtype)
         embeddings = self.entity_norm(roles + numeric_embeddings)
         return embeddings * entity_mask.unsqueeze(-1).to(dtype=embeddings.dtype)
 
@@ -882,6 +885,8 @@ def save_entity_checkpoint(
         config_data.pop("current_grasp_prediction")
     if entity_config.motion_inputs is None:
         config_data.pop("motion_inputs")
+    if not config_data["lie_input"]:
+        config_data.pop("lie_scale")
     for name in ("role_only_tracking", "hideable_past", "lie_input"):  # Older code can read a checkpoint without them.
         if not config_data[name]:
             config_data.pop(name)

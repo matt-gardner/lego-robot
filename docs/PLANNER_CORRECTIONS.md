@@ -51,12 +51,12 @@ A separate loader, because the main one makes passes without overlapping windows
 
 ## How the piece lies: `--lie-input`
 
-`stage_rolling_continuation.py --lie-input` gives a saved state one more input layer, `entity_lie`, from two numbers per piece: elongation times cosine and sine of twice the angle between the long side and the way the jaws close (`lie_between_jaws`).
+`stage_rolling_continuation.py --lie-input SCALE` gives a saved state one more input layer, `entity_lie`, from two numbers per piece: elongation times cosine and sine of twice the angle between the long side and the way the jaws close (`lie_between_jaws`).
 
 - **Nothing new is told.** Both numbers are computed from the nine numbers of `entity_box`, inside the model. Training, evaluation and the live server therefore need no other input, and live and recorded poses agree to 0.001.
 - **Why then.** In the nine numbers the outline is 20 to 40 times smaller than the position, and round one's weights do not use it: turning the outline by 90 degrees changed no plan.
 - **What to expect.** Jaws across the long side they show fit 82% of the long pieces (over 2:1) within 100 mm, but only 17% of the near-square ones. Those have to be seen in the picture.
-- **Start.** The layer starts at zero, so the first plans are exactly those of the parent. Its input is scaled by 10, as if this layer alone learned ten times as fast; its optimizer entry starts with the usual gradient size of the position numbers.
+- **Start.** The layer starts at zero, so the first plans are exactly those of the parent. `--lie-input 100` multiplies its input by 100, as if this layer alone learned a hundred times as fast; the number is kept in the checkpoint as `lie_scale`. Its gradient is divided by the same number: AdamW does not care, but otherwise it alone would fill the clipping and slow everything else (seen at 300: gradient length 5 became 29). In 20 trial steps on grasps it reached a tenth of the position's part in the piece token.
 - **What it is worth.** `policy.model.use_lie = False` runs the same weights without it.
 
 A checkpoint with this layer needs this code; older checkpoints load as before.
