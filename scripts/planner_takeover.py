@@ -22,6 +22,7 @@ import math
 import multiprocessing
 import os
 from pathlib import Path
+import shutil
 import sys
 import time
 import traceback
@@ -152,6 +153,7 @@ def keep_correction(args, attempt, trajectory, row, going, policy, first, target
         outcome={key: last[key] for key in ('slip_mm', 'supported_ticks', 'rise_mm', 'grip_share', 'drift_mm', 'camera_overlap_mm') if key in last},
         correction=dict(dict(attempt=attempt['name'], decision=row['decision'], decision_tick=tick, policy_from_tick=first, recording=attempt['recording'], late=attempt['late'],
                              weights=attempt.get('weights'), kind=row['kind'], tries=row['tries'], policy_plan_rad=policy.tolist(), state_repeats=bool(attempt.get('motion'))), **dict(more)))
+    shutil.rmtree(args.corrections / 'trajectories' / doc['pile_id'] / doc['trajectory_id'], ignore_errors=True)  # An interrupted run may have left the same motion with another list of tries.
     return str(save_trajectory(args.corrections / 'trajectories', doc, channels, piles=args.data / 'piles'))
 
 
