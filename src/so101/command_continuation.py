@@ -506,7 +506,8 @@ class Push(Going):
         left = aim - centre
         way = math.atan2(*left[::-1])
         ahead, side = np.array([math.cos(way), math.sin(way)]), np.array([-math.sin(way), math.cos(way)])
-        face = site[:2] + (rotation(site[3:]) @ planner.JAW_FACE)[:2]
+        face = arm.site(np.asarray(demo.world.joints(), float))
+        face = face[:2] + (rotation(face[3:]) @ planner.JAW_FACE)[:2]  # Of the real hand: while it pushes, its order runs some millimetres ahead into the piece.
         if joints[5] > CLOSED + .1 or tilt > UPRIGHT or not -.003 < site[2] - z < .006:
             return None
         facing = [way + quarter * math.pi / 2 for quarter in (1, -1)] if stroke is None else [stroke['heading']]
