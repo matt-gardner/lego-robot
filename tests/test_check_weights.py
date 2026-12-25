@@ -1,6 +1,11 @@
 import pytest
 
-from check_weights import fisher, sign
+from check_weights import fisher, from_rest, sign
+
+
+def test_from_rest():
+    assert all(map(from_rest, ('whole', 'push whole', 'push from rest')))
+    assert not any(map(from_rest, ('late', 'push near', 'grasp 1.5 s before')))
 
 
 def test_fisher():

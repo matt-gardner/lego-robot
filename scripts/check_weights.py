@@ -42,8 +42,13 @@ def places(rows):
             'places while lowering: middle, mm outward': float(np.median([row['out_last_held'] for row in down])) if down else None}
 
 
+def from_rest(kind):
+    """Folders name such attempts ``whole``, ``push whole`` or ``push from rest``."""
+    return 'whole' in kind or 'rest' in kind
+
+
 def pushes(rows):
-    rest, near = [row for row in rows if row['kind'] == 'whole'], [row for row in rows if row['kind'] != 'whole']
+    rest, near = [row for row in rows if from_rest(row['kind'])], [row for row in rows if not from_rest(row['kind'])]
     count = lambda some, good: [sum(bool(good(row)) for row in some), len(some)]
     short = [row['along'] / row['start_left'] for row in near if not row['success'] and row['along'] > STROKE]
     return {'pushes from rest: succeed': count(rest, lambda row: row['success']), 'pushes from rest: ever low, near and behind': count(rest, lambda row: row['in_place_s'] > 0),
