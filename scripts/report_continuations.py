@@ -30,7 +30,11 @@ def main():
     args = parser.parse_args()
     results = [json.loads(path.read_text()) for path in sorted((args.out / 'states').glob('*.json'))]
     states = [state for result in results for state in result['states']]
-    errors = Counter(result['error'][:90] for result in results if 'error' in result)
+    died = sum('died' in result for result in results)
+    errors = Counter(result['error'][:90] for result in results if 'error' in result and 'died' not in result)
+    named = {Path(row['saved']).resolve() for state in states for row in state['rows'] if row.get('saved')}
+    unnamed = sum(path.resolve() not in named for path in (args.out / 'trajectories').glob('*/*'))
+    print(f'process died: {died} starts without a result; recordings no result names (being made, or left by a killed process): {unnamed}')
     rows = [dict(row, pile=state['recording'].split('/')[0], state=state['id'], shift=state['shift_mm']) for state in states for row in state['rows']]
     print(f"{len(states)} states on {len({state['recording'].split('/')[0] for state in states})} piles; {len(rows)} commands asked; {sum(row['success'] for row in rows)} worked, {sum(bool(row.get('saved')) for row in rows)} of them saved; "
           f"left out {dict(Counter(row['left_out'] for row in rows if row.get('left_out')))}; from a stuck hand {sum(bool(row.get('stuck')) for row in rows)}; "

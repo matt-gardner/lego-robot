@@ -16,6 +16,7 @@ import itertools
 import json
 import math
 import multiprocessing
+from multiprocessing.pool import ThreadPool
 import os
 from pathlib import Path
 import sys
@@ -312,11 +313,52 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     return row
 
 
-def work(job):
+def state_file(args, name, seed):
+    return args.out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
+
+
+def tell(sender, function, job):
+    sender.send(function(job))
+
+
+def in_own_process(job, function=None, times=2):
+    """``work`` in a process of its own, again if that is killed, for example because memory ran out.
+
+    A multiprocessing.Pool would lose the job and wait for it for ever. What dies every time gets a result that says so, so
+    that it is counted apart from what the planner could not do.
+    """
     args, name, seed = job
-    path = args.out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
+    path, codes = state_file(args, name, seed), []
     if path.exists():
         return name, 'done before'
+    context = multiprocessing.get_context('spawn')
+    while len(codes) < times:
+        receiver, sender = context.Pipe(False)
+        process = context.Process(target=tell, args=(sender, function or work, job))
+        process.start()
+        sender.close()
+        try:
+            return receiver.recv()
+        except EOFError:
+            process.join()
+            codes.append(process.exitcode)
+            print(time.strftime('%H:%M:%S'), name, f'process died, exit code {process.exitcode}', flush=True)
+        finally:
+            receiver.close()
+            process.join()
+    write_result(path, dict(states=[], name=name, seed=seed, died=codes, error=f'process died {times} times', validation=args.validation))
+    return name, f'process died {times} times'
+
+
+def write_result(path, result):
+    partial = path.with_suffix('.partial')
+    partial.write_text(json.dumps(result))
+    partial.rename(path)
+
+
+def work(job):
+    args, name, seed = job
+    path = state_file(args, name, seed)
     began, states, words = time.time(), [], ''
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
@@ -329,9 +371,7 @@ def work(job):
     except Exception as error:
         result = dict(states=states, name=name, seed=seed, error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
         words += result['error']
-    partial = path.with_suffix('.partial')
-    partial.write_text(json.dumps(dict(result, validation=args.validation, seconds=time.time() - began)))
-    partial.rename(path)
+    write_result(path, dict(result, validation=args.validation, seconds=time.time() - began))
     return name, words
 
 
@@ -373,8 +413,8 @@ def main():
         jobs = [(args, name, args.seed) for names in itertools.zip_longest(*shown.values()) for name in names if name]  # One of each pile, then a second.
     else:
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
-    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=6) as pool:
-        for name, words in pool.imap_unordered(work, jobs, chunksize=1):
+    with ThreadPool(args.processes) as pool:
+        for name, words in pool.imap_unordered(in_own_process, jobs, chunksize=1):
             print(time.strftime('%H:%M:%S'), name, words, flush=True)
 
 
