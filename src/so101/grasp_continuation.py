@@ -42,6 +42,8 @@ PUSH_FREE = .002  # Metres the piece may be pushed along before that counts as e
 # and 1.5 s for the last 5 cm.
 APPROACH, DESCENT = (2.5, 1.9, .30), (1.5, .5, .05)
 LEAST_S, OPEN_S = .2, 1.  # For one leg of the way, and for each radian that the jaws open or narrow on a small move.
+PEAK = 1.875 * 1.9 / 2.5, 1.875 * .05 / 1.5  # Radians and metres a second: the most that recordings reach on their way from home and on their way down.
+QUICK, QUICK_SETTLE_S = (.15, .2), (.1, .2)  # Seconds to speed up and to brake on a quick way; and to wait and to take out the remaining error after it.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
@@ -49,7 +51,7 @@ LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways f
 STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to rest before going down: the highest within reach.
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
-STUCK, TRAILS_S, LET_UP_S = .008, .2, .3  # Metres and seconds that a free hand may be behind its order, and seconds to take an order back.
+STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 
@@ -251,13 +253,43 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
     return dict(site=site, up=lean[:, 2], heading=heading, pitch=pitch, at=at, grip=grip, lift=lift, meets=meets, opened=opened)
 
 
+def quick_way(arm, points, speed, seconds, least=0.):
+    """``smooth_way``'s path through ``points``, travelled so that a hand that stands gets going at once: it speeds up within
+    ``QUICK[0]`` s, goes on at the greatest speed that recordings have on their way down (or turn at), and brakes over ``QUICK[1]`` s.
+
+    A policy carries out the first half second of a plan and then sees where it is. With a soft start it is where it was, and
+    puts off the grasp again. ``seconds`` only share out the path between the points; the whole takes ``least`` at least.
+    """
+    path = np.vstack([points[0], smooth_way(points, np.zeros(len(points[0])), seconds)])
+    marks = np.unique(np.r_[np.arange(0, len(path), 5), len(path) - 1])
+    sites = np.array([arm.site(q)[:3] for q in path[marks]])
+    cost = np.maximum(np.abs(np.diff(path[marks], axis=0))[:, :5].max(1) / PEAK[0], np.linalg.norm(np.diff(sites, axis=0), axis=1) / PEAK[1])
+    gone = np.interp(np.arange(len(path)), marks, np.r_[0., np.cumsum(cost)])  # Seconds at full speed.
+    ramps = sum(QUICK) / 2
+    top = min(1., math.sqrt(gone[-1] / ramps)) if gone[-1] > 0 else 1.
+    up, brake = QUICK[0] * top, QUICK[1] * top
+    whole = max(gone[-1] / top + (up + brake) / 2, 1e-6)
+    count = max(1, round(max(whole, least, LEAST_S) / DT))
+    t = np.arange(0, count + 1) / count * whole
+    ease = lambda u: np.clip(u, 0., 1.) ** 2 * (3 - 2 * np.clip(u, 0., 1.))
+    pace = top * np.minimum(ease(t / up) if top else 1., ease((whole - t) / brake))
+    done = np.r_[0., np.cumsum((pace[1:] + pace[:-1]) / 2)]
+    done *= gone[-1] / max(done[-1], 1e-12)
+    keep = np.r_[True, np.diff(gone) > 0]
+    way = np.stack([np.interp(done, gone[keep], joint[keep]) for joint in path.T], 1)
+    way[-1] = points[-1]
+    now, fade = np.arange(0, count + 1) * DT, min(QUICK[1], count * DT)  # The speed the hand had dies away without moving where the way ends.
+    way += np.asarray(speed, float) * (now * np.clip(1 - now / fade, 0., 1.) ** 3)[:, None]
+    return way[1:]
+
+
 def leg_seconds(turn, move, last=True):
     """How long a leg of ``turn`` radians and ``move`` metres takes at the greatest speed of recordings: that of their way down for the last leg, else that of their way from home."""
     return max(LEAST_S, APPROACH[0] * max(turn / APPROACH[1], move / APPROACH[2]), DESCENT[0] * min(1., move / DESCENT[2]) if last else 0.)
 
 
-def way_to(arm, obstacles, grasp, joints, speed, limits):
-    """The smoothest free way from ``joints`` at ``speed`` to the grasp: straight, or else bending down to it from ever higher. None if all are blocked."""
+def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False):
+    """The smoothest free way from ``joints`` at ``speed`` to the grasp: straight, or else bending down to it from ever higher. None if all are blocked. ``quick`` for a hand that stands."""
     end, start = np.r_[grasp['at'], grasp['opened']], arm.site(joints)[:3]
     for height in HEIGHTS:
         points = [joints, end]
@@ -269,14 +301,15 @@ def way_to(arm, obstacles, grasp, joints, speed, limits):
         sites = [arm.site(q)[:3] for q in points]
         turns, moves = [np.abs(b - a)[:5].max() for a, b in zip(points, points[1:])], [np.linalg.norm(b - a) for a, b in zip(sites, sites[1:])]
         seconds = [leg_seconds(turn, move, last=i == len(turns) - 1) for i, (turn, move) in enumerate(zip(turns, moves))]
-        way = np.clip(smooth_way(points, speed, seconds), limits[:, 0], limits[:, 1])
+        way = quick_way(arm, points, speed, seconds, OPEN_S * abs(end[5] - joints[5])) if quick else smooth_way(points, speed, seconds)
+        way = np.clip(way, limits[:, 0], limits[:, 1])
         shown = way[::max(1, min(25, len(way) // 12))]
         if not any(blocked(arm, obstacles, q, start, sites[-1]) for q in shown) and arm.camera_clear(shown, obstacles.others):
             return way, height
     return None
 
 
-def small_way(arm, obstacles, grasp, joints, speed, limits, rise):
+def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
     """As ``way_to``, across with at most light touches, ``rise`` metres above the higher end. None if that is blocked.
 
     The rise is part of the way across. The jaws open within the first moments. What is touched at the start is left
@@ -295,9 +328,10 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise):
     lengths = np.array([np.linalg.norm(b[:3] - a[:3]) + LEVER * turn_between(a[3:], b[3:]) for a, b in zip(sites, sites[1:])])
     turns = [np.abs(b - a)[:5].max() for a, b in zip(points, points[1:])]
     share = np.maximum(np.maximum(turns, .02) / sum(turns) if sum(turns) > .02 else np.ones(len(turns)), .15)
-    seconds = max(OPEN_S * abs(end[5] - joints[5]), leg_seconds(sum(turns), sum(np.linalg.norm(b[:3] - a[:3]) for a, b in zip(sites, sites[1:]))))
-    way = smooth_way(points, speed, seconds * share / share.sum())
-    u = np.minimum(1., np.arange(1, len(way) + 1) * DT / min(.3, seconds / 2))
+    opening = OPEN_S * abs(end[5] - joints[5])
+    seconds = max(0. if quick else opening, leg_seconds(sum(turns), sum(np.linalg.norm(b[:3] - a[:3]) for a, b in zip(sites, sites[1:]))))
+    way = quick_way(arm, points, speed, seconds * share / share.sum(), opening) if quick else smooth_way(points, speed, seconds * share / share.sum())
+    u = np.minimum(1., np.arange(1, len(way) + 1) * DT / min(.3, len(way) * DT / 2))
     way[:, 5] = joints[5] + (end[5] - joints[5]) * u ** 3 * (10 - 15 * u + 6 * u * u)
     way = np.clip(way, limits[:, 0], limits[:, 1])
     shown = way[len(way) // 3::max(1, len(way) // 15)]
@@ -342,15 +376,25 @@ class Continuation:
         self.speed = (told[-1] - told[0]) / ((len(told) - 1) * DT) if len(told) > 1 else np.zeros(6)
         self.touches = arm_touches(self.recorder.world)
         self.stuck = is_stuck(self.recorder, self.arm)
+        now, before = (self.arm.site(q)[:3] for q in (self.recorder.q[-1], self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))]))
+        self.stands, self.ahead = bool(np.linalg.norm(now - before) / .05 < IN_PLACE[3]), np.zeros(6)
         self.pressed = pressed
 
-    def let_up(self):
-        """Stop pushing: bring the order back to where the hand really is, and plan from there."""
+    def let_up(self, meanwhile=False):
+        """Stop pushing: bring the order back to where the hand really is, and plan from there. ``meanwhile``: not before the way begins, but during its first moments."""
         if self.stuck:
-            recorder = self.recorder
-            recorder.move([np.r_[np.asarray(demo_joints(self.demo), float)[:5], recorder.request[5]]], LET_UP_S)
-            recorder.request = np.r_[np.asarray(demo_joints(self.demo), float)[:5], recorder.request[5]]
+            recorder, here = self.recorder, np.asarray(demo_joints(self.demo), float)[:5]
+            if meanwhile and self.stands and not self.held():
+                self.ahead = np.r_[recorder.request[:5] - here, 0.]
+            else:
+                recorder.move([np.r_[here, recorder.request[5]]], LET_UP_S)
+                here = np.asarray(demo_joints(self.demo), float)[:5]
+            recorder.request = np.r_[here, recorder.request[5]]
             self.speed, self.stuck = np.zeros(6), False
+
+    def held(self):
+        """Whether the piece is held or was lifted, so that the jaws must open first."""
+        return self.pressed or self.demo.pose[2] - self.demo.start[2] > .002
 
     def surrounds(self):
         """Whether the jaws would meet the piece if they closed right here."""
@@ -412,7 +456,7 @@ class Continuation:
             if grasp is None:
                 why = 'no room for the hand' if why.startswith('no g') else why
                 continue
-            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits)
+            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands)
             if found is None:
                 why = 'no free way to a grasp'
                 continue
@@ -445,7 +489,7 @@ class Continuation:
     def loosen(self):
         """Open a little where the hand is and let a held piece settle, so that what follows is planned for where it then lies."""
         recorder = self.recorder
-        if self.pressed or self.demo.pose[2] - self.demo.start[2] > .002:
+        if self.held():
             recorder.phase = 'open'
             recorder.move([np.r_[recorder.request[:5], min(recorder.request[5] + LOOSEN, self.arm.opened)]], .3)
             recorder.hold(.2)
@@ -459,7 +503,7 @@ class Continuation:
             grasp = self.fit(obstacles, option, joints)
             if grasp is None:
                 continue
-            ways = [(rise, *way) for rise in RISES if (way := small_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, rise)) is not None]
+            ways = [(rise, *way) for rise in RISES if (way := small_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, rise, self.stands)) is not None]
             found += [dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=way, bend=rise, length=length) for rise, way, length in ways]
             looked += 1
             if looked == NEARBY:
@@ -470,11 +514,17 @@ class Continuation:
         """In place of ``Demonstration.pick``: the smooth way, then closing and lifting as in recordings."""
         demo, plan, recorder = self.demo, self.demo.plan, self.recorder
         recorder.phase, before = 'approach', np.array(demo.pose[:3])
-        for tick, recorder.request in enumerate(plan['way']):
+        for tick, order in enumerate(plan['way']):
             if tick == plan.get('first_part'):
                 recorder.phase = 'descend'
+            left = max(0., 1 - (tick + 1) * DT / LET_UP_QUICK_S)
+            recorder.request = order + self.ahead * left * left * (3 - 2 * left)
             recorder.tick()
-        recorder.settle_at(plan['at'])
+        if 'first_part' in plan or not self.stands:
+            recorder.settle_at(plan['at'])
+        else:
+            recorder.hold(QUICK_SETTLE_S[0])
+            recorder.settle_at(plan['at'], QUICK_SETTLE_S[1], rounds=1)
         self.pushed = float(np.linalg.norm(demo.pose[:3] - before))
         lead = recorder.request[:5] - plan['at']
         near = min(plan['opened'], plan['meets'] + .05)
@@ -514,7 +564,7 @@ class Continuation:
             if kind == 'carry on':
                 demo.pick = self.carry_on  # The piece's rise is still measured from where the attempt found it.
             else:
-                self.let_up()
+                self.let_up(meanwhile=kind in ('straight', 'small move'))
                 if kind == 'back up':
                     report['back_up_mm'] = height * 1e3
                     self.let_go(height)
@@ -577,7 +627,7 @@ def small_move(begin, toward, pressed, most=MOST_TRIES, make=Continuation):
     """
     first = make(begin(), toward, pressed)
     try:
-        first.let_up()
+        first.let_up(meanwhile=True)
         first.loosen()
     except demo_recorder.Failed as error:
         yield dict(kind='small move', success=False, why=str(error)), first
