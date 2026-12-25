@@ -67,6 +67,14 @@ def test_a_killed_process_is_tried_again_and_then_counted_apart(tmp_path):
     assert driver.in_own_process(job, always_killed)[1] == 'done before'
 
 
+def test_the_distance_to_the_goal_is_the_targets_own_at_the_right_time(tmp_path):
+    poses = np.zeros((4, 2, 7))
+    poses[:, 1, 0] = .1, .2, .28, .3
+    np.savez(tmp_path / 'a.npz', time_s=np.array([0., .034, .068, .1]), body_poses_xyz_wxyz=poses)
+    recording = SimpleNamespace(command=dict(target_index=1, goal_xy=[.3, 0.]))
+    np.testing.assert_allclose(driver.goal_distance(tmp_path / 'a.npz', recording, [0, 34, 50, 90]), [.2, .02, 0., 0.], atol=1e-9)
+
+
 def scene():
     places = [(.2, 0.), (.2, .06), (.2, -.06), (.16, .1), (.24, .1), (.5, 0.), (.202, .009)]
     return planner.Scene((BRICK,) * len(places), np.array([[x, y, REST, *FLAT] for x, y in places]), [])

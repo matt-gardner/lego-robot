@@ -211,6 +211,20 @@ def recorded_state(args, arm, name, seed, rng):
     yield recording, trial, state, ahead, repeats
 
 
+def goal_distance(path, recording, ticks):
+    """Horizontal metres from the target to its goal at these ticks of an attempt."""
+    with np.load(path, allow_pickle=False) as file:
+        times, places = file['time_s'], file['body_poses_xyz_wxyz'][:, recording.command['target_index'], :2]
+    frames = np.minimum(np.searchsorted(times, np.array(ticks) * DT - 1e-6), len(times) - 1)
+    return np.linalg.norm(places[frames] - np.asarray(recording.command['goal_xy']), axis=1)
+
+
+def used_decisions(out, name, seed):
+    """The decisions of this attempt that the set ``out`` has already."""
+    path = out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
+    return {state['decision'] for state in json.loads(path.read_text())['states']}
+
+
 def policy_states(args, arm, name, seed, rng):
     """Some decisions of a policy's attempt, clearly apart, as ``explore`` takes them. More of a failed attempt than of a good one."""
     folder, _, attempt = name.rpartition('/')
@@ -229,6 +243,9 @@ def policy_states(args, arm, name, seed, rng):
     hands = [arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken]
     still = [np.linalg.norm(hands[min(k + 2, len(hands) - 1)][:3] - hands[k][:3]) < .008 for k in range(len(hands))]
     order = [k for pair in itertools.zip_longest(*([k for k in rng.permutation(len(taken)) if still[k] == wanted] for wanted in (True, False))) for k in pair if k is not None]
+    if args.near_goal:
+        off_goal, used = goal_distance(folder / 'motion' / f'{attempt}.npz', recording, [tick for tick, _ in taken]), used_decisions(args.unlike, name, seed)
+        order = [k for k in order if off_goal[k] < args.near_goal / 1e3 and k not in used]
     for k in order:  # Every other one from where the hand stays about where it is: there a policy is stuck.
         if len(chosen) < (1 if line['success'] else args.decisions) and all(
                 abs(taken[k][0] - taken[j][0]) * DT >= 1. and np.linalg.norm(hands[k][:3] - hands[j][:3]) + LEVER * turn_between(hands[k][3:], hands[j][3:]) > .008 for j in chosen):
@@ -388,6 +405,8 @@ def main():
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
+    parser.add_argument('--near-goal', type=float, help='with --attempts: only decisions of failed places with the piece this close to its goal, in millimetres')
+    parser.add_argument('--unlike', type=Path, help='with --near-goal: the set made from the same attempts without it; its decisions are not taken again, and attempts it lacks wait')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
     args = parser.parse_args()
@@ -396,6 +415,8 @@ def main():
         parser.error('training and evaluation states must not share a folder')
     if args.validation and args.attempts:
         parser.error('--validation takes its states from recordings')
+    if bool(args.near_goal) != bool(args.unlike) or args.near_goal and not args.attempts:
+        parser.error('--near-goal needs --attempts and --unlike')
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):  # Readers look for them beside the recordings.
@@ -404,6 +425,9 @@ def main():
     if args.attempts:
         lines = [json.loads(line) for line in (args.attempts / 'attempts.jsonl').read_text().splitlines()]
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]
+        if args.near_goal:
+            failed = {f"{args.attempts}/{line['attempt']}" for line in lines if line['command'] == 'place' and not line['success']}
+            jobs = [job for job in jobs if job[1] in failed and state_file(argparse.Namespace(out=args.unlike), *job[1:]).exists()]
     elif args.starts:
         piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 1000, 0, list(COMMANDS), args.validation)}, {}
         for row in json.loads(args.starts.read_text()):
