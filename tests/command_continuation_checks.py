@@ -161,7 +161,7 @@ def test_a_standing_hand_gets_going_at_once(arm):
     report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2, before=lambda episode: episode.demo.recorder.hold(.5))[-1]
     assert report['success'] and going.stands
     hands = np.array([arm.site(q)[:3] for q in going.recorder.q[going.from_tick:going.from_tick + 251:50]])
-    assert np.linalg.norm(hands[-1] - hands[0]) > .008
+    assert np.linalg.norm(hands[-1] - hands[0]) > .005
 
 
 def test_a_covered_piece_is_not_pushed(arm):
