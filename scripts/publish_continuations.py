@@ -71,6 +71,7 @@ def main():
     parser.add_argument('sets', type=Path, nargs='+')
     parser.add_argument('--kinds', choices=('as-recorded', 'others'), help='only answers that come down from rest above the piece, or only the others')
     parser.add_argument('--moving', action='store_true', help='leave out answers, except views, in whose first half second hardly anything moves: a policy carries out no more of them and would wait')
+    parser.add_argument('--replaced', type=Path, nargs='+', default=[], help='sets that were made in place of single recordings (list_remade.py): leave those old ones out. Name them among the SETs as well')
     parser.add_argument('--without', type=Path, nargs='+', default=[], help='sets made by this script before: leave out what they have')
     args = parser.parse_args()
     found = gather(args.sets, *reserved_piles(args.data))
@@ -78,6 +79,9 @@ def main():
         found = {key: value for key, value in found.items() if (value[2]['kind'] == 'as recorded') == (args.kinds == 'as-recorded')}
     for old in args.without:
         found = {key: value for key, value in found.items() if not (old / 'trajectories' / key[0] / key[1]).exists()}
+    if args.replaced:
+        gone = {old for new in args.replaced for old, entry in json.loads((new / 'replacements.json').read_text()).items() if 'kept' not in entry}
+        found = {key: value for key, value in found.items() if key[1] not in gone}
     if args.moving:
         still = {key: value for key, value in found.items() if value[2]['command'] != 'view' and waits(args.data, value[2])}
         found = {key: value for key, value in found.items() if key not in still}

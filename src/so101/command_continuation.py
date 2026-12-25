@@ -536,7 +536,7 @@ class Push(Going):
             if stroke is None:
                 continue
             begin = dict(site=self.arm.site(stroke['path'][0])[:3], up=(0., 0., 1.), at=stroke['path'][0][:5], opened=CLOSED, heading=stroke['heading'], pitch=0.)
-            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits)
+            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, stands=self.stands)
             if found is not None:
                 rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
         if not rows:

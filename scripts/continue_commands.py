@@ -339,6 +339,13 @@ def policy_states(args, arm, name, seed, rng):
         yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
 
 
+def asked_again(args, row):
+    """Whether ``--remake`` gives this old answer again."""
+    if args.only:
+        return bool(row.get('saved')) and Path(row['saved']).name in args.only.read_text().split()
+    return bool(row.get('saved')) and (row['kind'] not in UNCHANGED or row['kind'] in args.again)
+
+
 def kept_states(args, arm, name, seed, rng):
     """The states of one old result again, to give new answers in place of those whose ways the planner now goes differently.
 
@@ -348,7 +355,7 @@ def kept_states(args, arm, name, seed, rng):
     if result.get('validation', False) != args.validation:
         raise ValueError('training and evaluation states must not be mixed')
     for old in result['states']:
-        rows = [row for row in old['rows'] if row.get('saved') and (row['kind'] not in UNCHANGED or row['kind'] in args.again) and Path(row['saved']).exists()]
+        rows = [row for row in old['rows'] if asked_again(args, row) and Path(row['saved']).exists()]
         if not rows:
             continue
         recording, tick = load_trajectory(args.data / 'trajectories' / old['recording']), old['tick']
@@ -580,6 +587,7 @@ def main():
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--remake', type=Path, help='an older OUT: ask its states again for the same commands, targets and goals, where the planner now moves differently (scripts/list_remade.py lists old and new)')
     parser.add_argument('--again', nargs='+', default=[], help='with --remake: kinds of answers to give again although the planner usually goes on as before')
+    parser.add_argument('--only', type=Path, help='with --remake: a file with the ids of the recordings to give again, instead of choosing by kind')
     parser.add_argument('--standing-only', action='store_true', help='with --remake: only states in which the hand stands; the others stay as they are')
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
@@ -611,7 +619,7 @@ def main():
             (args.out / name).symlink_to(os.path.relpath(args.data / name, args.out))
     if args.remake:
         jobs = [(args, str(path), 0) for path in sorted((args.remake / 'states').glob('*.json'))
-                if any(row.get('saved') and (row['kind'] not in UNCHANGED or row['kind'] in args.again) for state in json.loads(path.read_text())['states'] for row in state['rows'])]
+                if any(asked_again(args, row) for state in json.loads(path.read_text())['states'] for row in state['rows'])]
     elif args.early:  # Hands at rest first, and one state of each pile before a second.
         shown = {}
         for row in sorted(json.loads(args.early.read_text()), key=lambda row: not row['from_rest']):
