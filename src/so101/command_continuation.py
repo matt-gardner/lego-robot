@@ -34,6 +34,7 @@ GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
 RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little above the table: 2.1 mm at the median, 3.0 mm for 95% of 171.
+RELEASE_STILL = .005  # The same for a hand that has come to rest there: friction keeps it some millimetres above where it is told to be, and to be told again changes nothing.
 SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, and how near be to the piece, to go on pushing.
@@ -450,7 +451,7 @@ def at_goal(going, up=.001):
 
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
     first = Place.ready(begin(), toward, pressed)
-    if at_goal(first, RELEASE_UP if pressed else .001):
+    if at_goal(first, (RELEASE_STILL if first.stands else RELEASE_UP) if pressed else .001):
         if not first.recorder.touching and not pressed:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
             return
