@@ -67,11 +67,11 @@ def quaternion(turn):
 
 
 class PosePicture:
-    def __init__(self, parts, walls, target, width=960, height=720, shapes=None):
+    def __init__(self, parts, walls, target, width=960, height=720, shapes=None, fine=True):
         self.width, self.height, self.count, self.target = width, height, len(parts), target
         spec, shapes = mujoco.MjSpec(), shapes or Shapes()
         spec.visual.global_.offwidth, spec.visual.global_.offheight = width, height
-        spec.visual.quality.shadowsize, spec.visual.quality.offsamples = 8192, 8
+        spec.visual.quality.shadowsize, spec.visual.quality.offsamples = (8192, 8) if fine else (2048, 2)  # On a CPU the fine one takes seconds a picture.
         spec.visual.headlight.ambient, spec.visual.headlight.diffuse, spec.visual.headlight.specular = [.46] * 3, [.25] * 3, [.05] * 3
         spec.stat.extent, spec.stat.center = .5, [.2, 0, 0]
         spec.add_texture(name='sky', type=mujoco.mjtTexture.mjTEXTURE_SKYBOX, builtin=mujoco.mjtBuiltin.mjBUILTIN_FLAT, width=64, height=384, rgb1=[.86, .87, .88], rgb2=[.86, .87, .88])
