@@ -74,7 +74,7 @@ def choose(args, arm):
     args.cases.write_text(json.dumps(found, indent=1))
 
 
-def in_steps(arm, trial, own, limit_s, remember):
+def in_steps(arm, trial, own, limit_s, remember, make=continuation.Continuation):
     """Ask, carry out half a second, and so on. Returns one row a step."""
     recorder, target, rows, slot, plan, whole = trial.demo.recorder, trial.demo.target, [], Slot(), None, None
     began = len(recorder.requested)
@@ -86,7 +86,7 @@ def in_steps(arm, trial, own, limit_s, remember):
         if remember and plan is not None:
             closing, toward = closing or continuation.shut(plan[:EVERY + 1]) is not None, continuation.aim(arm, plan)
         moment = Moment(trial)
-        tries, going = ask(arm, slot, moment, target, own, toward, 2, pressed, closing)
+        tries, going = ask(arm, slot, moment, target, own, toward, 2, pressed, closing, make)
         row = dict(time_s=(tick - began) * DT, kind=tries[-1]['kind'], works=tries[-1]['success'], why=tries[-1]['why'], tries=len(tries), failed=[(row['kind'], row['why']) for row in tries if not row['success']], pressed=pressed, order_closed=closing,
                    touches=len(continuation.arm_touches(recorder.world)), jaw_deg=float(np.degrees(jaw)))
         if row['works']:
@@ -145,7 +145,7 @@ def study(args, arm, case):
     one_go = (len(trial.demo.recorder.requested) - case['tick']) * DT
     result.update(one_go=dict(success=bool(trial.success), seconds=one_go, lifted_s=lifted_after(trial, case['tick'])))
     trial = stand()
-    rows = in_steps(arm, trial, target, SLOWER * one_go + SPARE_S, args.remember)
+    rows = in_steps(arm, trial, target, SLOWER * one_go + SPARE_S, args.remember, continuation.Early if args.early else continuation.Continuation)
     if args.keep_motion:
         done = trial.demo.recorder
         np.savez_compressed(args.out / f"{case['name']}.npz", requested_joint_targets_rad=np.asarray(done.requested), tick_joint_positions_rad=np.asarray(done.q))
@@ -179,6 +179,7 @@ def main():
     parser.add_argument('--processes', type=int, default=5)
     parser.add_argument('--keep-motion', action='store_true', help='also save the orders and joints of the way in steps')
     parser.add_argument('--remember', action='store_true')
+    parser.add_argument('--early', action='store_true', help='in steps, hands that still move get going at once too (grasp_continuation.Early)')
     parser.add_argument('--evaluation', action='store_true')
     args = parser.parse_args()
     if args.choose:

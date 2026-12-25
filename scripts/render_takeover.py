@@ -31,7 +31,7 @@ GOOD, BAD, INK, FAINT, PAPER = (22, 135, 60), (200, 40, 40), (30, 33, 38), (110,
 ROWS, CARRIED = 50, 15
 FPS, HOLD_FIRST, HOLD_LAST, TURN = 30, 12, 24, 10  # Frames a decision's first and last picture stays, and rows in which the camera moves on.
 NEAREST, FARTHEST = .27, .75
-HOW = {'straight': 'planner goes straight to it', 'carry on': 'planner closes and lifts'}
+HOW = {'straight': 'planner goes straight to it', 'as recorded': 'planner goes above it, then down', 'carry on': 'planner closes and lifts'}
 
 
 def how(row, sites, phases):

@@ -68,13 +68,13 @@ def moments(hands, target, most):
     return sorted(found)
 
 
-def ask(arm, slot, moment, target, own, toward, tries, pressed=False, closing=False):
+def ask(arm, slot, moment, target, own, toward, tries, pressed=False, closing=False, make=continuation.Continuation):
     """Let the planner grasp ``target`` from ``moment``. Returns what it tried and the last continuation."""
     def begin():
         trial = slot.begin(moment)
         return trial if target == own else retarget(trial, target)
     done, demo_recorder.ATTEMPT_LIMIT = [], TRY_S
-    for report, going in continuation.corrections(begin, toward, tries, pressed, closing, most=5):
+    for report, going in continuation.corrections(begin, toward, tries, pressed, closing, most=5, make=make):
         done.append(report)
     demo_recorder.ATTEMPT_LIMIT = PATIENT_S
     return done, going

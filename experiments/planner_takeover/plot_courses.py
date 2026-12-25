@@ -41,7 +41,7 @@ for column, item in enumerate(items):
     low.set_xlabel('seconds')
 for axis, name in zip(axes[:, 0], ('height above its place, mm', 'slip in the hand, mm', 'jaw force, N')):
     axis.set_ylabel(name)
-axes[2, 0].legend(fontsize=8, frameon=False, loc='upper left')
+axes[2, -1].legend(fontsize=8, frameon=False, loc='center')
 figure.suptitle(sys.argv[2], fontsize=12.5)
 figure.tight_layout()
 figure.savefig(Path(sys.argv[1]), dpi=110)
