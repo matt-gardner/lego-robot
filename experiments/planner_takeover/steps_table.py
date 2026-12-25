@@ -22,5 +22,5 @@ for stage, rows in groups.items():
     extra = [time_of(row['in_steps']) - time_of(row['one_go']) for row in both]
     print(f"{stage}: {len(rows)} cases, one go {sum(r['one_go']['success'] for r in rows)}, in steps {sum(r['in_steps']['success'] for r in rows)}, "
           f"seconds until up {np.median([time_of(r['one_go']) for r in both]):.1f} -> {np.median([time_of(r['in_steps']) for r in both]):.1f}, extra median {np.median(extra):.1f} most {max(extra):.1f}; "
-          f"idle steps {sum(idle(s) for r in rows for s in r['steps'])} of {sum(len(r['steps']) for r in rows)}; back from closing or lifting: "
+          f"moments without an answer {sum(not s['works'] for r in rows for s in r['steps'])}; idle steps {sum(idle(s) for r in rows for s in r['steps'])} of {sum(len(r['steps']) for r in rows)}; back from closing or lifting: "
           f"{sum(any(a.get('order_closed') and b['kind'] != 'carry on' for a, b in zip(r['steps'], r['steps'][1:])) for r in rows)}")

@@ -52,6 +52,7 @@ STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 IN_PLACE = .0045, .0025, math.radians(6), .02  # Metres sideways and up or down from a grasp, turn, and metres a second, within which only closing is missing.
 THERE = .003, math.radians(3), .05  # Metres, turn and jaw angle left of a way that is not worth going any more. The arm may stay 2 mm beside where it is told to be, however long it settles.
+HELD_OFF = .006, math.radians(6)  # The same for a hand that another piece keeps from its place although it is told to be there.
 MEETS_STEP = .085  # Radians. ``Arm.contact`` looks at jaw angles this far apart, so jaws that touch may seem to be past the piece by so much.
 CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a hand that stands, are closing on the piece.
 CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
@@ -388,7 +389,7 @@ class Continuation:
         self.stuck = is_stuck(self.recorder, self.arm)
         now, before = (self.arm.site(q)[:3] for q in (self.recorder.q[-1], self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))]))
         self.stands, self.ahead = bool(np.linalg.norm(now - before) / .05 < IN_PLACE[3]), np.zeros(6)
-        self.pressed = pressed
+        self.pressed, self.told = pressed, np.array(self.recorder.request, float)  # The last order of whoever moved the hand until now.
 
     def let_up(self, meanwhile=False):
         """Stop pushing: bring the order back to where the hand really is, and plan from there. ``meanwhile``: not before the way begins, but during its first moments."""
@@ -454,15 +455,17 @@ class Continuation:
         return self.at_grasp()
 
     def nowhere_to_go(self, plan):
-        """Whether a standing hand is already where ``plan`` leads, open enough. Then it closes at once.
+        """Whether a standing hand is already where ``plan`` leads, or was told to be there and gets no nearer, open enough. Then it closes at once.
 
         The shortest way still takes half a second with its settling. Whoever asks again after half a second would never see the jaws close.
         """
         if not self.stands or self.held() or 'first_part' in plan and plan['first_part']:
             return False
-        joints = np.asarray(demo_joints(self.demo), float)
-        hand, end = self.arm.site(joints), self.arm.site(np.r_[plan['at'], plan['opened']])
-        return bool(np.linalg.norm(hand[:3] - end[:3]) < THERE[0] and turn_between(hand[3:], end[3:]) < THERE[1] and plan['opened'] - joints[5] < THERE[2])
+        hand, told, end = (self.arm.site(q) for q in (np.asarray(demo_joints(self.demo), float), self.told, np.r_[plan['at'], plan['opened']]))
+        left, turn = np.linalg.norm(end[:3] - hand[:3]), turn_between(hand[3:], end[3:])
+        there = left < THERE[0] and turn < THERE[1]
+        held_off = left < HELD_OFF[0] and turn < HELD_OFF[1] and (told[:3] - hand[:3]) @ (end[:3] - hand[:3]) > left * (left - THERE[0])  # The order goes that far already.
+        return bool(plan['opened'] - demo_joints(self.demo)[5] < THERE[2] and (there or held_off))
 
     def look(self):
         """Take the pieces as they lie now for the start of a new grasp."""
