@@ -18,6 +18,9 @@ def transition(state, current, view, checkpoint_path, lineage):
     if before:cfg.pop('pile_sampler',None)  # Fixed-schedule bookkeeping; the resident sampler never reads it.
     require(prior==dataset or before,'unsupported lineage')
     require(cfg['validation_sources']==(replaces['validation_sources'] if before else current['run_config']['validation_sources']) and log['dataset']['normalization']==current['dataset']['normalization'],'evaluation/scaler changed')
+    if 'pretrained' in cfg and 'pretrained' in current['run_config']:
+        from .modeling_entity_smolvla import portable_base
+        if portable_base(cfg['pretrained'])==portable_base(current['run_config']['pretrained']):cfg['pretrained']=current['run_config']['pretrained']  # The same base model in another folder.
     changed={k:{'from':cfg.get(k),'to':v} for k,v in current['run_config'].items() if cfg.get(k)!=v}
     require(set(changed)<={'collection','output','validation_split','validation_sources','collection_sources_sha256','training_state','dense_data_identity','steps','validation_interval','off_path','box_to_base','hide_past','corrections','corrections_batch','corrections_weight','corrections_groups','same_state'},'non-data configuration changed: '+str(changed.keys()))
     log.setdefault('rolling_transitions',[]).append(dict(step=n,cursor=log['pile_consumed_cursor'],checkpoint=receipt['training_state_sha256'],changes=changed));cfg.update({k:v['to'] for k,v in changed.items()});log['dataset']=current['dataset']
