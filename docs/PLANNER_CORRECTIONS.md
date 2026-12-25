@@ -21,6 +21,14 @@ Further fields may be there and are ignored. Every correction needs its own `rec
 
 Place: `data/corrections/<set>/trajectories/pile_NNNN/traj_<id>/`. Pile and robot files are found in `data/`, without copies or links.
 
+## Making them
+
+- Grasps: `scripts/planner_takeover.py`, `other_targets.py`, `correct_attempts.py`, `remake_corrections.py`, `close_now.py`; publish with `publish_new_set.py`.
+- View, place and push: `scripts/continue_commands.py`; count with `report_continuations.py`, publish with `publish_continuations.py`.
+- Checks: `check_set_piles.py`, `list_copies.py`, `check_continuations.py` (replay), `replan_in_steps.py` and `planner_in_steps.py` (only half a second of each plan is carried out), `check_weights.py` (a policy's weights).
+
+They need the pinned engine wheel in `DATA/engine` and three settings, as recorded robot files name folders that no longer exist: `SO101_DATA` (the data tree, for the tests), `SO101_ROBOT_ASSETS` (the folder with the robot's meshes, `DATA/robot/assets`) and `SO101_LDRAW_SOURCE` (`DATA/catalog/source`).
+
 ## Rules
 
 1. **Targets are the planner's only.** A window starts at the decision frame or later. The three frames before it are history: what the policy did, which is right as input.

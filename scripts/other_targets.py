@@ -2,7 +2,7 @@
 
 usage: other_targets.py DATA ATTEMPTS OUT [--others 3] [--states 3] [--processes 17] [--evaluation]
 
-ATTEMPTS as for planner_takeover.py: attempts of a policy, or starts from recordings (shifted_starts.py --mixed). At up to
+ATTEMPTS as for planner_takeover.py: attempts of a policy, or starts from recordings (near_starts.py). At up to
 ``--states`` moments of each, clearly different ones, the planner goes on to the attempt's own piece and to
 ``--others`` further ones, from the same joints and speed. States in which the hand holds something are left out.
 

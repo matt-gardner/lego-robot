@@ -8,7 +8,7 @@ policy's whole plans. The attempt is run again target by target, which must give
 decision the engine's state is kept, and so101.grasp_continuation goes on from there until something works or
 nothing is left to try. The recorder's own check judges it. Without ``plans`` a decision is taken every 15 camera frames,
 and what the arm was told next stands for the plan. Without ``motion`` too there is one decision, at the start; the
-recording's own next targets, shifted as the start is, stand for the plan (see shifted_starts.py).
+recording's own next targets, shifted as the start is, stand for the plan.
 
 OUT gets ``NAME.json``, one row a decision, and ``NAME.npz`` with each decision's correction: the 50 targets the
 policy planned (``policy_K``) and what comes of them if all are carried out (``policy_joints_K`` and so on), the planner's targets at 30 Hz from the same moment to the end of its hold (``planner_K``),

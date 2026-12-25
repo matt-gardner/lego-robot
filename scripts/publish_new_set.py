@@ -1,4 +1,4 @@
-"""Publishes sets that are new, from finished work folders. usage: publish_new.py WORK SHARED NAME PART [PART ...] [--again FOLDER ...] [--most-per-pile N] [--evaluation]
+"""Publishes sets that are new, from finished work folders. usage: publish_new_set.py WORK SHARED NAME PART [PART ...] [--again FOLDER ...] [--most-per-pile N] [--evaluation]
 
 PART is a folder with ``trajectories``: ``all`` of other_targets.py, where only states count in which the original piece worked,
 or a finished choice such as ``set``. A state with several pieces keeps ``correction.same_state``; one that is left with a single
