@@ -16,13 +16,17 @@ from continue_commands import UNCHANGED
 
 def replacements(old, new):
     """``(list, ids not done yet)``."""
-    rows = [row for path in sorted((old / 'states').glob('*.json')) for state in json.loads(path.read_text())['states'] for row in state['rows'] if row.get('saved') and Path(row['saved']).exists()]
-    done = {row['replaces']: row for path in (new / 'states').glob('*.json') for state in json.loads(path.read_text())['states'] for row in state['rows']}
+    rows = [(path, row) for path in sorted((old / 'states').glob('*.json')) for state in json.loads(path.read_text())['states'] for row in state['rows'] if row.get('saved') and Path(row['saved']).exists()]
+    results = {path: json.loads(path.read_text()) for path in (new / 'states').glob('*.json')}
+    done = {row['replaces']: row for result in results.values() for state in result['states'] for row in state['rows']}
+    passed = {path.stem.rpartition('-')[0] for path, result in results.items() if 'error' not in result}  # Named after the old result.
     found, missing = {}, []
-    for row in rows:
+    for path, row in rows:
         name = Path(row['saved']).name
-        if row['kind'] in UNCHANGED:
+        if name not in done and row['kind'] in UNCHANGED:
             found[name] = dict(kept=row['kind'])
+        elif name not in done and any(path.name in stem for stem in passed):
+            found[name] = dict(kept='the hand is moving')  # continue_commands.py --standing-only
         elif name not in done:
             missing.append(name)
         elif done[name].get('saved'):

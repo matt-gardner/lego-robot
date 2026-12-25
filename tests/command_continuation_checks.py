@@ -156,6 +156,14 @@ def test_on_open_table_the_jaws_go_round_without_rising(arm):
     assert np.ptp(way[:, 2]) < .006
 
 
+def test_a_standing_hand_gets_going_at_once(arm):
+    joints = behind(arm, -.035)
+    report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2, before=lambda episode: episode.demo.recorder.hold(.5))[-1]
+    assert report['success'] and going.stands
+    hands = np.array([arm.site(q)[:3] for q in going.recorder.q[going.from_tick:going.from_tick + 251:50]])
+    assert np.linalg.norm(hands[-1] - hands[0]) > .008
+
+
 def test_a_covered_piece_is_not_pushed(arm):
     poses = [[.2, 0., FLAT_REST, *FLAT], [.2, 0., FLAT_REST + .0064, *FLAT]]
     report, _ = tried('push', arm, np.r_[hand(arm, .19, .03, .08)[:5], CLOSED], [.2, -.05], poses, [TILE, BRICK])[-1]

@@ -334,6 +334,8 @@ def kept_states(args, arm, name, seed, rng):
         trial = PolicyTrial(arm, recording, None, old['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
         if off := advance(trial, motion, tick):
             raise RuntimeError(f'the old recording does not repeat: {off} rad at tick {tick}')
+        if args.standing_only and not grasping.Continuation(trial, arm.site(trial.demo.world.joints())).stands:
+            continue
         request = trial.demo.recorder.request.copy()
         if 'policy' in old:
             with np.load(args.data.parent / old['policy']['set'] / 'decisions' / f"{old['policy']['attempt']}.npz", allow_pickle=False) as file:
@@ -520,6 +522,7 @@ def main():
     parser.add_argument('--unlike', type=Path, nargs='+', help='with --near-goal: the sets made from the same attempts without it; their decisions are not taken again')
     parser.add_argument('--remake', type=Path, help='an older OUT: ask its states again for the same commands, targets and goals, where the planner now moves differently (scripts/list_remade.py lists old and new)')
     parser.add_argument('--again', nargs='+', default=[], help='with --remake: kinds of answers to give again although the planner usually goes on as before')
+    parser.add_argument('--standing-only', action='store_true', help='with --remake: only states in which the hand stands; the others stay as they are')
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
