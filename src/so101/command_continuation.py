@@ -450,7 +450,7 @@ def at_goal(going, up=.001):
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
     first = Place.ready(begin(), toward, pressed)
     if at_goal(first, RELEASE_UP if pressed else .001):
-        if not first.recorder.touching:
+        if not first.recorder.touching and not pressed:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
             return
         report = first.carried_out('let go', first.let_go_here)
