@@ -21,6 +21,8 @@ Told apart from the pass marks: starts at which look_first.py found no pose that
 SECOND TEST, written after the first (17 of 20; all 3 failures: way to the look at 70 mm blocked by the pile, free at 85 mm) and before its own run: LOOK_HIGH_MM=85 for EVERY start, not only where the pile
 is in the way, as that would tell of what was not seen. On 40 starts that were not used before; the 5 blocked ones again, told apart, as 85 mm was chosen on them.
 - at least 36 of the 40 give a recording; nothing moves for what was not seen, as above; middle added time at most 1.0 s; less smooth in at most 10% of the pairs.
+
+THIRD TEST, written before it ran: ``turning_way``, as in long turns the hand swung past the piece and came back. 40 other starts, the limits of the second test. Tried out on starts that were used before.
 """
 import argparse
 import hashlib
@@ -40,12 +42,13 @@ from so101 import command_continuation, demo_recorder
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT
 
-HIGH, SECOND, LOOKS = float(os.environ.get('LOOK_HIGH_MM', 70)) / 1e3, .085, 3  # From the environment, so that the workers have it too.
+HIGH, SECOND, LOOKS = float(os.environ.get('LOOK_HIGH_MM', 85)) / 1e3, .085, 3  # From the environment, so that the workers have it too.
 OFF_MM, PIECE_UP = 8., .01  # The told point: greatest error, and its height over the table, whatever the piece.
 PIXELS = 4 * 150  # In the 640x480 picture.
 OVER = .03, .04, .05, .02
 BACK, SIDE = np.arange(-.02, .101, .005), (-.02, -.01, 0., .01, .02)
 SHORTEST, FEWEST_S = .5, 3  # Seconds of the turning leg at least; grasps tried.
+WAITS, EARLIER = .3, .25  # Seconds that a turn must last longer than the way for the arm to go ahead of it; seconds before the end of the turn at which the hand begins to go down.
 
 
 def look_pose(arm, aim, height, joints):
@@ -131,12 +134,36 @@ class LookFirst(grasping.Continuation):
                 recorder.request, frames = order, len(recorder.observations)
                 recorder.tick()
                 if len(recorder.observations) > frames and enough(at := self.now()):
-                    self.story.update(seen_tick=len(recorder.requested), seen=at, number=number + 1)
+                    self.story.update(seen_tick=len(recorder.requested), seen_frame=len(recorder.observations) - 1, look_height_mm=height * 1e3, seen=at, number=number + 1)
                     return
             _, _, q, _, poses = recorder.observations[-1]
             middle = self.eye.middle(np.asarray(q, float), np.asarray(poses, float))
             aim, height = aim if middle is None else middle, SECOND
         raise planner.NoPlan('never seen well enough')
+
+    def turning_way(self, joints, above, end, speed, over):
+        """``(way, ticks of its first part)`` from ``joints`` at ``speed`` over ``above`` to ``end``.
+
+        The arm takes the time of its own way and only the wrist roll that of its turn. If all took the longest time, a hand that is fast when it sees the piece would coast past it during a long turn.
+        """
+        arm, limits = self.arm, self.trial.limits
+        move = np.linalg.norm(arm.site(above)[:3] - arm.site(joints)[:3])
+        turn = max(SHORTEST, grasping.leg_seconds(abs(above[4] - joints[4]), 0., last=False))
+        carry = max(SHORTEST, grasping.leg_seconds(np.abs(above - joints)[:4].max(), move, last=False))
+        down = grasping.DESCENT[0] * over / grasping.DESCENT[2]
+        if turn - carry < WAITS:
+            first = max(turn, carry)
+            way = grasping.smooth_way([joints, above, end], speed, [first, down])
+        else:
+            first = turn - EARLIER  # By then all but a hundredth of the turn is done.
+            stays = max(0, round(first / DT) - round(carry / DT))
+            way = np.vstack([grasping.smooth_way([joints, above], speed, [carry]), np.repeat(above[None], stays, 0), grasping.smooth_way([above, end], np.zeros(6), [down])])
+            roll = np.concatenate([grasping.smooth_way([joints[4:5], above[4:5]], speed[4:5], [turn])[:, 0], np.full(len(way), above[4])])[:len(way)]
+            after = round(turn / DT)
+            way[:, 4] = roll
+            if after < len(way):  # The little that the roll still changes on the way down.
+                way[after:, 4] = grasping.smooth_way([above[4:5], end[4:5]], np.zeros(1), [(len(way) - after) * DT])[:len(way) - after, 0]
+        return np.clip(way, limits[:, 0], limits[:, 1]), round(first / DT)
 
     def choose_recorded(self, skip=()):
         """Looks, and then chooses for what is seen: the hand moves in here."""
@@ -160,10 +187,7 @@ class LookFirst(grasping.Continuation):
                 if above is None:
                     continue
                 above = np.r_[above, grasp['opened']]
-                first = max(SHORTEST, grasping.leg_seconds(np.abs(above - joints)[:5].max(), np.linalg.norm(arm.site(above)[:3] - here[:3]), last=False))
-                last = grasping.DESCENT[0] * over / grasping.DESCENT[2]
-                way = np.clip(grasping.smooth_way([joints, above, end], speed, [first, last]), self.trial.limits[:, 0], self.trial.limits[:, 1])
-                part = round(first / DT)
+                way, part = self.turning_way(joints, above, end, speed, over)
                 if self.free(obstacles, way[:part]) and self.free(obstacles, way[part:], True) and arm.reaches([above, end]):
                     return dict(grasp, cost=option[0], pose=pose, way=way, first_part=part, bend=over)
             if fitting == 40:
