@@ -37,7 +37,7 @@ import turn_data
 from turn_data import SEEN, STILL, answer, closing_way, episode, fitting, is_square, lies_free, signed
 
 LIES = ('as it was', 'right', 'opposite')
-CROWDED, TIGHT, TOUCHING, BLOCK = .010, .0003, .0015, 5  # Metres to the nearest other piece or wall that count as crowded, that a turned piece must keep there, and that count as touching; most pieces that turn together.
+CROWDED, TOUCHING, BLOCK = .010, .0015, 5  # Metres to the nearest other piece or wall that count as crowded, and that count as touching; most pieces that turn together.
 
 
 def lies_to_try(needed, number, draw):
@@ -94,16 +94,25 @@ def layout(trajectory, target, needed, draw):
     if on_table and None not in alone.values():
         return [], alone
     touching = [i for i, cloud in enumerate(scene.clouds) if i != target and own.query(cloud)[0].min() < TOUCHING]
+    raised = [i for i, cloud in enumerate(scene.clouds) if cloud[:, 2].min() > planner.TABLE_Z + .001]
+
+    def with_what_lies_on_it(block):
+        """Pieces off the table that touch the block come along, as they may rest on it."""
+        for i in raised:
+            if i != target and i not in block and any(cKDTree(scene.clouds[k]).query(scene.clouds[i])[0].min() < TOUCHING for k in (target, *block)):
+                return with_what_lies_on_it([*block, i])
+        return block
+
     for a in lies_to_try(needed, 1, draw[1]):
         for b in lies_to_try(needed, 2, draw[2]):
-            block = list(touching)
+            block = with_what_lies_on_it(list(touching))
             while len(block) < BLOCK:
                 more = {*hit(block, a), *hit(block, b)}
                 if not more:
                     return sorted(block), {1: a, 2: b}
                 if -1 in more:
                     break
-                block += sorted(more)
+                block = with_what_lies_on_it([*block, *sorted(more)])
     return [], {number: a for number, a in alone.items() if a is not None}
 
 
@@ -173,7 +182,6 @@ def check(job):
         demo_recorder.engine(wheels=args.data / 'engine')
         arm = planner.Arm(str(args.data / 'robot' / ROBOT))
         if args.crowded:
-            turn_data.ROOM = TIGHT
             place_error.ARM, asked = arm, job
             job = crowded_piece(args, arm, job)
             if job is None:
@@ -233,7 +241,7 @@ def main():
     parser.add_argument('--processes', type=int, default=5)
     parser.add_argument('--first', type=int)
     parser.add_argument('--evaluation', action='store_true', help='attempts on validation piles; each answer says "evaluation only", and far moments are taken whatever the plan')
-    parser.add_argument('--crowded', action='store_true', help='the told piece is one with another within 10 mm, mostly nearly touching it, whatever the hand was sent for; a turned one needs 0.3 mm of room')
+    parser.add_argument('--crowded', action='store_true', help='the told piece is one with another within 10 mm, mostly nearly touching it, whatever the hand was sent for; where there is no room to turn it alone, it turns with the pieces that touch it')
     args = parser.parse_args()
     args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
