@@ -29,6 +29,7 @@ from so101.trajectory_data import load_trajectory
 
 BANDS = ((100, 250), (60, 100), (20, 60), (0, 20))
 ARRIVED = 10.  # Millimetres level.
+OWN = 'planner itself'
 
 
 def study(job):
@@ -47,7 +48,7 @@ def study(job):
     camera, middle = arm.site(joints, 'wrist_cam')[:3], judge.scene.centre(target)
     level = (middle - camera)[:2] / np.linalg.norm((middle - camera)[:2])
     rows = {}
-    for name, draws in {'planner': [at_frames(recording['requested_joint_targets_rad'], tick, 50)], **plans}.items():
+    for name, draws in {OWN: [at_frames(recording['requested_joint_targets_rad'], tick, 50)], **plans}.items():
         found = []
         for plan in draws:
             shut = continuation.shut(np.asarray(plan, float))
@@ -59,9 +60,9 @@ def study(job):
         if found:
             a = np.array(found)
             rows[name] = dict(along=float(np.abs(a[:, 0]).mean()), across=float(np.abs(a[:, 1]).mean()), signed_along=float(a[:, 0].mean()), signed_across=float(a[:, 1].mean()), turn=float(a[:, 2].mean()))
-    arrives = 'planner' in rows and np.hypot(rows['planner']['along'], rows['planner']['across']) < ARRIVED
+    arrives = OWN in rows and np.hypot(rows[OWN]['along'], rows[OWN]['across']) < ARRIVED
     if plans:
-        rows.pop('planner', None)
+        rows.pop(OWN, None)
     return dict(id=folder.name, pile=recording.doc['pile_id'], away=hand['away'], rows=rows, arrives=bool(arrives))
 
 
@@ -97,7 +98,7 @@ def main():
         folders = whole
     with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool:
         found = [row for row in pool.map(study, [(folder, {name: plans[folder.name] for name, plans in given.items()}) for folder in folders], chunksize=4) if row]
-    names = list(given) or ['planner']
+    names = list(given) or [OWN]
     found = [row for row in found if len(row['rows']) == len(names)]
     print(sum(not row['arrives'] for row in found), 'of', len(found), 'states left out: the planner itself is not there at the end of a plan')
     found = [row for row in found if row['arrives']]

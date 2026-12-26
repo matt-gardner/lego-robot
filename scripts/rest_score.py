@@ -37,6 +37,7 @@ from so101.trajectory_data import load_trajectory
 from turned_near_piece import closing_way
 
 STAYS, ARRIVED = 10., (10., 10.)  # Degrees; millimetres level and degrees.
+OWN = 'planner itself'
 
 
 def turn_of(rows):
@@ -55,7 +56,7 @@ def study(job):
     poses = recording['body_poses_xyz_wxyz'][int(np.searchsorted(recording.observation_ticks, tick, side='right')) - 1].astype(float)
     judge, rows = Judge(recording, recording.command['target_index']), {}
     needed = turn_of([*measured[tick:close:17], measured[close]])
-    for name, draws in {'planner': [at_frames(recording['requested_joint_targets_rad'], tick, 50)], **plans}.items():
+    for name, draws in {OWN: [at_frames(recording['requested_joint_targets_rad'], tick, 50)], **plans}.items():
         found = []
         for plan in draws:
             plan = np.asarray(plan, float)
@@ -66,9 +67,9 @@ def study(job):
         a = np.array(found)
         with np.errstate(all='ignore'):
             rows[name] = dict(turns=float(a[:, 0].mean()), stays=float((np.abs(a[:, 0]) < STAYS).mean()), turn=float(np.nanmean(a[:, 1])), place=float(np.nanmean(a[:, 2])), high=float(np.nanmean(a[:, 3])))
-    arrives = rows['planner']['place'] < ARRIVED[0] and rows['planner']['turn'] < ARRIVED[1]
+    arrives = rows[OWN]['place'] < ARRIVED[0] and rows[OWN]['turn'] < ARRIVED[1]
     if plans:
-        rows.pop('planner')
+        rows.pop(OWN)
     turned = entry['turned']
     return dict(id=folder.name, pile=recording.doc['pile_id'], scene=turned['id'], lie=turned['lie'], band=turned['band'], source='670' if 'step670' in turned['id'] else '012363', needed=needed, arrives=bool(arrives), rows=rows)
 
@@ -158,7 +159,7 @@ def main():
         rows = pool.map(study, [(folder, {name: plans[folder.name] for name, plans in given.items()}) for folder in folders], chunksize=4)
     if args.rows:
         args.rows.write_text(json.dumps(rows))
-    names = list(given) or ['planner']
+    names = list(given) or [OWN]
     for band in ('near', 'far'):
         some = [row for row in rows if row['band'] == band]
         report(some, names, band.upper())
