@@ -196,11 +196,16 @@ def main():
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         if not (args.out / name).is_symlink():
             (args.out / name).symlink_to(os.path.relpath(args.data / name, args.out))
-    found = {}
+    found, kept = {}, args.root / 'finished-piles'  # One file for each finished pile, so that a run that was stopped goes on where it was.
+    kept.mkdir(exist_ok=True)
+    for path in kept.glob('*.json'):
+        found[path.stem] = [tuple(row) for row in json.loads(path.read_text())]
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=1) as pool:
-        for pile, starts, failed in pool.imap_unordered(pile_starts, [(args, pile) for pile in piles], chunksize=1):
+        for pile, starts, failed in pool.imap_unordered(pile_starts, [(args, pile) for pile in piles if pile not in found], chunksize=1):
             found[pile] = starts
-            print(pile, dict(Counter((start['command'] + ' ' + start['test_kind']) for start, _ in starts)), failed, flush=True)
+            (kept / f'{pile}.tmp').write_text(json.dumps(starts))
+            (kept / f'{pile}.tmp').rename(kept / f'{pile}.json')
+            print(time.strftime('%H:%M:%S'), pile, dict(Counter((start['command'] + ' ' + start['test_kind']) for start, _ in starts)), failed, flush=True)
     chosen = [row for pile in sorted(found) for row in found[pile]]
     link(args.data, args.root, [(None, Path(folder)) for _, folder in chosen], recordings=False)  # The server needs no others.
     (args.root / 'drawn.json').write_text(json.dumps([start for start, _ in chosen], indent=1) + '\n')

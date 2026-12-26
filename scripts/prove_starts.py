@@ -63,8 +63,23 @@ def main():
     starts, names = json.loads(args.starts.read_text()), reserved_piles(args.data)[0]
     if bad := [row['trajectory'] for row in starts if (row['trajectory'].split('/')[0] in names) != args.evaluation]:
         raise SystemExit(f"{'not reserved' if args.evaluation else 'reserved'} piles: {bad}")
-    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=8) as pool:
-        found = list(pool.imap(proof, [(args.data, start) for start in starts]))
+    log, name = args.proven.with_suffix('.each.jsonl'), lambda start: json.dumps(start, sort_keys=True)  # One line for each start as it is done, so that a run that was stopped goes on where it was.
+    done = {}
+    for line in log.read_text().splitlines() if log.exists() else ():
+        try:
+            row = json.loads(line)
+        except ValueError:  # Cut off when the run was stopped.
+            continue
+        done[name(row['asked'])] = row['start'], row['why']
+    left = [start for start in starts if name(start) not in done]
+    print(len(done), 'done before,', len(left), 'left', flush=True)
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=8) as pool, log.open('a') as file:
+        file.write('\n')
+        for asked, (start, why) in zip(left, pool.imap(proof, [(args.data, start) for start in left])):
+            done[name(asked)] = start, why
+            file.write(json.dumps(dict(asked=asked, start=start, why=why)) + '\n')
+            file.flush()
+    found = [done[name(start)] for start in starts]
     good, bad = [start for start, why in found if why is None], [dict(start, why=why) for start, why in found if why is not None]
     args.proven.with_suffix('.refused.json').write_text(json.dumps(bad, indent=1) + '\n')
     partial = args.proven.with_suffix('.partial')
