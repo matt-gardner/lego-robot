@@ -74,6 +74,37 @@ def compare_turns(scenes, plans, wanted, apart=10., clear=75.):
     return dict(scenes=len(groups), examples=len(plans), follows=follows, scenes_compared=compared, off_deg=np.median(np.abs(between(plans, wanted)), 0).round(1).tolist())
 
 
+class SteadyTurn:
+    """States in which the hand is turned well already. ``spread_deg``: how far the plans of one state differ in the wrist's turn by their noise alone, after each of ``AHEAD``.
+
+    A policy that learned to turn without seeing which way turns away here, each time differently, while its mean stays right.
+    """
+
+    def __init__(self, samples, seeds, limits, draws=8):
+        if not len(samples) == len(seeds) == len(limits) or draws < 2:
+            raise ValueError('each state needs its sample, seed and limits, and two draws or more')
+        self.samples, self.seeds, self.limits, self.draws = list(samples), list(seeds), list(limits), draws
+
+    def evaluate(self, policy, config, device, mode, coefficients, statistics, batch=32):
+        from torch.utils.data import default_collate
+
+        from so101.train_entity_sim import isolated_evaluation, supervised_batch_losses
+        from so101.trajectory_data import decode_actions, decode_joints
+
+        jobs, turns = [(i, draw) for i in range(len(self.samples)) for draw in range(self.draws)], np.zeros((len(self.samples), self.draws, len(AHEAD)))
+        with isolated_evaluation(policy, device):
+            for low in range(0, len(jobs), batch):
+                some = jobs[low:low + batch]
+                part = default_collate([self.samples[i] for i, _ in some])
+                part['images'] = part['images'].float().div_(255)
+                chunks = supervised_batch_losses(policy, part, config, device, mode, False, 1., *coefficients, micro_batch_size=batch,
+                                                 window_seeds=[(self.seeds[i] + 1000003 * draw) & 0x7fffffff for i, draw in some], sample_actions=True).float().cpu().numpy()
+                for (i, draw), chunk in zip(some, chunks, strict=True):
+                    last = np.asarray(self.samples[i]['history_action'])[-1] * np.asarray(statistics['action_std']) + np.asarray(statistics['action_mean'])
+                    turns[i, draw] = np.degrees(decode_joints(decode_actions(chunk, last.astype(np.float32), statistics), self.limits[i])[[row - 1 for row in AHEAD], 4])
+        return dict(steady=dict(states=len(turns), draws=self.draws, spread_deg=np.sqrt(turns.var(1).mean(0)).round(2).tolist()), rows=list(AHEAD))
+
+
 class SameState:
     """The states of one evaluation set, rendered once and kept in memory. ``evaluate`` samples each plan with noise that a state's targets share."""
 

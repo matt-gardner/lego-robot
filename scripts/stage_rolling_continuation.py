@@ -134,6 +134,8 @@ def main():
     parser.add_argument('--rate-hold', type=float, metavar='SHARE', help='share of the round before the learning rate begins to fall')
     parser.add_argument('--image-warmup', type=int, metavar='N', help='steps over which it rises')
     parser.add_argument('--stop-if-worse', type=float, metavar='DEGREES', help="end once the arm's error on ordinary windows is this much above the first")
+    parser.add_argument('--stop-if-grasps-worse', type=float, metavar='DEGREES', help='the same for ordinary grasps alone')
+    parser.add_argument('--stop-if-unsteady', type=float, metavar='TIMES', help='the same for the spread of the turn on a panel of steady turns, as a multiple of the first')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
     parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
@@ -214,7 +216,7 @@ def main():
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     if args.corrections_turned is not None:
         settings['--corrections-turned'] = str(args.corrections_turned)
-    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--stop-if-worse': args.stop_if_worse, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
+    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
                      '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
     if args.panels:
         argv += ['--panels', *args.panels]

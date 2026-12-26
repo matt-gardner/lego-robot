@@ -625,6 +625,8 @@ def train(
     image_rate: float = 1e-5,
     image_warmup: int = 0,
     stop_if_worse: float | None = None,
+    stop_if_grasps_worse: float | None = None,
+    stop_if_unsteady: float | None = None,
 ) -> None:
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
         raise ValueError("corrections_newest is a share of the corrections")
@@ -1250,9 +1252,10 @@ def train(
             save_entity_checkpoint(output / 'kept' / f'{step:06d}', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
         if dense_panel is not None and ((step - validation_from) % validation_interval==0 or step in (steps, stop_at)):
             evaluate_view(step, row['samples_seen'])
-            own = [m['action_error']['arm_degrees'] for m in log['validation'] if m['step'] >= validation_from]
-            if stop_if_worse is not None and len(own) > 1 and own[-1] > own[0] + stop_if_worse:
-                log['stopped_because'] = f'the error on ordinary windows rose from {own[0]:.2f} to {own[-1]:.2f} degrees'
+            own = [m for m in log['validation'] if m['step'] >= validation_from]
+            from so101.short_round import became_worse
+            if len(own) > 1 and (why := became_worse(own[0], own[-1], stop_if_worse, stop_if_grasps_worse, stop_if_unsteady)):
+                log['stopped_because'] = why
                 print(log['stopped_because'], flush=True)
                 break
     if pile_loader is not None:
@@ -1328,6 +1331,8 @@ def main() -> None:
     parser.add_argument("--image-layers", type=int, help="Train the image connector (0) and the last N layers of the image encoder as well; frozen without it")
     parser.add_argument("--rate-hold", type=float, default=0., help="Share of the round in which --learning-rate-fall stays at its first value")
     parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
+    parser.add_argument("--stop-if-grasps-worse", type=float, metavar="DEGREES", help="The same for the ordinary windows of grasps alone")
+    parser.add_argument("--stop-if-unsteady", type=float, metavar="TIMES", help="The same once the turn of hands that are turned well already spreads this many times as much as at first; needs a panel of steady turns")
     parser.add_argument("--stop-if-worse", type=float, metavar="DEGREES", help="End, with everything saved, once a validation finds the arm's error on ordinary windows this much above the run's first one")
     parser.add_argument("--image-rate", type=float, default=1e-5, help="Learning rate of the image parts; it falls together with the main one")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
@@ -1460,6 +1465,7 @@ def main() -> None:
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
         mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, stop_if_worse=args.stop_if_worse,
+        stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady,
     )
 
 

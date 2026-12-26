@@ -14,6 +14,31 @@ def falling_rate(step, start, stop, high, low, hold=0.):
     return low + (high - low) * (1 + math.cos(math.pi * done)) / 2
 
 
+def became_worse(first, last, error=None, grasps=None, unsteady=None):
+    """Why a round should end, from its first scoring and its last one; None if it may go on.
+
+    ``error`` and ``grasps`` are degrees that the arm's error on ordinary windows, or on those of grasps, may rise. ``unsteady`` is
+    how many times the first value the turn may spread between draws of one state (``same_state.SteadyTurn``): a policy that
+    learned "turn" without seeing which way draws a random one.
+    """
+    if error is not None and last['action_error']['arm_degrees'] > first['action_error']['arm_degrees'] + error:
+        return f"the error on ordinary windows rose from {first['action_error']['arm_degrees']:.2f} to {last['action_error']['arm_degrees']:.2f} degrees"
+    before, after = (m['action_error'].get('by_command', {}).get('grasp', {}).get('arm_degrees') for m in (first, last))
+    if grasps is not None:
+        if before is None or after is None:
+            raise ValueError('the scores have no grasps')
+        if after > before + grasps:
+            return f'the error of ordinary grasps rose from {before:.2f} to {after:.2f} degrees'
+    if unsteady is not None:
+        spreads = [[panel['steady']['spread_deg'] for name, panel in m.items() if name.startswith('panel ') and 'steady' in panel] for m in (first, last)]
+        if not spreads[0] or len(spreads[0]) != len(spreads[1]):
+            raise ValueError('the scores have no panel of steady turns')
+        for one, other in zip(*spreads):
+            if other[1] > one[1] * unsteady:  # After a second.
+                return f'the turn of well turned hands spreads by {other[1]:.1f} degrees after a second, at first {one[1]:.1f}'
+    return None
+
+
 class RunningAverage:
     """The mean of the trained weights over about the last ``steps`` steps: a plain mean first, then older steps fade. Training goes on from the weights themselves."""
 
