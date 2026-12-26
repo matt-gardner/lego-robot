@@ -120,6 +120,14 @@ def main():
     parser.add_argument('--corrections-closing', type=float, help="share of 'close and lift' among the single correction windows from here on; 0.15 without it")
     parser.add_argument('--corrections-at-decision', type=float, metavar='CHANCE', help='chance from here on that a single correction window begins where the planner took over; 0.5 without it')
     parser.add_argument('--corrections-turned', type=int, metavar='SCENES', help='scenes per step from here on that come with several turns of their target; none without it')
+    parser.add_argument('--corrections-newest', type=float, metavar='SHARE', help='share of the corrections drawn from the newest recordings from here on')
+    parser.add_argument('--learning-rate-fall', type=float, nargs=2, metavar=('HIGH', 'LOW'), help='learning rate that falls within the steps from here, needs --score-every and --steps-from-here')
+    parser.add_argument('--average-last', type=int, metavar='N', help='also save the average weights of about the last N steps')
+    parser.add_argument('--micro-batch-size', type=int, choices=(8, 16, 32), help='windows per backward pass; the same gradient with less memory')
+    parser.add_argument('--render-workers', type=int, help='render processes of the main batch')
+    parser.add_argument('--mps-limit-gb', type=float, help='most memory of the GPU part')
+    parser.add_argument('--renderer-restart-gb', type=float, help='replace a render process that has grown above this')
+    parser.add_argument('--panels', nargs='*', default=[], metavar='NAME=FILE', help='scenes rendered beforehand, scored at every validation')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
     parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
@@ -198,6 +206,14 @@ def main():
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     if args.corrections_turned is not None:
         settings['--corrections-turned'] = str(args.corrections_turned)
+    settings.update({'--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
+                     '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
+    if args.panels:
+        argv += ['--panels', *args.panels]
+    if args.learning_rate_fall:
+        if '--learning-rate-fall' in argv:
+            del argv[argv.index('--learning-rate-fall'):argv.index('--learning-rate-fall') + 3]
+        argv += ['--learning-rate-fall', *map(str, args.learning_rate_fall)]
     for flag, value in settings.items():
         if value is not None:
             if flag in argv:

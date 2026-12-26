@@ -39,11 +39,21 @@ class MemoryWatch:
         self.data = dict(samples=0, peak_workers_bytes=0,peak_with_parent_bytes=0,min_available_bytes=None,
                          max_sample_gap_s=0., metric='physical_footprint' if self.usage else 'rss')
         self.last = time.monotonic()
+        self.lock = threading.Lock()  # A worker is not replaced in the middle of a sample.
         self.sample()
         self.thread = threading.Thread(target=self.monitor,daemon=True)
         self.thread.start()
 
+    def replace(self, old, new):
+        """Watch the process ``new`` in place of ``old``. ``self.workers`` is the pool's own list and has it already."""
+        with self.lock:
+            self.procs = [psutil.Process(new.pid) if p.pid == old.pid else p for p in self.procs]
+
     def sample(self):
+        with self.lock:
+            self._sample()
+
+    def _sample(self):
         values = []
         for p in self.procs:
             if self.usage:

@@ -40,7 +40,10 @@ def main():
     parser.add_argument('sets', type=Path, nargs='+')
     parser.add_argument('--data', type=Path, default=Path('data'))
     parser.add_argument('--evaluation', action='store_true', help='states on validation piles, for --same-state; never for training')
+    parser.add_argument('--newest', type=Path, nargs='+', default=[], help='which of the sets are the newest; training can draw a share of its corrections from them')
     args = parser.parse_args()
+    if {path.resolve() for path in args.newest} - {path.resolve() for path in args.sets}:
+        raise SystemExit('--newest names a set that is not among the sets')
     if (args.dest / 'trajectories').exists():
         raise SystemExit(f'{args.dest} is there already; choose a new name')
     chosen, repeated = choose(args.sets)
@@ -48,8 +51,10 @@ def main():
         link = args.dest / 'trajectories' / name
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(folder.resolve())
-    view, skipped = publish_corrections(args.dest, open_main(args.data), evaluation=args.evaluation)
-    print(json.dumps(dict(view=str(args.dest / 'sft'), revision=view.revision, used=len(view.report['recordings']), repeated_motions=repeated, refused=skipped, windows_left_out=sum(view.report['jumping_windows'].values()),
+    fresh = {path.resolve() / 'trajectories' for path in args.newest}
+    newest = {name for name, folder in chosen.items() if folder.parent.parent.resolve() in fresh}
+    view, skipped = publish_corrections(args.dest, open_main(args.data), evaluation=args.evaluation, newest=newest)
+    print(json.dumps(dict(view=str(args.dest / 'sft'), revision=view.revision, used=len(view.report['recordings']), newest=sum(bool(entry.get('newest')) for entry in view.report['corrections'].values()), repeated_motions=repeated, refused=skipped, windows_left_out=sum(view.report['jumping_windows'].values()),
                           commands=Counter(row['command'] for row in view.report['recordings'].values())), indent=1))
 
 

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+import pickle
 import random
 import time
 from contextlib import contextmanager
@@ -149,7 +150,8 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
             previous_config.setdefault(name, False)
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
-                          "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None}
+                          "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
+                          "corrections_newest": 0., "learning_rate_fall": None, "average_last": 0}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -200,6 +202,7 @@ def save_training_state(
     step: int,
     rng: np.random.Generator | None = None,
     log: dict | None = None,
+    average=None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -223,6 +226,8 @@ def save_training_state(
         }
     if log is not None:
         state["log"] = log
+    if average is not None:
+        state["average"] = average.state()
     torch.save(state, temporary)
     temporary.replace(path)
 
@@ -270,7 +275,7 @@ def supervised_batch_losses(
     obstacle_input_probability, action_coefficient, box_coefficient,
     offscreen_center_coefficient,
     micro_batch_size=16, accumulate_gradients=False, benchmark_profile=None,
-    window_seeds=None, sample_actions=False, inputs_only=False,
+    window_seeds=None, sample_actions=False, inputs_only=False, loss_scale=1.,
 ):
     """Losses of one batch. ``window_seeds`` gives each window its own noise and returns a list, one
     loss dict per window, as if each had been a batch of one after seeding. ``sample_actions``
@@ -402,7 +407,7 @@ def supervised_batch_losses(
             )
             if not torch.isfinite(losses["loss"]):
                 raise FloatingPointError("Non-finite supervised microbatch loss; previous checkpoint preserved")
-            losses["loss"].backward()
+            (loss_scale * losses["loss"] if loss_scale != 1. else losses["loss"]).backward()  # The reported losses are unscaled.
             for name, value in losses.items():
                 totals[name] = totals.get(name, 0) + value.detach()
             del outputs, losses, value, chunk_batch
@@ -606,7 +611,21 @@ def train(
     stop_at: int | None = None,
     validation_from: int = 0,
     keep_states: tuple[int, ...] = (),
+    corrections_newest: float = 0.,
+    learning_rate_fall: tuple[float, float] | None = None,
+    average_last: int = 0,
+    mps_limit_gb: float | None = None,
+    renderer_restart_gb: float | None = None,
+    panels: tuple[str, ...] = (),
 ) -> None:
+    if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
+        raise ValueError("corrections_newest is a share of the corrections")
+    if learning_rate_fall is not None and (stop_at is None or not validation_from < stop_at or not 0 < learning_rate_fall[1] <= learning_rate_fall[0]):
+        raise ValueError("A falling learning rate goes from HIGH to LOW between --validation-from and --stop-at")
+    if average_last and (average_last < 2 or stop_at is None):
+        raise ValueError("An average is over the last steps of a round with an end")
+    if hide_past and micro_batch_size < batch_size:
+        raise ValueError("The past cannot be hidden in micro-batches")
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
     if not 0 <= corrections_at_decision <= 1:
@@ -624,7 +643,7 @@ def train(
         validation_interval = 25 if view is not None else 250
     if view is not None and (benchmark_only_allow_unadmitted or initialize_only or paired_batches or tasks or phase_prompts or gradient_accumulation
                              or resume is not None or validation_split is not None or episode_storage is not None
-                             or batch_size != 32 or micro_batch_size != 32 or device != 'mps' or history_steps != 4 or depth_mode != 'blind'
+                             or batch_size != 32 or micro_batch_size not in (8, 16, 32) or device != 'mps' or history_steps != 4 or depth_mode != 'blind'
                              or not supervised_validation_probe_enabled or dense_segment_seconds < 0 or checkpoint_seconds <= 0):
         raise ValueError('An SFT view needs MPS, physical batch 32, history four, blind actor depth, unpaired supervised validation and its own split')
     if benchmark_only_allow_unadmitted:
@@ -811,7 +830,8 @@ def train(
             "micro_batch_size": micro_batch_size, "off_path": off_path,
             "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
-            "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned,
+            "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
+            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "average_last": average_last,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -839,6 +859,7 @@ def train(
     validation_interval_changed = False
     if full_state_checkpoint:
         log["run_config"]["full_state_checkpoint"] = True
+    saved_average = resume_state.get('average') if resume_state is not None else None
     if resume_state is not None:
         assert device_rng_plan is not None
         state = resume_state
@@ -960,17 +981,21 @@ def train(
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
         make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights)
-        pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples},off_path=off_path)
+        pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples},off_path=off_path,restart_bytes=round(renderer_restart_gb*1e9) if renderer_restart_gb else None)
         atexit.register(pile_loader.close)
     corrected = None
     if corrections is not None:
         from so101.corrections import CorrectionBatches, Prefetched
-        corrected = Prefetched(CorrectionBatches(corrections, make_ds, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
+        corrected = Prefetched(CorrectionBatches(corrections, make_ds, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, newest=corrections_newest, restart_bytes=round(renderer_restart_gb * 1e9) if renderer_restart_gb else None, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
         atexit.register(corrected.close)
     targets_panel = None
     if same_state is not None:
         from so101.same_state import SameState
         targets_panel = SameState(same_state, make_ds, seed=validation_seed, renderer={'samples': render_samples})
+    ready_panels = {}
+    for item in panels:  # Rendered beforehand by scripts/render_panel.py, so they cost the run no time to begin.
+        name, _, file = item.partition('=')
+        ready_panels[name] = pickle.loads(Path(file).read_bytes())
     box_ramp_start = log.setdefault('box_to_base_start', start_step - 1) if box_to_base else 0
     policy.model.box_to_base = 0.
 
@@ -979,6 +1004,8 @@ def train(
         metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,samples_seen)
         if targets_panel is not None:
             metrics['same_state'] = targets_panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization())
+        for name, panel in ready_panels.items():
+            metrics[f'panel {name}'] = panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization(), batch=min(32, micro_batch_size))
         log['validation'].append(metrics);log['status']='training'
         save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
             path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
@@ -986,11 +1013,21 @@ def train(
 
     if dense_panel is not None and completed_step == validation_from > 0:
         evaluate_view(completed_step, log['pile_consumed_cursor'])  # The starting point, by the same measures.
+    accumulate = gradient_accumulation or view is not None and micro_batch_size < batch_size  # Each part has its own backward pass, so only one is held at a time.
+    if mps_limit_gb is not None:  # An allocation above it fails, and the run ends with its last save.
+        torch.mps.set_per_process_memory_fraction(mps_limit_gb * 1e9 / torch.mps.recommended_max_memory())
+    average = None
+    if average_last:
+        from so101.short_round import RunningAverage
+        average = RunningAverage(policy, average_last, validation_from, saved_average)
     for step in range(start_step, steps + 1):
         if stop_at is not None and step > stop_at or (output / "STOP").exists() or (dense_segment_seconds and time.monotonic()-segment_start>=dense_segment_seconds):
             break
         step_start = time.monotonic()
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
+        if learning_rate_fall is not None:
+            from so101.short_round import falling_rate
+            current_lr = falling_rate(step, validation_from, stop_at, *learning_rate_fall)
         for group in optimizer.param_groups:
             group["lr"] = current_lr
         if paired_batches and dataset.task_contrast_groups:
@@ -1040,20 +1077,20 @@ def train(
             batch['hide_past'] = torch.from_numpy(rng.random(batch_size) < hide_past)
         if box_to_base:  # The predictor first learns to do without the box itself; until then its gradient is mostly noise.
             policy.model.box_to_base = box_to_base * min(1., (step - box_ramp_start) / BOX_RAMP)
-        if gradient_accumulation:
+        if accumulate:
             optimizer.zero_grad(set_to_none=True)
         losses, input_entity_mask, obstacle_slots = supervised_batch_losses(
             policy, batch, entity_config, device, depth_mode, matched_step,
             obstacle_input_probability, action_coefficient, box_coefficient,
             offscreen_center_coefficient, micro_batch_size=micro_batch_size,
-            accumulate_gradients=gradient_accumulation,
+            accumulate_gradients=accumulate,
         )
         loss = losses["loss"]
-        if not gradient_accumulation:
+        if not accumulate:
             optimizer.zero_grad(set_to_none=True)
         if not torch.isfinite(loss):
             raise FloatingPointError("Non-finite supervised loss; previous checkpoint preserved")
-        if not gradient_accumulation:
+        if not accumulate:
             loss.backward()
         if corrected is not None:
             waited = time.monotonic()
@@ -1061,16 +1098,21 @@ def train(
             waited = time.monotonic() - waited
             if hide_past:
                 extra['hide_past'] = torch.from_numpy(rng.random(corrections_batch) < hide_past)
+            parts = accumulate and micro_batch_size < corrections_batch
             extra_losses, _, _ = supervised_batch_losses(policy, extra, entity_config, device, depth_mode, False, 1., action_coefficient, box_coefficient,
-                                                         offscreen_center_coefficient, micro_batch_size=corrections_batch)
+                                                         offscreen_center_coefficient, micro_batch_size=micro_batch_size if parts else corrections_batch,
+                                                         accumulate_gradients=parts, loss_scale=corrections_weight if parts else 1.)
             if not torch.isfinite(extra_losses['loss']):
                 raise FloatingPointError('Non-finite loss of the corrections; previous checkpoint preserved')
-            (corrections_weight * extra_losses['loss']).backward()
+            if not parts:
+                (corrections_weight * extra_losses['loss']).backward()
         gradient_norm = float(torch.nn.utils.clip_grad_norm_(parameters, 10))
         if not math.isfinite(gradient_norm):
             raise FloatingPointError("Non-finite supervised gradients; previous checkpoint preserved")
         if dense_provider is not None: anchor=policy.model.action_out_proj.weight.detach().clone()
         optimizer.step()
+        if average is not None:
+            average.update()
         if dense_provider is not None:
             torch.mps.synchronize(); head_delta=(policy.model.action_out_proj.weight.detach()-anchor).abs().max().item()
             if not math.isfinite(head_delta) or head_delta<=0:raise FloatingPointError('No verified dense entity action-head update')
@@ -1160,11 +1202,15 @@ def train(
                 step,
                 rng,
                 log,
+                average,
             )
             last_save = time.monotonic()
             row['checkpoint_save_seconds'] = last_save - save_started
         if step in keep_states:  # The timed save is overwritten; these stay.
-            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log)
+            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log, average)
+            if average is not None:
+                with average.in_place():
+                    save_entity_checkpoint(output / 'kept' / f'{step:06d}' / 'averaged', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
             save_entity_checkpoint(output / 'kept' / f'{step:06d}', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
         if dense_panel is not None and ((step - validation_from) % validation_interval==0 or step in (steps, stop_at)):
             evaluate_view(step, row['samples_seen'])
@@ -1174,7 +1220,10 @@ def train(
         atexit.unregister(corrected.close);corrected.close()
     log["status"] = "stopped" if completed_step < steps else "completed"
     atomic_json(output / "sft_training.json", log)
-    save_training_state(training_state, policy, optimizer, completed_step, rng, log)
+    save_training_state(training_state, policy, optimizer, completed_step, rng, log, average)
+    if average is not None:
+        with average.in_place():
+            save_entity_checkpoint(output / 'averaged', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
     if sim is not None:
         sim.close()
     save_entity_checkpoint(
@@ -1229,6 +1278,12 @@ def main() -> None:
     parser.add_argument("--corrections-closing", type=float, help="Share of 'close and lift' among the single correction windows, instead of 0.15; the other moments keep their proportions")
     parser.add_argument("--corrections-at-decision", type=float, default=.5, help="Chance that a single correction window begins where the planner took over, and not later")
     parser.add_argument("--corrections-turned", type=int, default=0, help="Scenes per step that come with several turns of their target, up to four each, in place of single windows")
+    parser.add_argument("--corrections-newest", type=float, default=0., help="Share of the corrections drawn from the recordings that the set calls its newest, see combine_corrections.py --newest")
+    parser.add_argument("--learning-rate-fall", type=float, nargs=2, metavar=("HIGH", "LOW"), help="Learning rate that falls from HIGH to LOW between --validation-from and --stop-at, in place of the schedule")
+    parser.add_argument("--average-last", type=int, default=0, help="Also save the average of the weights over about the last N steps, in OUTPUT/averaged; training goes on from the weights themselves")
+    parser.add_argument("--mps-limit-gb", type=float, help="Most memory the GPU part may take; beyond it the run ends with its last save")
+    parser.add_argument("--renderer-restart-gb", type=float, help="Replace a render process that has grown above this")
+    parser.add_argument("--panels", nargs="*", default=(), metavar="NAME=FILE", help="Scenes rendered beforehand by scripts/render_panel.py, scored at every validation")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
     parser.add_argument("--same-state", type=Path, help="Evaluation set of one state with several targets, from publish_corrections(evaluation=True); scored at every validation")
     parser.add_argument("--stop-at", type=int, help="End after this step, saved so that it can go on; --steps still shapes the learning rate")
@@ -1357,6 +1412,8 @@ def main() -> None:
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
         box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
+        corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, average_last=args.average_last,
+        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels),
     )
 
 

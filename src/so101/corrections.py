@@ -183,9 +183,10 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
     return ''
 
 
-def publish_corrections(root, main, evaluation=False):
+def publish_corrections(root, main, evaluation=False, newest=()):
     """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
 
+    ``newest`` names the recordings, ``pile/trajectory``, that training may draw apart from the older ones.
     Returns the view and the reason for each recording left out; ``jumping_windows`` in its report counts the windows
     left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
@@ -228,7 +229,7 @@ def publish_corrections(root, main, evaluation=False):
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
         report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'),
-                                          **({'turned': turned} if turned else {}))
+                                          **({'turned': turned} if turned else {}), **({'newest': True} if name in newest else {}))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -248,7 +249,8 @@ class CorrectionWindows:
     them in a new order. Repeatable, and it continues from a saved state.
     """
 
-    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0):
+    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0.):
+        self.newest = newest  # Share of the draws from the recordings the view calls its newest; the others then come from the older ones.
         self.turned = turned  # Scenes per batch that come with several turns of their target, in place of single windows of their command.
         self.closing = closing  # Share of 'close and lift' among single windows; states with several targets rarely have that moment.
         entries = snapshot.view.report.get('corrections')
@@ -260,11 +262,16 @@ class CorrectionWindows:
         self.scenes = defaultdict(list)  # And those that begin alike but for how the target lies.
         if turned and not any(entry.get('turned') for entry in entries.values()):
             raise ValueError('this set has no turned scenes')
+        if newest and not any(entry.get('newest') for entry in entries.values()):
+            raise ValueError('this set names no newest recordings')
+        fresh = set()  # Windows of the newest recordings, while they are drawn apart.
         for key, (_, command, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
             self.where[key], self.command[key] = entry.get('moment', 'late'), command
-            pool = self.pools.setdefault('single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
+            if newest and entry.get('newest'):
+                fresh.add(key)
+            pool = self.pools.setdefault('single newest' if key in fresh else 'single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
             # The turns of one scene count as one attempt, or they would crowd out the others.
             first, later = pool[f"turned {entry['turned']}" if entry.get('turned') else entry['attempt']].setdefault(rid, ([], []))
             if entry.get('turned') and frame == entry['decision_frame']:
@@ -276,15 +283,26 @@ class CorrectionWindows:
             (first if frame == entry['decision_frame'] else later).append(key)
         for kind, state, keys in [('group', *item) for item in self.states.items()] + [('turned', *item) for item in self.scenes.items()]:
             if len(keys) > 1:  # A state counts for the command and moment of each of its targets.
+                side = f'{kind} newest' if any(key in fresh for key in keys) else kind  # A state that got new answers is new as a whole.
                 for key in keys:
-                    self.pools.setdefault(kind, {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
+                    self.pools.setdefault(side, {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
 
     def _next(self, kind):
         """The next entry of a pool: an attempt's recordings, or the windows of a state."""
         name = kind
-        pool = self.pools[kind]
+        pool = self.pools.get(kind, {})  # Empty if there are only newest ones.
         shares = COMMANDS
         for level in range(2):
+            if self.newest and level == 0:
+                # The command is drawn from all there is, so a newest set without some command does not change the shares.
+                fresh = self.pools.get(f'{kind} newest', {})
+                names = sorted(pool.keys() | fresh.keys())
+                weights = np.array([shares[n] for n in names])
+                chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
+                if chosen in fresh and (chosen not in pool or self.rng.random() < self.newest):
+                    pool, name = fresh, f'{kind} newest'
+                pool, name = pool[chosen], f'{name}/{chosen}'
+                continue
             shares = shares if level == 0 else shares_of(chosen, self.closing if kind == 'single' else None)
             names = sorted(pool)
             weights = np.array([shares[n] for n in names])
@@ -301,7 +319,7 @@ class CorrectionWindows:
         if count > len(self.where):
             raise ValueError(f'there are only {len(self.where)} windows')
         chosen, taken = [], set()
-        if 'group' in self.pools:
+        if self.pools.keys() & {'group', 'group newest'}:
             for _ in range(20 * self.groups):  # A state may come up twice; a small set may have too few.
                 if len(taken) == self.groups:
                     break
@@ -355,14 +373,14 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, workers=1, renderer=None, pool=None, use=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., workers=1, renderer=None, pool=None, use=None, restart_bytes=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
         if self.snapshot.view.report.get('use') != use:
             raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
-        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned, newest)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
         if self.index.keys() != self.snapshot.data.keys():
@@ -370,7 +388,7 @@ class CorrectionBatches:
         if pool is None:
             from so101.control_model.dense_render_pool import DenseRenderPool
 
-            pool = DenseRenderPool(nslots=workers, catalog=self.snapshot.root, renderer=renderer)
+            pool = DenseRenderPool(nslots=workers, catalog=self.snapshot.root, renderer=renderer, restart_bytes=restart_bytes)
         self.pool, self.workers, self.count = pool, workers, 0
         self.bridge = DatasetBridge(dataset, pool)
         self.bridge.catalog = str(self.snapshot.root)

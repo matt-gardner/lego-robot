@@ -7,7 +7,7 @@ import multiprocessing as mp
 import time
 import traceback
 
-from .dense_render_memory import MemoryWatch
+from .dense_render_memory import MemoryWatch, footprint
 
 
 def _worker(conn, catalog, renderer):
@@ -36,10 +36,12 @@ def _worker(conn, catalog, renderer):
 
 
 class DenseRenderPool:
-    def __init__(self,nslots=4,*,catalog,renderer=None,limit_bytes=52*2**30,reserve_bytes=12*2**30):
+    def __init__(self,nslots=4,*,catalog,renderer=None,limit_bytes=52*2**30,reserve_bytes=12*2**30,restart_bytes=None):
+        """``restart_bytes``: a worker that has grown above this is replaced by a new one before its next request. Its pictures are the same, only its memory begins anew."""
         if type(nslots) is not int or not 1 <= nslots <= 8:
             raise ValueError('1..8 execution lanes required')
-        ctx = mp.get_context('spawn')
+        self.start, self.restart_bytes, self.restarts = (str(catalog),renderer), restart_bytes, 0
+        ctx = self.ctx = mp.get_context('spawn')
         self.procs, self.pipes = [], []
         self.pending = [None]*nslots
         self.highest = [-1]*nslots
@@ -68,10 +70,33 @@ class DenseRenderPool:
         if self.watch.error: raise RuntimeError(self.watch.error)
         if type(slot) is not int or not 0 <= slot < len(self.pipes): raise ValueError('unknown slot')
 
+    def _renew(self, slot):
+        """Replace an idle worker."""
+        parent, child = self.ctx.Pipe()
+        proc = self.ctx.Process(target=_worker,args=(child,*self.start),name=f'dense-render-{slot}',daemon=True)
+        try:
+            proc.start()
+        except BaseException:
+            parent.close()
+            raise
+        finally:
+            child.close()
+        old, pipe = self.procs[slot], self.pipes[slot]
+        # The watch follows the new one before the old one ends: a process that is gone counts as an error there.
+        self.procs[slot], self.pipes[slot] = proc, parent
+        self.watch.replace(old, proc)
+        pipe.send(None)
+        pipe.close()
+        old.join(10)
+        if old.is_alive(): old.kill(); old.join(3)
+        self.restarts += 1
+        print('render_worker_restarted', slot, 'to give its memory back; restarts so far', self.restarts, flush=True)
+
     def submit(self,slot,ordinal,request):
         self._check(slot)
         if self.pending[slot] is not None: raise RuntimeError('slot already has outstanding request')
         if type(ordinal) is not int or ordinal <= self.highest[slot] or ordinal in self.pending: raise ValueError('expected unique active ordinal increasing within slot')
+        if self.restart_bytes is not None and footprint(self.procs[slot].pid) > self.restart_bytes: self._renew(slot)
         self.pipes[slot].send((ordinal,request))
         self.pending[slot], self.highest[slot] = ordinal, ordinal
 

@@ -77,11 +77,12 @@ def compare_turns(scenes, plans, wanted, apart=10., clear=75.):
 class SameState:
     """The states of one evaluation set, rendered once and kept in memory. ``evaluate`` samples each plan with noise that a state's targets share."""
 
-    def __init__(self, store, make_dataset, *, seed=0, most=240, workers=1, renderer=None, pool=None, draws=2):
+    def __init__(self, store, make_dataset, *, seed=0, most=240, workers=1, renderer=None, pool=None, draws=2, training=False):
+        """``training`` takes a set for training instead of one for evaluation: a score on what the model learns from, to tell learning from memorising."""
         from so101.corrections import EVALUATION, CorrectionBatches
         from so101.off_path import robot_of
 
-        batches = CorrectionBatches(store, make_dataset, seed=seed, workers=workers, renderer=renderer, pool=pool, use=EVALUATION)
+        batches = CorrectionBatches(store, make_dataset, seed=seed, workers=workers, renderer=renderer, pool=pool, use=None if training else EVALUATION)
         try:
             entries, segments = batches.snapshot.view.report['corrections'], batches.snapshot.segments
             groups = {}  # Targets are compared within one command: another command is another task, not another target.

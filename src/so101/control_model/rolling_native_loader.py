@@ -143,7 +143,7 @@ class NativeRolling:
     that does not allow it is used as recorded, and the reason is counted.
     """
 
-    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None, off_path=0., follow=True):
+    def __init__(self, snapshot, dataset, log, make_dataset, *, workers=3, ahead=96, renderer=None, off_path=0., follow=True, restart_bytes=None):
         """Without ``follow`` the view stays the one it began with. A view takes minutes to open and briefly the room of two."""
         self.off_path, self.follow = off_path, follow
         self.workers = workers
@@ -152,7 +152,7 @@ class NativeRolling:
         self.cursor = log['pile_consumed_cursor']
         self.tokens = itertools.count(1)
         self.lock = threading.Lock()
-        self.pool = DenseRenderPool(nslots=workers, catalog=snapshot.root, renderer=renderer)
+        self.pool = DenseRenderPool(nslots=workers, catalog=snapshot.root, renderer=renderer, restart_bytes=restart_bytes)
         self.bridge = DatasetBridge(dataset, self.pool)
         self.background = ThreadPoolExecutor(1, thread_name_prefix='view')
         self.arriving = self.refresh_error = None

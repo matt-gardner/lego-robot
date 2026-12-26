@@ -1,0 +1,113 @@
+"""Switches for short training rounds: same gradient in parts, a falling rate, an average, renewed renderers, a share for the newest corrections."""
+from collections import Counter
+import os
+import time
+
+import numpy as np
+import pytest
+import torch
+from test_corrections import correct, main_view
+from test_sft_view import lego_data  # noqa: F401
+
+from so101.control_model import dense_render_pool as ipc
+from so101.control_model.rolling_resident import Snapshot
+from so101.corrections import CorrectionWindows, publish_corrections
+from so101.short_round import RunningAverage, falling_rate
+
+
+def test_the_rate_falls_from_the_first_step_of_the_round_to_its_last():
+    rates = [falling_rate(step, 100, 550, 3e-5, 3e-6) for step in range(101, 551)]
+    assert rates[0] == pytest.approx(3e-5) and rates[-1] == pytest.approx(3e-6)
+    assert all(a > b for a, b in zip(rates, rates[1:])) and rates[225] == pytest.approx(1.65e-5, rel=.02)
+    for wrong in ((5, 5, 1e-5, 1e-6), (1, 5, 1e-6, 1e-5), (1, 5, 1e-5, 0.)):
+        with pytest.raises(ValueError):
+            falling_rate(3, *wrong)
+
+
+def test_the_average_follows_the_last_steps_and_leaves_the_model_as_it_was():
+    model = torch.nn.Linear(2, 1, bias=False)
+    frozen = model.register_parameter('frozen', torch.nn.Parameter(torch.ones(1), requires_grad=False)) or model.frozen
+    average, values = RunningAverage(model, 20, start=5), []
+    for step in range(200):
+        values.append(step + 1.)
+        with torch.no_grad():
+            model.weight.fill_(values[-1])
+        average.update()
+        if step == 3:
+            assert average.mean['weight'][0, 0].item() == pytest.approx(np.mean(values))  # A plain mean at first.
+    assert 185 < average.mean['weight'][0, 0].item() < 195
+    before = model.weight.detach().clone()
+    with average.in_place():
+        assert torch.equal(model.weight, average.mean['weight']) and torch.equal(frozen, torch.ones(1))
+    assert torch.equal(model.weight, before)
+    again = RunningAverage(model, 20, start=5, saved=average.state())  # The round was interrupted.
+    assert again.count == 200 and torch.equal(again.mean['weight'], average.mean['weight'])
+    assert RunningAverage(model, 20, start=300, saved=average.state()).count == 0  # A new round begins its own.
+
+
+def grow(conn, catalog, renderer):
+    kept = []
+    while (message := conn.recv()) is not None:
+        ordinal, size = message
+        kept.append(np.ones(size, np.uint8))
+        conn.send((ordinal, True, dict(telemetry={'pid': os.getpid()})))
+
+
+def test_a_worker_that_has_grown_is_replaced_between_two_requests(monkeypatch):
+    monkeypatch.setattr(ipc, '_worker', grow)
+    with ipc.DenseRenderPool(nslots=2, catalog=None, reserve_bytes=0, restart_bytes=400 * 2 ** 20) as pool:
+        first = [p.pid for p in pool.procs]
+        pids = []
+        for ordinal in range(3):
+            pool.submit(0, ordinal, 300 * 2 ** 20)
+            pids.append(pool.result(0, ordinal)['telemetry']['pid'])
+        pool.submit(1, 9, 1)
+        assert pool.result(1, 9)['telemetry']['pid'] == first[1]
+        time.sleep(.6)  # The watch goes on with the new one.
+        assert pool.restarts >= 1 and pids[0] == first[0] != pids[-1] and pool.watch.error is None
+        assert {p.pid for p in pool.watch.procs[1:]} == {p.pid for p in pool.procs}
+
+
+def newest(lego_data, share):  # noqa: F811
+    old = [correct(lego_data, f'o{i}', f'o{i}', 2) for i in range(6)]
+    for i in range(2):
+        correct(lego_data, f'n{i}', f'n{i}', 2)
+    place = dict(phrase='place', target_index=1, goal_xy=[.2, 0.], goal_point='resting box centre')
+    for i in range(3):  # Only the older ones have places.
+        correct(lego_data, f'p{i}', f'p{i}', 2, command=place)
+    names = {f'{old[0].parent.name}/traj_n{i}' for i in range(2)}
+    publish_corrections(lego_data.root / 'corrections/first', main_view(lego_data), newest=names)
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    return snapshot, CorrectionWindows(snapshot, seed=1, newest=share)
+
+
+def test_the_newest_get_their_share_and_the_commands_keep_theirs(lego_data, monkeypatch):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    snapshot, windows = newest(lego_data, .5)
+    entries, count, commands = snapshot.view.report['corrections'], Counter(), Counter()
+    for _ in range(600):
+        for key in windows.draw(4):
+            rid = snapshot.segments[snapshot.data[key][2]][0]['recording_id']
+            commands[windows.command[key]] += 1
+            if windows.command[key] == 'grasp':
+                count[bool(entries[rid].get('newest'))] += 1
+    assert abs(count[True] / count.total() - .5) < .05  # Of two recordings against six.
+    assert abs(commands['grasp'] / commands.total() - 5 / 7) < .04
+    state = windows.state()
+    after = [windows.draw(4) for _ in range(5)]
+    again = CorrectionWindows(snapshot, seed=7, newest=.5)
+    again.restore(state)
+    assert [again.draw(4) for _ in range(5)] == after
+
+
+def test_without_a_share_nothing_changes(lego_data, monkeypatch):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    snapshot, windows = newest(lego_data, 0.)
+    assert not any('newest' in name for name in windows.pools)
+    entries = snapshot.view.report['corrections']
+    for entry in entries.values():
+        entry.pop('newest', None)
+    plain = CorrectionWindows(snapshot, seed=1)
+    assert [plain.draw(4) for _ in range(20)] == [windows.draw(4) for _ in range(20)]
+    with pytest.raises(ValueError, match='no newest'):
+        CorrectionWindows(snapshot, newest=.5)
