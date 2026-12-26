@@ -217,9 +217,10 @@ def study(args, arm, attempt):
         closed = tick > first and continuation.shut(np.asarray(recorder.requested[first:], float)) is not None
         if args.before_contact and (closed or recorder.touched_piece or continuation.arm_touches(recorder.world)):
             break
-        pressed = continuation.both_jaws_press(recorder)
+        pressed, shut = continuation.both_jaws_press(recorder), continuation.shut(policy[:EVERY + 1]) is not None
         demo_recorder.ATTEMPT_LIMIT = args.try_seconds
-        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, continuation.shut(policy[:EVERY + 1]) is not None, args.most):
+        make = continuation.Early if args.early and not shut else continuation.Continuation  # A hand about to close is there already.
+        for report, going in continuation.corrections(lambda: slot.begin(moment), toward, args.tries, pressed, shut, args.most, make):
             row['tries'].append(report)
             row.update(touches=len(going.touches), touches_target=trial.demo.target in going.touches, pressed=going.pressed)
         demo_recorder.ATTEMPT_LIMIT = PATIENT_S
@@ -285,6 +286,7 @@ def main():
     parser.add_argument('--per-attempt', type=int, help='only this many decisions of each attempt, those with the hand low beside the piece first (see so101.correction_selection)')
     parser.add_argument('--redo', type=Path, help='an earlier OUT: only decisions that failed there or needed the hand to back up are tried again, the others are taken over')
     parser.add_argument('--before-contact', action='store_true', help='stop at the first touch or closing of an attempt')
+    parser.add_argument('--early', action='store_true', help='hands that still move get going at once too (grasp_continuation.Early)')
     parser.add_argument('--corrections', type=Path, help='also save each correction that worked as a whole recording under this folder')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)

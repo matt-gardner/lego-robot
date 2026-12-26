@@ -157,7 +157,7 @@ def study(args, arm, attempt):
                 if 'saved' in known:
                     worked.append(target)
                 return
-            tries, going = ask(arm, slot, moment, target, trial.demo.target, hand, args.tries)
+            tries, going = ask(arm, slot, moment, target, trial.demo.target, hand, args.tries, make=continuation.Early if args.early else continuation.Continuation)
             last = tries[-1]
             row = dict(name=attempt['name'], decision=number, tick=tick, time_s=(tick - first) * DT, target=target, success=last['success'], kind=last['kind'], why=last['why'], tries=tries,
                        stage=stage, moved_mm=0.)
@@ -270,6 +270,7 @@ def main():
     parser.add_argument('--tries', type=int, default=2)
     parser.add_argument('--unseen', type=int, default=1, help='further pieces of a group that may lie outside the wrist image')
     parser.add_argument('--evaluation', action='store_true')
+    parser.add_argument('--early', action='store_true', help='hands that still move get going at once too (grasp_continuation.Early)')
     parser.add_argument('--only', nargs='+')
     parser.add_argument('--redo-slow', action='store_true', help='only states where a grasp ran out of time: ask for that one again, and go on from there')
     parser.add_argument('--ask-more', action='store_true', help='only finished states of dense piles that gave no group: ask about further pieces')

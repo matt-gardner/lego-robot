@@ -85,6 +85,7 @@ def main():
     parser.add_argument('--redo', type=Path, help='an earlier decisions folder to take over what worked without backing up')
     parser.add_argument('--tries', type=int, default=4)
     parser.add_argument('--most', type=float, default=8, help='ways to try at one decision; what works after many failures is not chosen anyway')
+    parser.add_argument('--early', action='store_true', help='hands that still move get going at once too (grasp_continuation.Early)')
     args = parser.parse_args()
     began, out, attempts = time.time(), args.out, [row for row in read_attempts(args.attempts) if not (args.failed_only and row.get('success'))]
     args.out, args.corrections, args.first_decision, args.before_contact, args.try_seconds = out / 'decisions', out / 'all', 0, False, TRY_S
