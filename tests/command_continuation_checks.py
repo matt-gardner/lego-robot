@@ -247,6 +247,31 @@ def test_a_first_stroke_that_leaves_the_piece_lying_is_no_success_however_it_end
     assert any(report['why'] == 'the first stroke did not move the piece' for report in reports), reports
 
 
+def test_a_hand_that_leaves_the_piece_behind_or_climbs_on_it_stops_soon(arm):
+    def nailed(episode):  # The piece is reported where it lay at first, as if it had got stuck.
+        demo, begun = episode.demo, []
+        slide, centre = demo.slide, demo.centre
+
+        def once(stroke, speed=0.):
+            if begun:
+                return slide(stroke, speed)
+            begun.append(centre())
+            demo.centre = lambda: begun[0]
+            demo.recorder.touching = {5}
+            try:
+                return slide(stroke, speed)
+            finally:
+                demo.centre = centre
+        demo.slide = once
+    report, going = tried('push', arm, behind(arm, .012), [.2, -.07], TILES, [TILE] * 2, before=nailed)[0]
+    assert report['ends'][0] == 'slid past', report
+    phases = going.recorder.tick_phase
+    first = phases.index('push', going.from_tick)
+    last = next(i for i in range(first, len(phases)) if phases[i] != 'push')
+    hand = [arm.site(going.recorder.q[i])[:2] for i in (first, last)]
+    assert np.linalg.norm(hand[1] - hand[0]) < .03
+
+
 def test_on_open_table_the_jaws_go_round_without_rising(arm):
     joints = behind(arm, -.035)  # On the wrong side.
     report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2)[-1]

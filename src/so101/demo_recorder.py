@@ -54,6 +54,8 @@ SCRAPE_LEASH = .01  # While the hand scrapes along the table.
 STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; radians a second for the way and for the hand.
 SLID_OFF = .012  # With its middle this far beside the jaws' middle, a piece no longer rests on their broad side of 20 mm.
 SINK_SPEED = .04  # Metres a second at which a hand too high for its stroke comes down while it sets off.
+SLID_PAST = .012  # Metres that the hand may go farther than the piece it pushes. A piece that turns lets it go some way.
+CLIMBED = .0035  # Metres above its order at which the hand is riding up on the piece. In strokes that arrive it is 0.5 mm in the middle and 1.6 mm for 90 %.
 STUCK_WAY = .03  # The piece must follow the jaws by a fifth of this.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
@@ -530,7 +532,7 @@ class Demonstration:
         recorder, goal = self.recorder, np.asarray(self.plan['goal'])
         first = self.centre() if first is None else first
         stroke, shift, idle = self.plan, None, 0
-        self.ends, self.lifts = [], 0
+        self.ends, self.lifts, self.strokes, self.first_idle = [], 0, 0, False
         for attempt in range(PUSH_STROKES):
             if reach and not attempt:
                 reach()
@@ -542,13 +544,16 @@ class Demonstration:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
                 self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
             before = self.centre()
+            if not attempt and np.linalg.norm(goal - before[:2]) <= .008:  # The way there brought it to its goal already.
+                self.ends.append('at its goal')
+                break
             self.ends.append(self.slide(stroke, 0. if attempt else speed))
+            if not attempt:  # Before the hand is taken back, which may drag the piece along.
+                self.first_idle = bool(np.linalg.norm(self.centre()[:2] - before[:2]) < .003)
             recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2)  # Its target runs ahead of the hand; without this it would creep on.
             recorder.hold(.2)
             self.strokes = attempt + 1
             error, moved = np.linalg.norm(goal - self.centre()[:2]), np.linalg.norm(self.centre()[:2] - before[:2])
-            if not attempt:
-                self.first_idle = bool(moved < .003 and np.linalg.norm(goal - before[:2]) > .008)
             idle = idle + 1 if moved < .001 else 0
             if error <= PUSH_DONE or idle and error <= .008 or idle > 1 or attempt + 1 == PUSH_STROKES:  # Within the success limit, millimetres are not worth another stroke.
                 break
@@ -599,6 +604,7 @@ class Demonstration:
         jaws, z, start = face(here), arm.site(stroke['path'][0])[2], self.centre()[:2]
         way = facing = math.atan2(*(aim - start)[::-1])
         gone, met, trail, rise, high = 0., False, [], 0., max(0., here[2] - z)
+        met_at, climbing = None, 0
         while True:
             high = max(0., high - SINK_SPEED * STEER_DT)  # A hand that starts too high comes down at once, or it would pass over a flat piece.
             centre, there = self.centre()[:2], arm.site(self.world.joints())
@@ -614,6 +620,12 @@ class Demonstration:
             if left @ ahead <= .001 or np.linalg.norm(left) <= .0015:
                 return 'arrived'
             if met:
+                if met_at is None:
+                    met_at = hand, centre
+                lead = float(((hand - met_at[0]) - (centre - met_at[1])) @ ahead)  # How much farther the hand has gone than the piece since they met.
+                climbing = climbing + 1 if there[2] - (z + high + rise) > CLIMBED else 0
+                if lead > SLID_PAST or climbing > .1 / STEER_DT:
+                    return 'slid past'
                 trail.append((gone, centre))
                 back = next((at for way_then, at in reversed(trail) if gone - way_then >= STUCK_WAY), None)
                 if back is not None and np.linalg.norm(centre - back) < .2 * STUCK_WAY:

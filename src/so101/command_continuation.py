@@ -598,7 +598,7 @@ class Push(Going):
         arm, demo, start, goal = self.arm, self.demo, self.recorder.request.copy(), np.asarray(self.trial.goal, float)
         points, centre = demo.points(), demo.centre()
         far, on_table, above = float(np.linalg.norm(goal - centre[:2])), [], []
-        if far <= demo_recorder.PUSH_DONE:
+        if far <= .008:  # As near as the recorder's check asks for.
             raise planner.NoPlan('the piece is at its goal already')
         if not self.touches and not self.low(points):
             return self.strokes_from_above(points, centre, start, goal, far)
