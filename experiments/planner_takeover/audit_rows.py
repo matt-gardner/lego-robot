@@ -111,7 +111,7 @@ def study(job):
     cloud = planner.Scene(recording.pile.part_bytes, recording['body_poses_xyz_wxyz'][0].astype(float), recording.static_boxes).clouds[target]
     points = (cloud - first[:3]) @ Rotation.from_quat(np.roll(first[3:], -1)).as_matrix()
     whole = dict(set=job['set'], id=recording.doc['trajectory_id'], pile=recording.doc['pile_id'], target=int(target), held=held)
-    if entry:
+    if entry and not job.get('whole'):  # ``whole``: a correction from the very start, looked at like a recording.
         group = (entry.get('same_state') or entry.get('turned') or entry.get('closing') or {})
         whole.update(kind=entry.get('kind'), moment=entry.get('moment'), made=entry.get('made'), group=group.get('id') if isinstance(group, dict) else None, lie=(entry.get('turned') or {}).get('lie'))
         ticks = [begin]
