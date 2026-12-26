@@ -5,11 +5,12 @@ import math
 import torch
 
 
-def falling_rate(step, start, stop, high, low):
-    """The learning rate of ``step`` in a round that follows step ``start`` and ends with step ``stop``: from ``high`` to ``low`` along half a cosine."""
-    if not (start < stop and 0 < low <= high and math.isfinite(high)):
-        raise ValueError('a falling learning rate needs start < stop and 0 < low <= high')
-    done = min(max((step - start - 1) / max(stop - start - 1, 1), 0.), 1.)
+def falling_rate(step, start, stop, high, low, hold=0.):
+    """The learning rate of ``step`` in a round that follows step ``start`` and ends with step ``stop``: ``high`` for the share ``hold`` of the round, then down to ``low`` along half a cosine."""
+    if not (start < stop and 0 < low <= high and math.isfinite(high) and 0 <= hold < 1):
+        raise ValueError('a falling learning rate needs start < stop, 0 < low <= high and a hold below 1')
+    begin = start + round(hold * (stop - start))
+    done = min(max((step - begin - 1) / max(stop - begin - 1, 1), 0.), 1.)
     return low + (high - low) * (1 + math.cos(math.pi * done)) / 2
 
 

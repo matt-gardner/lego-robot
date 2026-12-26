@@ -151,7 +151,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
-                          "corrections_newest": 0., "learning_rate_fall": None, "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0}
+                          "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -616,6 +616,7 @@ def train(
     keep_states: tuple[int, ...] = (),
     corrections_newest: float = 0.,
     learning_rate_fall: tuple[float, float] | None = None,
+    rate_hold: float = 0.,
     average_last: int = 0,
     mps_limit_gb: float | None = None,
     renderer_restart_gb: float | None = None,
@@ -845,7 +846,7 @@ def train(
             "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
-            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
+            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -1054,7 +1055,7 @@ def train(
         current_lr = scheduled_learning_rate(step, steps, learning_rate, learning_rate_schedule, warmup_fraction)
         if learning_rate_fall is not None:
             from so101.short_round import falling_rate
-            current_lr = falling_rate(step, validation_from, stop_at, *learning_rate_fall)
+            current_lr = falling_rate(step, validation_from, stop_at, *learning_rate_fall, rate_hold)
         for group in optimizer.param_groups:
             group["lr"] = current_lr
         if paired_batches and dataset.task_contrast_groups:
@@ -1325,6 +1326,7 @@ def main() -> None:
     parser.add_argument("--renderer-restart-gb", type=float, help="Replace a render process that has grown above this")
     parser.add_argument("--panels", nargs="*", default=(), metavar="NAME=FILE", help="Scenes rendered beforehand by scripts/render_panel.py, scored at every validation")
     parser.add_argument("--image-layers", type=int, help="Train the image connector (0) and the last N layers of the image encoder as well; frozen without it")
+    parser.add_argument("--rate-hold", type=float, default=0., help="Share of the round in which --learning-rate-fall stays at its first value")
     parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
     parser.add_argument("--stop-if-worse", type=float, metavar="DEGREES", help="End, with everything saved, once a validation finds the arm's error on ordinary windows this much above the run's first one")
     parser.add_argument("--image-rate", type=float, default=1e-5, help="Learning rate of the image parts; it falls together with the main one")
@@ -1456,7 +1458,7 @@ def main() -> None:
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
         box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
-        corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, average_last=args.average_last,
+        corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
         mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, stop_if_worse=args.stop_if_worse,
     )
 

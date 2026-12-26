@@ -19,7 +19,9 @@ def test_the_rate_falls_from_the_first_step_of_the_round_to_its_last():
     rates = [falling_rate(step, 100, 550, 3e-5, 3e-6) for step in range(101, 551)]
     assert rates[0] == pytest.approx(3e-5) and rates[-1] == pytest.approx(3e-6)
     assert all(a > b for a, b in zip(rates, rates[1:])) and rates[225] == pytest.approx(1.65e-5, rel=.02)
-    for wrong in ((5, 5, 1e-5, 1e-6), (1, 5, 1e-6, 1e-5), (1, 5, 1e-5, 0.)):
+    held = [falling_rate(step, 100, 440, 1e-4, 1e-5, .6) for step in range(101, 441)]
+    assert set(held[:204]) == {1e-4} and held[-1] == pytest.approx(1e-5) and all(a > b for a, b in zip(held[204:], held[205:]))
+    for wrong in ((5, 5, 1e-5, 1e-6), (1, 5, 1e-6, 1e-5), (1, 5, 1e-5, 0.), (1, 5, 1e-5, 1e-6, 1.)):
         with pytest.raises(ValueError):
             falling_rate(3, *wrong)
 
