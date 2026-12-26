@@ -43,6 +43,7 @@ SQUARE, BEHIND = math.radians(20), .03  # How well the jaws must face the way, a
 AT_EDGE = .025  # Metres from the hand to the nearest edge of a piece that it is about to push.
 UPRIGHT = math.radians(12)
 REST_OFF = .010  # Metres. A hand that rests with the piece this near to over its goal goes down at once and steers it there on the way.
+LOWER_SPEED = .045  # Metres a second: the most that a piece from there sinks, as those that are let down from the usual height.
 SLANT = math.radians(3)  # A stroke that leads farther past the goal than this goes round something.
 TRIES, WINNERS = 6, 2  # Ways carried out at most, and how many must work before the shortest of them is taken.
 ENDED = ('retract', 'rest', 'view', 'hold')  # Phases after the work is done.
@@ -396,8 +397,8 @@ class Place(Going):
     def way_down(self, down):
         """The orders to the table along ``down``, which begins above the goal. It sinks from the first moment, as in recordings; what the hand is off is put right meanwhile."""
         seconds, aside = max(.5, 2 * math.sqrt(len(down) * .002 / .05)), self.recorder.request - down[0]
-        if self.hangs and len(down) > 1:  # At the greatest speed that this way has anyhow, but at once: a policy that carries out half a second of a soft start hangs there for ever.
-            peak = grasping.PEAK[0], 1.875 * len(down) * .002 / seconds
+        if self.hangs and len(down) > 1:  # At once and at the speed of a piece on its way down in recordings: a policy that carries out half a second of a soft start hangs there for ever.
+            peak = grasping.PEAK[0], max(LOWER_SPEED, 1.875 * len(down) * .002 / seconds)
             way = quick_way(self.arm, np.asarray(down, float), self.speed, np.full(len(down) - 1, seconds / (len(down) - 1)), peak=peak, ramps=grasping.EARLY)
         else:
             way = follow([down[0], *down], self.speed, seconds)
