@@ -1240,7 +1240,8 @@ def train(
             if stop_if_worse is not None and len(own) > 1 and own[-1] > own[0] + stop_if_worse:
                 log['stopped_because'] = f'the error on ordinary windows rose from {own[0]:.2f} to {own[-1]:.2f} degrees'
                 print(log['stopped_because'], flush=True)
-                break is not None:
+                break
+    if pile_loader is not None:
         atexit.unregister(pile_loader.close);pile_loader.close()
     if corrected is not None:
         atexit.unregister(corrected.close);corrected.close()
