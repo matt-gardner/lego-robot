@@ -28,7 +28,7 @@ COMMANDS = {'grasp': .5, 'place': .2, 'push': .2, 'view': .1}
 LARGEST = 8.  # Most a target may differ from the one applied before it, in the usual spreads of its row. The error is squared, so one far beyond would rule its batch.
 TARGETS = 4  # Most targets of one state in a batch.
 CLOSING = {'in place': True, 'open beside': False}  # The states of a twin that stand at the same moment with open jaws, and whether the hand is right already.
-HOLDING = {'holds': True, 'missed': False, 'dropped': False}  # The same for jaws that are shut: on the piece, so go on, or on nothing, so grasp again.
+HOLDING = {'holds': True, 'moving': True, 'missed': False, 'dropped': False}  # The same after closing or pushing: the piece came along, so go on, or it did not, so try again.
 SETTLED, STAYS = 1e-6, 1e-4  # Metres and parts of a quaternion: what the other pieces of a turned scene may differ, and its target move.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 

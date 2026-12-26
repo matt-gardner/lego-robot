@@ -196,18 +196,19 @@ def test_twins_of_closing_come_together_and_a_twin_without_both_sides_does_not(l
     for twin, states in dict(a=('in place', 'open beside', 'shut beside', 'holds'), b=('in place', 'open beside'), c=('open beside', 'open beside', 'shut beside'), d=(None,)).items():
         for i, state in enumerate(states):
             correct(lego_data, f'{twin}{i}', f'{twin}{i}', 2, entry=dict(closing=dict(state=state or 'in place', twin=twin if state else None)))
-    for made in ('holds', 'missed'):  # Its two states have names of their own.
-        correct(lego_data, f'e-{made}', f'e-{made}', 2, state=f'e-{made}', entry=dict(made=made, twin='e', same_state=dict(id=f'e-{made}')))
+    for twin, *sides in (('e', 'holds', 'missed'), ('f', 'moving', 'missed')):  # Their two states have names of their own.
+        for made in sides:
+            correct(lego_data, f'{twin}-{made}', f'{twin}-{made}', 2, state=f'{twin}-{made}', entry=dict(made=made, twin=twin, same_state=dict(id=f'{twin}-{made}')))
     _, skipped = publish_corrections(lego_data.root / 'corrections/first', main_view(lego_data))
     assert not skipped
     snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
     entries = snapshot.view.report['corrections']
-    assert {rid for rid, entry in entries.items() if 'stay' in entry} == {'a0', 'a1', 'b0', 'b1', 'c0', 'c1', 'e-holds', 'e-missed'}
+    assert {rid for rid, entry in entries.items() if 'stay' in entry} == {'a0', 'a1', 'b0', 'b1', 'c0', 'c1', 'e-holds', 'e-missed', 'f-moving', 'f-missed'}
     windows = CorrectionWindows(snapshot, seed=3, turned=1)
-    assert {scene for pool in windows.pools['turned'].values() for moments in pool.values() for scene in moments} == {'closing a', 'closing b', 'holding e'}
+    assert {scene for pool in windows.pools['turned'].values() for moments in pool.values() for scene in moments} == {'closing a', 'closing b', 'holding e', 'holding f'}
     for _ in range(200):
         rids = {snapshot.segments[snapshot.data[key][2]][0]['recording_id'] for key in windows.draw(8)}
-        assert any(pair <= rids for pair in ({'a0', 'a1'}, {'b0', 'b1'}, {'e-holds', 'e-missed'}))
+        assert any(pair <= rids for pair in ({'a0', 'a1'}, {'b0', 'b1'}, {'e-holds', 'e-missed'}, {'f-moving', 'f-missed'}))
 
 
 def test_without_a_share_nothing_changes(lego_data, monkeypatch):  # noqa: F811
