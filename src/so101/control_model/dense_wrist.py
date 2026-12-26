@@ -130,6 +130,11 @@ class LiveWristScene:
             print(f'{time.strftime("%Y-%m-%d %H:%M:%S")} blank_wrist_image frame {frame} of pile {self._pile[:12]}, target {self.target_index}; tracing it again', flush=True)
         raise RuntimeError(f'the wrist image of frame {frame} stays blank')
 
+    def target_mask(self, frame):
+        """Which pixels of this frame's picture show the told piece itself, ``[240, 320]``: nothing stands in front of it there. Empty if it is not in view."""
+        self._show()
+        return self.renderer.visible(self._bodies[[frame]], self._links[[frame]], self.target_index)[0][0][0]
+
     def wrist_label_window(self, frames):
         """Visibility and depth of the target and destination at each frame, from one batch of rays."""
         frames = np.asarray(frames)

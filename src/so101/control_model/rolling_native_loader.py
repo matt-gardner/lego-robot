@@ -103,7 +103,7 @@ class DatasetBridge:
         w = rows[f:f+51]
         req = dict(source=str(src), episode={k: ep[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
                    pile_sha256=pile_id, offset=f, frames=[r['source_frame'] for r in w], ticks=[r['tick'] for r in w],
-                   roles=w[0]['command_roles'], catalog=self.catalog, off_path_seed=off_path_seed)
+                   roles=w[0]['command_roles'], catalog=self.catalog, off_path_seed=off_path_seed, **({'target_mask': True} if getattr(self.ds, 'target_mask', False) else {}))
         self.pool.submit(slot, ordinal, req)
         self.jobs[slot] = (ordinal, index, pile_id, seed, req)
 
@@ -129,6 +129,8 @@ class DatasetBridge:
                 shift_rows(rows[begin:f+51], off_path)
             sample = self.ds[index]
             assert payload.reads == 1
+            if 'target_mask' in req:
+                sample['target_mask'] = torch.from_numpy(np.unpackbits(np.frombuffer(data['target_mask'], np.uint8)).reshape(240, 320).astype(bool))
         finally:
             rows[begin:f+51] = original
             self.ds.wrist_rgb_provider = saved
