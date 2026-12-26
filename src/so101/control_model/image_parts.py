@@ -40,7 +40,15 @@ def open_image_parts(model, layers):
         p.data = p.data.float()
         p.requires_grad_(True)
     first = vlm.vision_model.encoder.layers[-layers] if layers else vlm.connector
-    first.register_forward_pre_hook(lambda module, args, kwargs: (_converted(args, torch.float32), {k: _converted(v, torch.float32) for k, v in kwargs.items()}), with_kwargs=True)
+
+    def enter(module, args, kwargs):
+        """Full precision from here on. The pictures' features get a gradient too, which nobody uses: without one the Mac's GPU
+        returns a wrong and nearly constant gradient for the normalization they enter first (seen with torch 2.x and 8 windows)."""
+        args, kwargs = _converted(args, torch.float32), {k: _converted(v, torch.float32) for k, v in kwargs.items()}
+        if torch.is_grad_enabled() and args and isinstance(args[0], torch.Tensor) and not args[0].requires_grad:
+            args = (args[0].detach().requires_grad_(True), *args[1:])
+        return args, kwargs
+    first.register_forward_pre_hook(enter, with_kwargs=True)
     vlm.connector.register_forward_hook(lambda module, args, output: output.to(frozen))  # The frozen language model goes on in its own precision.
     model.open_image_layers = layers
     return own

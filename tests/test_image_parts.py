@@ -82,6 +82,18 @@ def test_small_steps_count_and_a_saved_run_goes_on_with_the_same_steps():
     assert all(torch.equal(runs[0][n], runs[1][n]) for n in runs[0])
 
 
+def test_the_first_open_layer_gets_an_input_with_a_gradient():
+    """Without one the Mac's GPU returns unset memory as the gradient of the first normalization."""
+    whole, run = policy()
+    open_image_parts(whole.model, 2)
+    layers, seen = whole.model.vlm_with_expert.vlm.vision_model.encoder.layers, []
+    layers[1].linear.register_forward_pre_hook(lambda module, args: seen.append(args[0].requires_grad))
+    run(torch.randn(3, 4))
+    with torch.no_grad():
+        run(torch.randn(3, 4))
+    assert seen == [True, False]
+
+
 def test_there_are_only_so_many_layers():
     with pytest.raises(ValueError, match='3 layers'):
         image_parts(policy()[0].model, 4)
