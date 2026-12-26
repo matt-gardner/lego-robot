@@ -147,7 +147,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
                           "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
-                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1.}
+                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -643,6 +643,7 @@ def train(
     mask_to_base: float = 0.,
     mask_rate: float = 5e-4,
     mask_far: float = 1.,
+    mask_to_images: float | None = None,
     stop_if_worse: float | None = None,
     stop_if_grasps_worse: float | None = None,
     stop_if_unsteady: float | None = None,
@@ -660,7 +661,7 @@ def train(
         raise ValueError("The past cannot be hidden in micro-batches")
     if not (depth_beta > 0 and depth_weight >= 0):
         raise ValueError("depth_beta is above 0, depth_weight at least 0")
-    if mask_weight < 0 or mask_to_base < 0 or mask_rate <= 0 or mask_far <= 0 or (mask_to_base or mask_far != 1) and not mask_weight:
+    if mask_weight < 0 or mask_to_base < 0 or (mask_to_images or 0) < 0 or mask_rate <= 0 or mask_far <= 0 or (mask_to_base or mask_far != 1) and not mask_weight:
         raise ValueError("mask_weight and mask_to_base are at least 0, and mask_to_base needs a weight")
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
@@ -882,7 +883,7 @@ def train(
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
             "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
-            "mask_weight": mask_weight, "mask_to_base": mask_to_base, "mask_rate": mask_rate if mask_weight else None, "mask_far": mask_far,
+            "mask_weight": mask_weight, "mask_to_base": mask_to_base, "mask_rate": mask_rate if mask_weight else None, "mask_far": mask_far, "mask_to_images": mask_to_images,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -1153,6 +1154,7 @@ def train(
             policy.model.box_to_base = box_to_base * min(1., (step - box_ramp_start) / BOX_RAMP)
         if masks is not None:  # The head learns to read the features first, for the same reason.
             policy.model.mask_to_base = mask_to_base * masks.share()
+            policy.model.mask_to_images = None if mask_to_images is None else mask_to_images * masks.share()
         if accumulate:
             optimizer.zero_grad(set_to_none=True)
         losses, input_entity_mask, obstacle_slots = supervised_batch_losses(
@@ -1393,6 +1395,7 @@ def main() -> None:
     parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
     parser.add_argument("--mask-weight", type=float, default=0., help="Also predict which pixels of the picture show the told piece, with this weight in the loss; for training only")
     parser.add_argument("--mask-to-base", type=float, default=0., help="Share of the mask's gradient that trains the action part and the open image parts")
+    parser.add_argument("--mask-to-images", type=float, help="The same for the open image parts alone; as --mask-to-base without it")
     parser.add_argument("--mask-rate", type=float, default=5e-4, help="Learning rate of the part that predicts the mask")
     parser.add_argument("--mask-far", type=float, default=1., help="How many times a picture counts for the mask if the told piece is in view but far from the fingers; the mean stays 1")
     parser.add_argument("--stop-if-grasps-worse", type=float, metavar="DEGREES", help="The same for the ordinary windows of grasps alone")
@@ -1529,7 +1532,7 @@ def main() -> None:
         box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
-        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, mask_weight=args.mask_weight, mask_to_base=args.mask_to_base, mask_rate=args.mask_rate, mask_far=args.mask_far, stop_if_worse=args.stop_if_worse,
+        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, mask_weight=args.mask_weight, mask_to_base=args.mask_to_base, mask_rate=args.mask_rate, mask_far=args.mask_far, mask_to_images=args.mask_to_images, stop_if_worse=args.stop_if_worse,
         stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady, stop_on_average=args.stop_on_average,
     )
 

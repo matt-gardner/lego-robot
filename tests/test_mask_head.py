@@ -89,6 +89,10 @@ def test_only_its_share_of_the_gradient_goes_into_the_model(share):
     assert torch.equal(a, b) and action.abs().max() > 0 and patches.abs().max() > 0
     for full, less in ((action, less_action), (patches, less_patches)):
         assert less is None if not share else torch.allclose(less, share * full, rtol=1e-4)
+    whole.model.mask_to_images = .25  # The picture's side can have a share of its own.
+    again, seen = torch.ones(2, 5, 12, requires_grad=True), torch.randn(2, 1024, 6, generator=torch.Generator().manual_seed(1)).requires_grad_()
+    run(whole, seen, again).square().sum().backward()
+    assert torch.allclose(seen.grad, .25 * patches, rtol=1e-4) and (again.grad is None if not share else torch.allclose(again.grad, share * action, rtol=1e-4))
 
 
 def test_a_saved_run_continues_and_the_other_weights_do_not_know_it(tmp_path):

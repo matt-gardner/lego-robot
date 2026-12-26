@@ -82,8 +82,9 @@ def attach_mask_head(policy, weights=None):
 def predicted_mask(model, action):
     """The head's logits for the picture that has just gone through the model."""
     (patches, tokens), model.picture_features = model.picture_features, None
-    share = model.mask_to_base
-    return model.mask_head(scaled(patches, share), scaled(tokens, share), scaled(action, share))
+    share, seen = model.mask_to_base, getattr(model, 'mask_to_images', None)
+    seen = share if seen is None else seen
+    return model.mask_head(scaled(patches, seen), scaled(tokens, seen), scaled(action, share))
 
 
 def picture_weights(masks, far=1.):
