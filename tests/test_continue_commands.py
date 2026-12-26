@@ -1,0 +1,123 @@
+"""The bookkeeping of continue_commands.py, and command_continuation_checks.py in a process of its own because of the engine."""
+from collections import Counter
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+pytest.importorskip('scipy')
+
+FOLDER = Path(__file__).parent
+sys.path[:0] = [str(FOLDER), str(FOLDER.parent / 'scripts')]
+
+import continue_commands as driver
+from recorder_checks import BRICK, FLAT, REST
+from so101 import arm_planner as planner
+from so101.policy_trial import start_tick
+
+
+def test_checks_pass_in_their_own_process():
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(('LEGOPHYS_', 'PYTEST_'))}
+    environment['PYTHONPATH'] = os.pathsep.join([str(FOLDER.parent / 'src'), str(FOLDER), environment.get('PYTHONPATH', '')])
+    result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '-rs', '-p', 'no:cacheprovider', str(FOLDER / 'command_continuation_checks.py')],
+                            capture_output=True, text=True, env=environment, cwd=FOLDER.parent)
+    assert result.returncode == 0, result.stdout + result.stderr
+    if skipped := re.search(r'(\d+) skipped', result.stdout):
+        pytest.skip(f'{skipped[0]} without the pinned engine or robot model; the other checks passed')
+
+
+def test_a_moment_is_named_so_that_policy_trials_find_it():
+    phases = np.array(['settle'] * 300 + ['push'] * 500 + ['realign'] * 200 + ['push'] * 400)
+    ticks = np.array([math.ceil(i / 30 / .002 - 1e-6) for i in range(84)])
+
+    class Recording(dict):
+        observation_ticks = ticks
+    recording = Recording(tick_phase=phases)
+    for tick in ticks[[20, 40, 55, 75]]:
+        assert start_tick(recording, **driver.moment_of(recording, tick)) == tick
+
+
+def killed_the_first_time(job):
+    mark = job[0].out / 'tried'
+    if not mark.exists():
+        mark.touch()
+        os.kill(os.getpid(), signal.SIGKILL)
+    return job[1], 'worked'
+
+
+def always_killed(job):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def test_a_killed_process_is_tried_again_and_then_counted_apart(tmp_path):
+    (tmp_path / 'states').mkdir()
+    job = SimpleNamespace(out=tmp_path, validation=True), 'pile_1/traj_1', 7
+    assert driver.in_own_process(job, killed_the_first_time) == ('pile_1/traj_1', 'worked')
+    assert not list((tmp_path / 'states').iterdir())
+    driver.in_own_process(job, always_killed)
+    result = json.loads(driver.state_file(*job).read_text())
+    assert result['died'] == [-signal.SIGKILL] * 2 and result['states'] == [] and result['validation']
+    assert driver.in_own_process(job, always_killed)[1] == 'done before'
+
+
+def test_moments_near_the_goal_are_held_up_or_set_down_and_let_go(tmp_path):
+    poses, joints = np.zeros((6, 2, 7)), np.zeros((6, 6))
+    poses[:, 1, 0] = .1, .2, .28, .28, .28, .28
+    poses[:, 1, 2] = 0., .05, .04, 0., 0., 0.  # On the table, carried, held near the goal, set down, let go.
+    joints[:, 5] = .4, 0., 0., 0., .3, .3
+    np.savez(tmp_path / 'a.npz', time_s=np.arange(6) * .1, body_poses_xyz_wxyz=poses, joint_positions_rad=joints)
+    recording = SimpleNamespace(command=dict(target_index=1, goal_xy=[.3, 0.]))
+    held, down = driver.goal_moments(tmp_path / 'a.npz', recording, [0, 50, 100, 150, 200, 250], .03)
+    assert held.tolist() == [False, False, True, False, False, False] and down.tolist() == [False] * 4 + [True] * 2
+
+
+def scene():
+    places = [(.2, 0.), (.2, .06), (.2, -.06), (.16, .1), (.24, .1), (.5, 0.), (.202, .009)]
+    return planner.Scene((BRICK,) * len(places), np.array([[x, y, REST, *FLAT] for x, y in places]), [])
+
+
+def asked(holding=False, own=('push', 0, [.2, -.03])):
+    pile = scene()
+    centres = np.array([pile.centre(i) for i in range(7)])
+    rays = (centres - [.1, 0., .1]) / np.linalg.norm(centres - [.1, 0., .1], axis=1)[:, None]
+    return driver.variants(own, pile, [5000] * 4 + [0] + [5000] * 2, rays, holding, driver.COMMANDS, np.random.default_rng(0))
+
+
+def test_goals_all_round_a_piece_lie_on_opposite_sides():
+    pile, rng, found = scene(), np.random.default_rng(1), Counter()
+    for piece in range(5):
+        for _ in range(10):
+            goals = driver.continuation.pushes_around(pile, piece, rng)
+            found[len(goals)] += 1
+            ways = [np.arctan2(*(np.array(goal) - pile.centre(piece)[:2])[::-1]) for goal in goals]
+            apart = [abs((a - b + np.pi) % (2 * np.pi) - np.pi) for a, b in itertools.combinations(ways, 2)]
+            assert not goals or max(apart) >= np.radians(110) - 1e-6 and min(apart) >= np.radians(60) - 1e-6
+    assert found[2] + found[3] > 10 and not found[1]
+
+
+def test_one_state_is_asked_about_other_goals_pieces_and_commands():
+    groups = asked()
+    assert groups[0] == (1, [('push', 0, [.2, -.03], 'own')])
+    rows = [row for _, rows in groups[1:] for row in rows]
+    assert {row[3] for row in rows} == {'other goal', 'other target', 'other command'} and {row[0] for row in rows} == set(driver.COMMANDS)
+    others = {row[1] for row in rows if row[3] == 'other target'}
+    assert others and others <= {1, 2, 3}  # Not the one out of the picture, the one out of reach, or the one right beside.
+
+
+def test_a_held_piece_stays_the_target():
+    groups = asked(True, ('place', 0, [.2, -.1]))
+    assert {row[1] for _, rows in groups for row in rows} == {0} and {row[0] for _, rows in groups for row in rows} == {'place', 'grasp'}
+
+
+def test_jaws_that_push_from_one_side_do_not_grip():
+    recorder = lambda *forces: SimpleNamespace(_contacts=lambda: ([('arm', link, np.zeros(3), np.array(force)) for link, force in zip(planner.FINGERS, forces)], None))
+    assert driver.grips(recorder([1., 0., 0.], [-1., 0., .2])) and not driver.grips(recorder([1., 0., 0.], [.8, .1, 0.]))

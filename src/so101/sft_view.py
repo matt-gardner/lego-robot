@@ -75,6 +75,10 @@ def continuous_ranges(trajectory):
         # The shared pickup prefix belongs to the grasp recording; keep only its last history frames.
         cut = int(np.searchsorted(ticks, int(prefix))) - 3
         ranges = [(max(low, cut), high) for low, high in ranges]
+    if correction := trajectory.doc.get('correction'):
+        # Before its decision the policy moved the arm. Those targets are never to be learned; the last three frames are history.
+        cut = int(np.searchsorted(ticks, int(correction['decision_tick']))) - 3
+        ranges = [(max(low, cut), high) for low, high in ranges]
     return [(low, high) for low, high in ranges if high - low >= HISTORY + HORIZON + 1]
 
 
@@ -248,7 +252,7 @@ def add_new(report, root, failed=None, only=None):
         rid, command = doc['recording_id'], trajectory.command['phrase']
         if doc['recording_sha256'] in known:
             continue
-        reason = (doc['sft_exclusion'] or (command not in ('view', 'grasp', 'place', 'push') and f'no {command} policy command')
+        reason = (doc['sft_exclusion'] or ('correction' in doc and 'a correction, which has a view of its own') or (command not in ('view', 'grasp', 'place', 'push') and f'no {command} policy command')
                   or (doc['success'] is not True and 'not a confirmed success')
                   or ('applied_joint_targets_rad' not in trajectory and 'recorder saved no applied controls')
                   or (doc['pile_sha256'] in waiting and f'{WAITING}: {command}')

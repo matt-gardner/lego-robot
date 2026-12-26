@@ -393,7 +393,7 @@ def test_warmed_packaging_join_and_validation_need_no_image_or_profile_file_read
     ("seed-102-segment003","command-001","b915946c12685bdaf0dcff69eb18074d7ef087677f89b9a3ed36794a9219114a",3),
 ])
 def test_immutable_export_packages_mocked_join_only_no_render_or_native_replay(world,folder,contract_sha,expected):
-    root = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA","/Library/MgardnerWeb/private/data/lego-robot-data"))/"outputs/rust-lm-behavior-v2"/world
+    root = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA",os.environ.get("LEGO_DATA_ROOT","/no-lego-data")))/"outputs/rust-lm-behavior-v2"/world
     path = root/folder/"consumer-contract-v1/contract.json"
     if not path.is_file(): pytest.skip("Optional immutable fixture absent; no download/native replay")
     observed = {}

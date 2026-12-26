@@ -210,7 +210,7 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
     pace = lambda usual, q, least: max(least, min(usual[0] * math.sqrt(min(1., max(np.abs(q - joints)[:5].max() / usual[1], np.linalg.norm(arm.site(q)[:3] - here[:3]) / usual[2]))),
                                                 time_left(usual[0], (q - joints)[:5], np.asarray(speed, float)[:5])))
     free = lambda way, touch: not any(arm.hits(q, obstacles.others, touch=bool(touch or np.linalg.norm(arm.site(q)[:3] - here[:3]) < SOFT)) or arm.hits(q, obstacles.own, touch=True)
-                                      for q in way[::max(1, min(25, len(way) // 12))]) and arm.camera_clear(way[::50], obstacles.others)
+                                      for q in way[::max(1, min(25, len(way) // 12))]) and arm.camera_clear(way[::50], obstacles.others) and arm.passes_itself(way[::25])
     if aside < OVER[0] and turned < OVER[1] and 0 < height <= STOPS[0] + OVER[0]:
         way = np.clip(smooth_way([joints, end], speed, [pace(DESCENT, end, LEAST_S)]), limits[:, 0], limits[:, 1])
         return (way, 0, height) if free(way, True) else None
@@ -324,7 +324,7 @@ def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False):
         way = quick_way(arm, points, speed, seconds, OPEN_S * abs(end[5] - joints[5])) if quick else smooth_way(points, speed, seconds)
         way = np.clip(way, limits[:, 0], limits[:, 1])
         shown = way[::max(1, min(25, len(way) // 12))]
-        if not any(blocked(arm, obstacles, q, start, sites[-1]) for q in shown) and arm.camera_clear(shown, obstacles.others):
+        if not any(blocked(arm, obstacles, q, start, sites[-1]) for q in shown) and arm.camera_clear(shown, obstacles.others) and arm.passes_itself([joints, *shown, end]):
             return way, height
     return None
 
@@ -355,7 +355,7 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
     way[:, 5] = joints[5] + (end[5] - joints[5]) * u ** 3 * (10 - 15 * u + 6 * u * u)
     way = np.clip(way, limits[:, 0], limits[:, 1])
     shown = way[len(way) // 3::max(1, len(way) // 15)]
-    if any(arm.hits(q, tree, touch=True) for q in shown for tree in (obstacles.others, obstacles.own)) or not arm.camera_clear(shown, obstacles.others):
+    if any(arm.hits(q, tree, touch=True) for q in shown for tree in (obstacles.others, obstacles.own)) or not arm.camera_clear(shown, obstacles.others) or not arm.passes_itself([joints, *way[::25], end]):
         return None
     return way, float(lengths.sum())
 
@@ -667,6 +667,9 @@ class Continuation:
         report['camera_overlap_mm'] = float(self.arm.camera.overlap([row[4] for row in links], bodies, demo.scene.parts) * 1e3)
         if report['success'] and report['camera_overlap_mm'] > demo_recorder.CAMERA_OVERLAP_MM:
             report.update(success=False, why='camera passed through a piece')
+        report['behind_deg'] = recorder.behind(self.from_tick)
+        if report['success'] and report['behind_deg'] > demo_recorder.BEHIND_DEG:
+            report.update(success=False, why='a joint did not follow its order')
         return report
 
 

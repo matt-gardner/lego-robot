@@ -199,6 +199,8 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+        boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
+        self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
     @staticmethod
     def collision_shapes(description):
@@ -340,6 +342,33 @@ class Arm:
             if near and self.camera.depth(hand, tree.data[near]) > 0:
                 return False
         return True
+
+    def jams(self, q):
+        """Whether the hand is in the arm's own shoulder or upper arm at joints ``q``.
+
+        Near the base the wrist camera meets the shoulder over a wide range of wrist turns. A joint told to turn through it
+        stands still at the edge of that range.
+        """
+        links = [(np.asarray(link[:3]), rotation(link[3:])) for link in np.asarray(self.world.arm_fk(list(map(float, q))), float)]
+        for link, tree in self.body:
+            origin, base = links[link]
+            hand = {i: (base.T @ (links[i][0] - origin), base.T @ links[i][1]) for i in FINGERS}
+            if self._hits(hand, FINGERS, tree, False):
+                return True
+        return False
+
+    def passes_itself(self, waypoints, step=.08):
+        """Whether the arm keeps clear of itself on the joint-linear way through ``waypoints``. A hand that begins against the shoulder may get away from it first."""
+        free = False
+        for i, b in enumerate(waypoints):
+            a = waypoints[max(0, i - 1)]
+            count = max(1, int(np.abs(np.subtract(b, a))[:5].max() / step))
+            for k in range(1, count + 1):
+                jams = self.jams(np.asarray(a) + np.subtract(b, a) * k / count)
+                if jams and free:
+                    return False
+                free = free or not jams
+        return free
 
     def clear(self, waypoints, tree, step=0.04, touch=False):
         """Joint-linear motion between waypoints touches nothing in ``tree``."""
@@ -509,7 +538,7 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 if not (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
                         and arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything)):
                     why = 'arm would hit the pile'
-                elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
+                elif not arm.passes_itself([np.r_[arm.home[:5], arm.opened], np.r_[above, opened], np.r_[at, opened], np.r_[lift, CLOSED]]) or not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
                     why = 'hand would jam against the arm'
                 elif not arm.camera_clear([np.r_[q, opened] for q in (above, at, grip)], everything):
                     why = 'camera would pass through a piece'
@@ -582,7 +611,7 @@ def plan_place(arm, scene, target, rng):
         raise NoPlan('no clear place on the table')
     for goal, gap in goals:
         path = carry_path(arm, lift, grasp['heading'], grasp['pitch'], lifted, cloud, goal, np.r_[grasp['lift'], CLOSED])
-        if (path and arm.camera_clear([*path[0][::3], path[1][-1]], tree)
+        if (path and arm.passes_itself([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], *path[1][::10], path[1][-1]]) and arm.camera_clear([*path[0][::3], path[1][-1]], tree)
                 and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True)):
             return dict(grasp, goal=goal.tolist(), goal_gap=float(gap))
     raise NoPlan('no reachable place goal')
@@ -631,7 +660,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None,
         leave = None if q is None else arm.ik(end + [0, 0, .05], heading, path[-1])
         if leave is not None and pieces is not None and not arm.camera_clear([np.r_[above, CLOSED], *path[::5], path[-1], np.r_[leave, CLOSED]], pieces):
             continue
-        if leave is not None and arm.reaches([np.r_[above, CLOSED], path[0]]):
+        if leave is not None and arm.passes_itself([np.r_[above, CLOSED], *path[::5], path[-1], np.r_[leave, CLOSED]]) and arm.reaches([np.r_[above, CLOSED], path[0]]):
             return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)), heading=heading, aim=np.asarray(goal, float))
     return None
 
@@ -685,7 +714,7 @@ def around(arm, q, stroke, cloud, centre, others):
         if found is None:
             return None
         joints.append(np.r_[found, CLOSED])
-    clear = (arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
+    clear = (arm.passes_itself([q, *joints]) and arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
              and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces)))
     return joints if clear else None
 
@@ -760,6 +789,7 @@ class WristView:
 
         self.mj = mujoco
         spec = mujoco.MjSpec.from_string(arm.robot.doc['mjcf_source'])
+        spec.meshdir = os.environ.get('SO101_ROBOT_ASSETS', spec.meshdir)  # The robot file names the folder where its meshes once lay.
         flags = dict(contype=0, conaffinity=0, group=1)
         for i, raw in enumerate(scene.parts):
             body = spec.worldbody.add_body(name=f'piece{i}', mocap=True)
@@ -818,6 +848,10 @@ class WristViewAside:
 
     def seen(self, q, poses):
         return json.loads(self.answer(lambda view: json.dumps(view.seen(q, poses))))
+
+    def each_pixels(self, shots, target):
+        """``pixels`` of every one of ``(joints, piece poses)``."""
+        return json.loads(self.answer(lambda view: json.dumps([view.pixels(q, poses, target) for q, poses in shots])))
 
     def answer(self, question):
         """What ``question`` says about a ``WristView``, as text."""

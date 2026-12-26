@@ -1,0 +1,199 @@
+"""Corrections of our planner: only its own part is ever a target, and they reach the model through the ordinary loader."""
+import json
+import shutil
+
+import numpy as np
+import pytest
+
+pytest.importorskip('torch')
+
+from lego_data_fixture import lego_data  # noqa: F401
+from so101.control_model.rolling_native_loader import LABELS
+from so101.control_model.rolling_resident import Snapshot
+from so101.control_model.simulation_dataset import EntityTrajectoryDataset
+from so101.corrections import CorrectionBatches, CorrectionWindows, decision_frame, input_difference, publish_corrections
+from so101.sft_view import SftView, add_new
+from so101.trajectory_data import encode_actions, encode_joints, load_trajectory, save_trajectory, shared
+
+DECISION = 30  # The frame at which the planner takes over; ten ticks per frame here.
+
+
+def correct(data, name, attempt='p001a', decision=0, frames=120, drop=(), pile='pile_0005', tick=DECISION * 10, **changes):
+    """A recording whose policy part asks for targets nobody may learn: all joints at 1.5."""
+    source = load_trajectory(data.recording('source-' + name, frames=frames, pile=pile))
+    channels = {key: np.array(source[key]) for key in source}
+    channels['requested_joint_targets_rad'][:DECISION * 10] = 1.5
+    entry = dict(attempt=attempt, decision=decision, decision_tick=tick, kind='carry on', weights='w', state_repeats=True)
+    for key in drop:
+        del entry[key]
+    doc = {**json.loads((source.folder / 'trajectory.json').read_text()), 'trajectory_id': 'traj_' + name, 'recording_id': name, 'recording_sha256': name.encode().hex().ljust(64, '0'),
+           'correction': entry, **changes}
+    folder = save_trajectory(data.root / 'corrections/first/trajectories', doc, channels)
+    shutil.rmtree(source.folder)
+    return folder
+
+
+def main_view(data, held=()):
+    data.recording('ordinary', frames=120)
+    for name in held:
+        data.recording(name, pile='pile_0009', frames=120)
+    return data.view(held=held)[0]
+
+
+def test_only_the_planners_targets_are_learned_and_the_policys_frames_are_history(lego_data):
+    main = main_view(lego_data)
+    folder = correct(lego_data, 'c1')
+    view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    assert not skipped and view.report['normalization'] == main.report['normalization']
+    (key, spec), = view.report['segments'].items()
+    t = load_trajectory(folder)
+    assert decision_frame(t) == DECISION and spec['range'][0] == DECISION - 3 and spec['offsets'][0] == 3
+    _, rows = view.segment(key)
+    forbidden = encode_joints(np.full(6, 1.5), t.joint_limits)
+    for offset in spec['offsets']:
+        targets = np.array([row['action'] for row in rows[offset:offset + 50]])
+        assert rows[offset]['source_frame'] >= DECISION and not np.isclose(targets, forbidden).any()
+    # Row k is the request of the tick that begins at frame k after the decision; the history is what the policy did.
+    first = rows[3:53]
+    assert np.allclose([row['action'] for row in first], encode_joints(t['requested_joint_targets_rad'][(DECISION + np.arange(50)) * 10], t.joint_limits))
+    assert np.allclose([row['state'] for row in rows[:4]], encode_joints(t['joint_positions_rad'][DECISION - 3:DECISION + 1], t.joint_limits))
+    assert np.allclose(rows[3]['previous_applied'], encode_joints(t['applied_joint_targets_rad'][DECISION * 10 - 1], t.joint_limits))
+
+
+def test_the_main_view_never_takes_a_correction_in(lego_data):
+    main = main_view(lego_data)
+    folder = correct(lego_data, 'c1')
+    shutil.copytree(folder, lego_data.root / 'trajectories/pile_0005/traj_c1')  # Put there by mistake.
+    report = SftView(main.root).report
+    assert add_new(report, lego_data.root / 'trajectories') == {'c1': 'a correction, which has a view of its own'}
+    assert 'c1' not in report['recordings']
+
+
+def test_piles_and_robot_are_found_above_a_set_and_beside_the_recordings(lego_data):
+    main_view(lego_data)
+    assert load_trajectory(correct(lego_data, 'c1')).validate().pile.sha256
+    assert shared(lego_data.root / 'corrections/first', 'piles') == lego_data.root / 'piles' == shared(lego_data.root, 'piles')
+    assert shared('/nowhere/at/all', 'piles').as_posix() == '/nowhere/at/all/piles'
+
+
+@pytest.mark.parametrize('changes, reason', [
+    (dict(success=False), 'not a confirmed success'),
+    (dict(tick=DECISION * 10 + 1), 'decision_tick 301 is not on a camera frame'),
+    (dict(tick=20), 'too little history before the decision'),
+    (dict(drop=['state_repeats']), 'the state at the decision is not the one the policy reached'),
+    (dict(drop=['attempt', 'weights']), 'its correction entry lacks attempt, weights'),
+    (dict(pile='pile_0009'), 'its pile is kept for validation'),
+    (dict(sft_exclusion='withdrawn'), 'withdrawn'),
+    (dict(frames=DECISION + 52), 'less than 52 frames of the planner'),
+])
+def test_what_cannot_be_used_is_left_out_with_its_reason(lego_data, changes, reason):
+    main = main_view(lego_data, held=['kept'])
+    correct(lego_data, 'good')
+    correct(lego_data, 'bad', **changes)
+    view, skipped = publish_corrections(lego_data.root / 'corrections/first', main)
+    assert skipped == {'bad': reason} and list(view.report['recordings']) == ['good']
+
+
+def test_a_correction_with_just_enough_frames_gives_the_decision_window(lego_data):
+    main = main_view(lego_data)
+    correct(lego_data, 'c1', frames=DECISION + 53)  # The last frame has no request of its own.
+    view, _ = publish_corrections(lego_data.root / 'corrections/first', main)
+    assert next(iter(view.report['segments'].values()))['offsets'] == [3, 4]  # The ordinary rule for ranges asks for one frame more than a window.
+
+
+def several(lego_data):
+    main = main_view(lego_data)
+    for name, attempt, decision in (('a0', 'p001a', 0), ('a1', 'p001a', 1), ('a2', 'p001a', 2), ('b0', 'p002a', 0)):
+        correct(lego_data, name, attempt, decision)
+    publish_corrections(lego_data.root / 'corrections/first', main)
+    return Snapshot(lego_data.root / 'corrections/first/sft')
+
+
+def test_attempts_count_the_same_and_decisions_get_their_share(lego_data):
+    snapshot = several(lego_data)
+    windows, count, first = CorrectionWindows(snapshot, seed=3, at_decision=.5), {}, 0
+    for _ in range(400):
+        for key in windows.draw(2):
+            recording = snapshot.segments[snapshot.data[key][2]][0]['recording_id']
+            count[recording[0]] = count.get(recording[0], 0) + 1
+            first += key.endswith(f':{DECISION}')
+    assert count == {'a': 400, 'b': 400} and 340 < first < 460
+    only = CorrectionWindows(snapshot, at_decision=1.)
+    assert all(key.endswith(f':{DECISION}') for _ in range(20) for key in only.draw(2))
+    many = windows.draw(60)
+    assert len(set(many)) == 60
+    with pytest.raises(ValueError, match='there are only'):
+        windows.draw(10 ** 6)
+
+
+def test_the_choice_continues_from_a_saved_state(lego_data):
+    snapshot = several(lego_data)
+    one = CorrectionWindows(snapshot, seed=5)
+    one.draw(7)
+    state = json.loads(json.dumps(one.state()))
+    after = [one.draw(3) for _ in range(5)]
+    two = CorrectionWindows(snapshot, seed=99)
+    two.restore(state)
+    assert [two.draw(3) for _ in range(5)] == after
+    with pytest.raises(ValueError, match='another view'):
+        two.restore(dict(state, pin='0' * 64))
+
+
+class Pool:
+    """Stands in for the render processes. The picture's value and the box tell which window was asked for."""
+
+    def __init__(self):
+        self.jobs, self.shifted = {}, []
+
+    def submit(self, slot, ordinal, request):
+        self.jobs[slot] = ordinal, request
+        self.shifted.append(request['off_path_seed'])
+
+    def poll_ready(self, slot):
+        return slot in self.jobs
+
+    def result(self, slot, ordinal, timeout):
+        import hashlib
+
+        token, request = self.jobs.pop(slot)
+        assert token == ordinal
+        rgb = np.full((240, 320, 3), request['frames'][0], np.uint8)
+        label = dict(amodal_valid=[1.], amodal_features=[[0.] * 5], amodal_sights=[[request['frames'][0] / 100.] * 9], command_visibility=[1.], command_depth_m=[.2], command_depth_valid=[1.], command_center_valid=[1.])
+        assert label.keys() == set(LABELS)
+        labels = [dict(label, tick=tick, source_frame=frame, command_roles=request['roles']) for tick, frame in zip(request['ticks'], request['frames'])]
+        last = dict(recording_sha256=request['episode']['recording_sha256'], sample_index=request['offset'], tick=request['ticks'][0], images=[dict(sha256=hashlib.sha256(rgb.tobytes()).hexdigest())])
+        return dict(rgb=rgb, labels=labels, last=last, accounting={}, telemetry={})
+
+    def close(self):
+        pass
+
+
+def test_batches_come_through_the_ordinary_sample_assembly_with_the_models_scaling(lego_data):
+    snapshot = several(lego_data)
+    scaling = dict(state_mean=[1.] * 6, state_std=[2.] * 6, action_mean=[0.] * 6, action_std=[1.] * 6, offset_std=(np.arange(1, 51)[:, None] * np.ones(6)).tolist())
+
+    def make(root):
+        return EntityTrajectoryDataset(root, 50, 4, 2, normalization=scaling, wrist_rgb_provider=object(), current_rgb_only=True, box_sights=True)
+
+    batches = CorrectionBatches(snapshot.store, make, at_decision=1., workers=2, pool=Pool())
+    keys = [key for key in batches.snapshot.data if key.endswith(f':{DECISION}')]
+    for key, packet in zip(keys, batches.packets(keys), strict=True):
+        sample, (_, _, segment, _, _) = packet['sample'], batches.snapshot.data[key]
+        t = load_trajectory(lego_data.root / 'corrections/first/trajectories' / batches.snapshot.view.report['segments'][segment]['trajectory'])
+        applied = encode_joints(t['applied_joint_targets_rad'][DECISION * 10 - 1], t.joint_limits)
+        wanted = encode_actions(encode_joints(t['requested_joint_targets_rad'][(DECISION + np.arange(50)) * 10], t.joint_limits), applied, scaling)
+        assert np.allclose(sample['actions'], wanted, atol=1e-4) and int(sample['images'][0, 0, 0, 0]) == DECISION
+    batch = batches.batch(3)
+    assert tuple(batch['images'].shape) == (3, 1, 3, 240, 320) and float(batch['images'].max()) <= 1 and tuple(batch['actions'].shape) == (3, 50, 6)
+    assert set(batches.pool.shifted) == {None}
+
+
+def test_a_rebuilt_input_is_compared_with_what_the_policy_saw():
+    sample = {name: np.ones((2, 3)) for name in ('history_state', 'history_action', 'entity_box', 'entity_visibility', 'entity_mask')}
+    sample['images'] = np.full((1, 3, 4, 4), 7, np.uint8)
+    seen = {name: np.stack([np.zeros_like(value), value]) for name, value in sample.items()}
+    assert set(input_difference(sample, seen, 1).values()) == {0.}
+    seen['images'][1, 0, 0, 0, 0] = 9
+    seen['entity_box'][1, 0, 0] = .5
+    found = input_difference(sample, seen, 1)
+    assert found['images'] == 2 and found['images_share'] == 1 / 48 and found['entity_box'] == .5

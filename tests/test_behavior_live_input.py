@@ -301,7 +301,7 @@ def test_no_file_or_renderer_provider_execution(monkeypatch):
 ])
 def test_actual_manipulation_exports_exact_structure_and_no_private_actor_fields(
         world, folder, phrase, contract_sha, row_count, sample_count):
-    default = "/Library/MgardnerWeb/private/data/lego-robot-data"
+    default = os.environ.get("LEGO_DATA_ROOT", "/no-lego-data")
     root = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA", default)) / "outputs/rust-lm-behavior-v2" / world
     contract_path = root / folder / "consumer-contract-v1/contract.json"
     if not contract_path.is_file():
@@ -362,7 +362,7 @@ def test_actual_manipulation_exports_exact_structure_and_no_private_actor_fields
 def test_actual_immutable_view_export_structure_and_pinned_provided_row_equality_only():
     # Optional data, not checked into git and never auto-downloaded. Linux callers
     # can point this at their own read-only DATA. Absence is an explicit skip.
-    default = "/Library/MgardnerWeb/private/data/lego-robot-data"
+    default = os.environ.get("LEGO_DATA_ROOT", "/no-lego-data")
     root = Path(os.environ.get("BEHAVIOR_LIVE_FIXTURE_DATA", default)) / "outputs/rust-lm-behavior-v2/seed-101"
     contract_path = root/"command-001/consumer-contract-v1/contract.json"
     if not contract_path.is_file():
