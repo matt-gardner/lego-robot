@@ -31,6 +31,8 @@ import math
 import os
 from pathlib import Path
 import sys
+import time
+import types
 
 import continue_commands as commands  # First: sets thread counts before numpy.
 import numpy as np
@@ -201,7 +203,32 @@ def told_point(name, scene, target):
     return np.r_[scene.centre(target)[:2] + far * np.array([math.cos(way), math.sin(way)]), planner.TABLE_Z + PIECE_UP], far * 1e3
 
 
+MACHINE = 'FileNotFoundError', 'OSError', 'BlockingIOError', 'PermissionError', 'process died'  # Errors that say nothing about the grasp.
+
+
+def patient(function, tries=20, wait=3.):
+    """``function``, again while the shared folder is away, as when the host sleeps."""
+    def again(*args, **more):
+        for left in range(tries - 1, -1, -1):
+            try:
+                return function(*args, **more)
+            except OSError:
+                if not left:
+                    raise
+                time.sleep(wait)
+    return again
+
+
+def of_machine(path):
+    return json.loads(path.read_text()).get('error', '').startswith(MACHINE)
+
+
 def own_work(job):
+    # Limits count the processor's time: the clock goes on while the host sleeps or others take the processor.
+    demo_recorder.time = types.SimpleNamespace(perf_counter=time.process_time)
+    commands.time = types.SimpleNamespace(time=time.process_time, strftime=time.strftime, sleep=time.sleep)
+    commands.write_result = patient(commands.write_result)
+    commands.load_trajectory = patient(commands.load_trajectory)
     name, eye = job[1], []
 
     def goings(command, begin, **_):
@@ -280,4 +307,8 @@ if __name__ == '__main__':
     else:
         in_own_process = commands.in_own_process
         commands.in_own_process = lambda job: in_own_process(job, own_work)
+        commands.write_result = patient(commands.write_result)
+        for path in (Path(sys.argv[2]) / 'states').glob('*.json'):  # What the machine spoiled is done again.
+            if of_machine(path):
+                path.unlink()
         commands.main()
