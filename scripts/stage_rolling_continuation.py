@@ -130,6 +130,8 @@ def main():
     parser.add_argument('--panels', nargs='*', default=[], metavar='NAME=FILE', help='scenes rendered beforehand, scored at every validation')
     parser.add_argument('--image-layers', type=int, metavar='N', help='from here on also train the image connector (0) and the last N encoder layers')
     parser.add_argument('--image-rate', type=float, help='their learning rate')
+    parser.add_argument('--image-warmup', type=int, metavar='N', help='steps over which it rises')
+    parser.add_argument('--stop-if-worse', type=float, metavar='DEGREES', help="end once the arm's error on ordinary windows is this much above the first")
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
     parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
@@ -208,7 +210,7 @@ def main():
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     if args.corrections_turned is not None:
         settings['--corrections-turned'] = str(args.corrections_turned)
-    settings.update({'--image-layers': args.image_layers, '--image-rate': args.image_rate, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
+    settings.update({'--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--stop-if-worse': args.stop_if_worse, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
                      '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
     if args.panels:
         argv += ['--panels', *args.panels]

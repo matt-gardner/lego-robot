@@ -151,7 +151,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
-                          "corrections_newest": 0., "learning_rate_fall": None, "average_last": 0, "image_layers": None, "image_rate": None}
+                          "corrections_newest": 0., "learning_rate_fall": None, "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -622,6 +622,8 @@ def train(
     panels: tuple[str, ...] = (),
     image_layers: int | None = None,
     image_rate: float = 1e-5,
+    image_warmup: int = 0,
+    stop_if_worse: float | None = None,
 ) -> None:
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
         raise ValueError("corrections_newest is a share of the corrections")
@@ -810,7 +812,7 @@ def train(
     images = None
     if image_layers is not None:  # Before the main optimizer, which must not know them: its saved entries follow the other weights.
         from so101.control_model.image_parts import ImageTraining
-        images = ImageTraining(policy, image_layers, image_rate, (resume_state or {}).get("image_parts"))
+        images = ImageTraining(policy, image_layers, image_rate, (resume_state or {}).get("image_parts"), image_warmup)
     image_names = set(images.own) if images is not None else set()
     parameters = [parameter for name, parameter in policy.named_parameters() if parameter.requires_grad and name not in image_names]
     optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=1e-10)
@@ -843,7 +845,7 @@ def train(
             "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
-            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None,
+            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -1143,6 +1145,8 @@ def train(
         }
         if images is not None:
             row['image_gradient_norm'] = image_gradient
+            if step == start_step or step % 25 == 0:
+                row['image_change'] = images.change()
         if box_to_base:
             row['box_to_base'] = policy.model.box_to_base
         if hide_past:
@@ -1232,7 +1236,11 @@ def train(
             save_entity_checkpoint(output / 'kept' / f'{step:06d}', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
         if dense_panel is not None and ((step - validation_from) % validation_interval==0 or step in (steps, stop_at)):
             evaluate_view(step, row['samples_seen'])
-    if pile_loader is not None:
+            own = [m['action_error']['arm_degrees'] for m in log['validation'] if m['step'] >= validation_from]
+            if stop_if_worse is not None and len(own) > 1 and own[-1] > own[0] + stop_if_worse:
+                log['stopped_because'] = f'the error on ordinary windows rose from {own[0]:.2f} to {own[-1]:.2f} degrees'
+                print(log['stopped_because'], flush=True)
+                break is not None:
         atexit.unregister(pile_loader.close);pile_loader.close()
     if corrected is not None:
         atexit.unregister(corrected.close);corrected.close()
@@ -1303,6 +1311,8 @@ def main() -> None:
     parser.add_argument("--renderer-restart-gb", type=float, help="Replace a render process that has grown above this")
     parser.add_argument("--panels", nargs="*", default=(), metavar="NAME=FILE", help="Scenes rendered beforehand by scripts/render_panel.py, scored at every validation")
     parser.add_argument("--image-layers", type=int, help="Train the image connector (0) and the last N layers of the image encoder as well; frozen without it")
+    parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
+    parser.add_argument("--stop-if-worse", type=float, metavar="DEGREES", help="End, with everything saved, once a validation finds the arm's error on ordinary windows this much above the run's first one")
     parser.add_argument("--image-rate", type=float, default=1e-5, help="Learning rate of the image parts; it falls together with the main one")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
     parser.add_argument("--same-state", type=Path, help="Evaluation set of one state with several targets, from publish_corrections(evaluation=True); scored at every validation")
@@ -1433,8 +1443,7 @@ def main() -> None:
         box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, average_last=args.average_last,
-        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate,
-    )
+        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, stop_if_worse=args.stop_if_worse,
 
 
 if __name__ == "__main__":

@@ -47,10 +47,14 @@ def open_image_parts(model, layers):
 
 
 class ImageTraining:
-    """An optimizer of their own for the image parts, with their own low rate. It starts at step 0: taken into the old one, their first steps would be several times too large."""
+    """An optimizer of their own for the image parts, with their own low rate. It starts at step 0: taken into the old one, their first steps would be several times too large.
 
-    def __init__(self, policy, layers, rate, saved=None):
-        self.own, self.rate = image_parts(policy.model, layers), rate
+    The rate rises evenly over the first ``warmup`` steps of this optimizer. ``change`` compares with the weights the model had before any training here.
+    """
+
+    def __init__(self, policy, layers, rate, saved=None, warmup=0):
+        self.own, self.rate, self.warmup, self.taken = image_parts(policy.model, layers), rate, warmup, 0
+        self.first = {name: p.detach().to('cpu', copy=True) for name, p in self.own.items()}
         if saved is not None:
             if saved['model'].keys() != self.own.keys():
                 raise ValueError('the saved image parts are others')
@@ -60,19 +64,34 @@ class ImageTraining:
         self.optimizer = torch.optim.AdamW(list(self.own.values()), lr=rate, weight_decay=0.)
         if saved is not None:
             self.optimizer.load_state_dict(saved['optimizer'])
+            self.taken = saved.get('taken', 0)
 
     def zero_grad(self):
         self.optimizer.zero_grad(set_to_none=True)
 
+    def _sizes(self, values):
+        """The length of all ``{name: tensor}`` of the connector together, and of the encoder's."""
+        squares = {}
+        for name, value in values.items():
+            part = 'connector' if '.connector.' in name else 'encoder'
+            squares[part] = squares.get(part, 0.) + value.float().square().sum()
+        return {part: float(value) ** .5 for part, value in squares.items()}
+
     def step(self, share=1.):
-        """One step at ``share`` of the rate. Returns the size of the gradient, which is limited apart from that of the other parts."""
-        size = float(torch.nn.utils.clip_grad_norm_(list(self.own.values()), 10))
-        if not size < float('inf'):
+        """One step at ``share`` of the rate. Returns the sizes of the gradients by part; they are limited apart from those of the other weights."""
+        sizes = self._sizes({name: p.grad for name, p in self.own.items() if p.grad is not None})
+        if not float(torch.nn.utils.clip_grad_norm_(list(self.own.values()), 10)) < float('inf'):
             raise FloatingPointError('Non-finite gradients of the image parts; previous checkpoint preserved')
+        self.taken += 1
         for group in self.optimizer.param_groups:
-            group['lr'] = self.rate * share
+            group['lr'] = self.rate * share * min(1., self.taken / max(1, self.warmup))
         self.optimizer.step()
-        return size
+        return sizes
+
+    def change(self):
+        """How far the weights of each part went from the first ones, as a share of their length."""
+        moved, whole = self._sizes({name: p.detach().cpu() - self.first[name] for name, p in self.own.items()}), self._sizes(self.first)
+        return {part: moved[part] / whole[part] for part in moved}
 
     def state(self):
-        return dict(model={name: p.detach().cpu() for name, p in self.own.items()}, optimizer=self.optimizer.state_dict())
+        return dict(model={name: p.detach().cpu() for name, p in self.own.items()}, optimizer=self.optimizer.state_dict(), taken=self.taken)

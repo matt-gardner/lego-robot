@@ -65,18 +65,18 @@ def test_small_steps_count_and_a_saved_run_goes_on_with_the_same_steps():
     for interrupted in (False, True):
         whole, run = policy()
         open_image_parts(whole.model, 1)
-        training = ImageTraining(whole, 1, 1e-6)
+        training = ImageTraining(whole, 1, 1e-6, warmup=3)
         first = {n: p.detach().clone() for n, p in training.own.items()}
         for step in range(4):
             if interrupted and step == 2:
                 saved = training.state()
-                saved = dict(model={n: v.clone() for n, v in saved['model'].items()}, optimizer=saved['optimizer'])
+                saved = dict(saved, model={n: v.clone() for n, v in saved['model'].items()})
                 whole, run = policy()
                 open_image_parts(whole.model, 1)
-                training = ImageTraining(whole, 1, 1e-6, saved)
+                training = ImageTraining(whole, 1, 1e-6, saved, 3)
             training.zero_grad()
             run(x).float().square().sum().backward()
-            assert training.step(share=.5) > 0
+            assert all(size > 0 for size in training.step(share=.5).values())
         assert all(not torch.equal(p, first[n]) for n, p in training.own.items())  # In half precision steps this small would be lost.
         runs.append({n: p.detach().clone() for n, p in training.own.items()})
     assert all(torch.equal(runs[0][n], runs[1][n]) for n in runs[0])
