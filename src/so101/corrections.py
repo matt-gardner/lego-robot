@@ -293,6 +293,8 @@ class CorrectionWindows:
                 self.state_of[key] = entry['same_state']
             (first if frame == entry['decision_frame'] else later).append(key)
         for kind, state, keys in [('group', *item) for item in self.states.items()] + [('turned', *item) for item in self.scenes.items()]:
+            if kind == 'turned' and any(key in self.stay for key in keys) and {self.stay.get(key) for key in keys} != {True, False}:
+                continue  # A marked scene that lost one side would teach only to turn, or only to stay.
             if len(keys) > 1:  # A state counts for the command and moment of each of its targets.
                 side = ' '.join([kind, *sorted({fresh[key] for key in keys if key in fresh})[:1]])  # A state that got new answers is new as a whole.
                 for key in keys:
