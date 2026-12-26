@@ -28,6 +28,7 @@ COMMANDS = {'grasp': .5, 'place': .2, 'push': .2, 'view': .1}
 LARGEST = 8.  # Most a target may differ from the one applied before it, in the usual spreads of its row. The error is squared, so one far beyond would rule its batch.
 TARGETS = 4  # Most targets of one state in a batch.
 CLOSING = {'in place': True, 'open beside': False}  # The states of a twin that stand at the same moment with open jaws, and whether the hand is right already.
+HOLDING = {'holds': True, 'missed': False, 'dropped': False}  # The same for jaws that are shut: on the piece, so go on, or on nothing, so grasp again.
 SETTLED, STAYS = 1e-6, 1e-4  # Metres and parts of a quaternion: what the other pieces of a turned scene may differ, and its target move.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 
@@ -184,10 +185,19 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
     return ''
 
 
-def closing_difference(first, other):
-    """Why two recordings are not twins of closing, with open jaws in the right place or beside it, or ''. The hand differs, the moment and the task do not."""
+def twin_of(correction):
+    """The name of the twin a correction belongs to and its side, True where the hand only goes on; or two times None."""
+    closing = correction.get('closing') or {}
+    for kind, name, side in (('closing', closing.get('twin'), CLOSING.get(closing.get('state'))), ('holding', correction.get('twin'), HOLDING.get(correction.get('made')))):
+        if name and side is not None:
+            return f'{kind} {name}', side
+    return None, None
+
+
+def twin_difference(first, other):
+    """Why two recordings are not twins, two states of the hand and piece that ask for different things, or ''. The moment and the task are the same."""
     ours, theirs = ((t.command, t.doc['pile_sha256'], t.doc['correction']['decision_tick']) for t in (first, other))
-    return '' if ours == theirs else 'another command, pile or decision than its twin of closing'
+    return '' if ours == theirs else 'another command, pile or decision than its twin'
 
 
 def publish_corrections(root, main, evaluation=False, newest=(), set_weights=None, stays=None):
@@ -197,8 +207,8 @@ def publish_corrections(root, main, evaluation=False, newest=(), set_weights=Non
     also names the set of each; the sets that have the drawn command then count the same, whatever their size, or as
     ``set_weights`` says: ``{name: weight}``, 1 for those it does not name.
     ``stays``, ``{name: True or False}``, marks lies of turned scenes at which the hand is right already, or not; training then
-    draws one of each from a scene. Twins of closing, ``correction.closing`` with ``twin`` and a ``state`` of ``CLOSING``,
-    become such marked scenes by themselves, so ``turned`` scenes per batch bring both sides together: close now, or move first.
+    draws one of each from a scene. Twins (``twin_of``: jaws open in the right place or beside it, jaws shut on the piece or on nothing)
+    become such marked scenes by themselves, so ``turned`` scenes per batch bring both sides together, as scenes, not as states with several targets.
     Returns the view and the reason for each recording left out; ``jumping_windows`` in its report counts the windows
     left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
@@ -218,9 +228,9 @@ def publish_corrections(root, main, evaluation=False, newest=(), set_weights=Non
             reason = 'its beginning differs from the others of the same state'
         turned = ((doc.get('correction') or {}).get('turned') or {}).get('id')
         closing = (doc.get('correction') or {}).get('closing') or {}
-        twin = f"closing {closing['twin']}" if closing.get('twin') and closing.get('state') in CLOSING else None
+        twin, side = twin_of(doc.get('correction') or {})
         if not reason and twin:
-            reason = 'a twin of closing cannot also be a turned scene or a state with several targets' if turned or state else closing_difference(scenes.setdefault(twin, trajectory), trajectory)
+            reason = 'a twin cannot also be a turned scene' if turned else twin_difference(scenes.setdefault(twin, trajectory), trajectory)
         if not reason and turned:
             reason = 'it belongs to a state with several targets and to a turned scene' if state else turned_difference(scenes.setdefault(turned, trajectory), trajectory)
         added = {}
@@ -244,8 +254,8 @@ def publish_corrections(root, main, evaluation=False, newest=(), set_weights=Non
         report['train_segments'].extend(added)
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
-        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'),
-                                          **({'turned': twin, 'stay': CLOSING[closing['state']]} if twin else {}), **({'closing_state': closing['state']} if closing.get('state') else {}),
+        report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=None if twin else (doc['correction'].get('same_state') or {}).get('id'),
+                                          **({'turned': twin, 'stay': side} if twin else {}), **({'closing_state': closing['state']} if closing.get('state') else {}),
                                           **({'turned': turned} if turned else {}), **({'stay': bool(stays[name])} if turned and name in (stays or ()) else {}), **({'newest': newest[name] if isinstance(newest, dict) else True} if name in newest else {}))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
