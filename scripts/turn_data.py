@@ -413,11 +413,11 @@ def main():
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
-    parser.add_argument('--again', type=int, default=1, help='with --near: moments from each recording, where there are few recordings')
+    parser.add_argument('--again', type=int, default=1, help='moments from each recording, where there are few recordings')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
     args = parser.parse_args()
-    if args.wide and args.evaluation and (not args.near or args.attempts):
-        parser.error('on validation piles --wide only goes with --near, and without attempts')
+    if args.wide and args.evaluation and args.attempts:
+        parser.error('no attempts on validation piles')
     args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     demo_recorder.engine(wheels=args.data / 'engine')
