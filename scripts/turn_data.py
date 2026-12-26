@@ -258,6 +258,16 @@ def any_piece(args, arm, job):
     last = int(np.argmax(moved)) if moved.any() else len(ticks)
     frames, scene = np.flatnonzero((ticks > begins) & (np.arange(len(ticks)) < last - 2)), planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes)
     pile, used = job['recording'].split('/')[0], set(map(tuple, json.loads(args.used.read_text()))) if args.used else set()
+    if args.near:  # On the last way down to the recording's own grasp, where the right turn is done already.
+        target, closes = trajectory.command['target_index'], start_tick(trajectory, 'close')
+        low = arm.site(trajectory['tick_joint_positions_rad'][closes])[:3]
+        away = np.array([np.linalg.norm(arm.site(joints[k])[:3] - low) for k in frames])
+        fits = frames[(away > .008) & (away < .02) & (ticks[frames] < closes - 12)]
+        if not lies_free(scene, target) or not len(fits):
+            return dict(job, none=True)
+        frame, stands = int(rng.choice(fits)), rng.random() < .5
+        return dict(job, target=int(target), from_piece_mm=round(float(away[list(frames).index(frame)]) * 1e3, 1), kind='standing' if stands else 'moving', hold=int(rng.integers(6, 45)) if stands else 0,
+                    late=dict(phase='approach', offset_s=round(float((ticks[frame] - begins + 300) * DT), 4), occurrence=0))
     centres = np.array([scene.centre(i) for i in range(len(scene.clouds))])
     free = [i for i in range(len(centres)) if (pile, i) not in used and in_reach(centres[i]) and lies_free(scene, i)]
     if not free or not len(frames):
@@ -297,7 +307,7 @@ def wide_jobs(args):
         attempts += [dict(name=f"{folder.name.removeprefix('attempts-')}-{row['attempt']}", recording=row['trajectory'], late=row['late'], motion=str(folder / 'motion' / f"{row['attempt']}.npz"), weights=row['weights'])
                      for row in rows if kept(read(row['trajectory']))]
     for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
-        if kept(json.loads(path.read_bytes())):
+        if kept(doc := json.loads(path.read_bytes())) and (not args.near or doc['command']['phrase'] in ('grasp', 'place')):
             recordings.append(dict(name=path.parent.name[5:17], recording=f'{path.parent.parent.name}/{path.parent.name}', late=None))
     jobs = []
     for job in attempts + [recordings[k] for k in rng.permutation(len(recordings))]:
@@ -397,6 +407,7 @@ def main():
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--wide', type=int, default=0, help='instead: this many scenes of A for variety, with any freely lying piece 25 to 150 mm from the hand, from recordings of every command and --attempts')
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
+    parser.add_argument('--near', action='store_true', help='with --wide: hands 8 to 20 mm from the grasp of the recording itself, so that one lie asks to go down and close and the others to turn first')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
     args = parser.parse_args()
     if args.wide and args.evaluation:
