@@ -307,6 +307,9 @@ class CorrectionWindows:
 
     def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0.):
         self.set_weights = snapshot.view.report.get('set_weights') or {}  # How much a named newest set counts among those that have the drawn command; 1 for the others.
+        self.full_from = snapshot.view.report.get('full_from', 1)  # Attempts or states from which a newest set, or a moment, gets its whole share; 1: always.
+        if not self.full_from >= 1:
+            raise ValueError('full_from is a number of attempts or states, at least 1')
         self.newest = newest  # Share of the draws from the recordings the view calls its newest; the others then come from the older ones.
         self.turned = turned  # Scenes per batch that come with several turns of their target, in place of single windows of their command.
         self.closing = closing  # Share of 'close and lift' among single windows; states with several targets rarely have that moment.
@@ -352,6 +355,10 @@ class CorrectionWindows:
                 for key in keys:
                     self.pools.setdefault(side, {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
 
+    def _filled(self, entries):
+        """How much of its share a newest set, or a moment, gets: all of it from ``full_from`` attempts or states on, less in proportion below, so that no single one comes up again and again."""
+        return min(1., entries / self.full_from)
+
     def _next(self, kind):
         """The next entry of a pool: an attempt's recordings, or the windows of a state."""
         name = kind
@@ -366,14 +373,14 @@ class CorrectionWindows:
                 chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
                 sets = sorted(name for name, own in fresh.items() if chosen in own)
                 if sets and (chosen not in pool or self.rng.random() < self.newest):
-                    own = np.array([self.set_weights.get(name.partition(' newest ')[2], 1.) for name in sets])
+                    own = np.array([self.set_weights.get(name.partition(' newest ')[2], 1.) * self._filled(sum(map(len, fresh[name][chosen].values()))) for name in sets])
                     name = sets[0] if len(sets) == 1 else sets[self.rng.integers(len(sets))] if (own == own[0]).all() else sets[self.rng.choice(len(sets), p=own / own.sum())]
                     pool = fresh[name]
                 pool, name = pool[chosen], f'{name}/{chosen}'
                 continue
             shares = shares if level == 0 else shares_of(chosen, self.closing if kind == 'single' else None)
             names = sorted(pool)
-            weights = np.array([shares[n] for n in names])
+            weights = np.array([shares[n] * self._filled(len(pool[n])) for n in names])
             chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
             pool, name = pool[chosen], f'{name}/{chosen}'
         queue = self.queue.setdefault(name, [])

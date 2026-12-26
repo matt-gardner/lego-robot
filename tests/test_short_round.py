@@ -152,6 +152,28 @@ def test_named_newest_sets_count_by_their_weight_whatever_their_size(lego_data, 
         CorrectionWindows(snapshot, newest=.5)
 
 
+@pytest.mark.parametrize('full, small', [(1, .25), (4, .1)])
+def test_a_newest_set_too_small_for_its_share_gets_less(lego_data, monkeypatch, full, small):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    names = {}
+    for name, size in (('old', 4), ('large', 4), ('small', 1)):
+        for i in range(size):
+            folder = correct(lego_data, f'{name}{i}', f'{name}{i}', 2)
+            if name != 'old':
+                names[f'{folder.parent.name}/traj_{name}{i}'] = name
+    publish_corrections(lego_data.root / 'corrections/first', main_view(lego_data), newest=names)
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    snapshot.view.report['full_from'] = full
+    windows, count, drawn = CorrectionWindows(snapshot, seed=1, newest=.5), Counter(), 3000
+    for _ in range(drawn):
+        key, = windows.draw(1)
+        count[snapshot.view.report['corrections'][snapshot.segments[snapshot.data[key][2]][0]['recording_id']].get('newest', 'old')] += 1
+    assert abs(count['small'] / drawn - small) < .03 and abs(count['old'] / drawn - .5) < .04  # One of four: a quarter of the weight of the large one.
+    snapshot.view.report['full_from'] = 0
+    with pytest.raises(ValueError, match='full_from'):
+        CorrectionWindows(snapshot, newest=.5)
+
+
 @pytest.mark.parametrize('marked', [True, False])
 def test_of_a_marked_scene_come_one_lie_to_stay_at_and_one_to_turn_for(lego_data, monkeypatch, marked):  # noqa: F811
     monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
