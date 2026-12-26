@@ -40,6 +40,7 @@ def main():
     parser.add_argument('folder', type=Path)
     parser.add_argument('--final', type=Path, help='a list of recordings; corrections not in it are left out')
     parser.add_argument('--drop', type=Path)
+    parser.add_argument('--without', type=Path, help='conflicts only among recordings that this file of --drop does not name')
     parser.add_argument('--unexplained', type=Path)
     args = parser.parse_args()
     rows = [json.loads(line) for name in ('ordinary', 'corrections') for line in (args.folder / f'{name}.jsonl').read_text().splitlines()]
@@ -87,6 +88,10 @@ def main():
             print(f"  {words:<22} {what:<26} n {len(some):>5}  closes {int((labels == 'shut').sum()):>5}  guessed from the arm {'  -' if right[0] is None else f'{right[0]:.0%}'}, with the true way to the grasp {'  -' if right[1] is None else f'{right[1]:.0%}'}")
 
     print('\nCONFLICTS, those that the lie of the piece does not explain')
+    if args.without:
+        gone = {key for some in json.loads(args.without.read_text()).values() for key in some}
+        rows = [row for row in rows if row['folder_name'] not in gone]
+        print('without the', len(gone), 'recordings that the manners rule takes out')
     points = np.array([numbers(row) for row in rows])
     near, against, choice, left = defaultdict(set), defaultdict(set), defaultdict(set), []
     alike, clash = Counter(), Counter()
