@@ -426,7 +426,7 @@ def supervised_batch_losses(
         return [supervised_loss_terms(
             tuple(value[i:i + 1] for value in outputs),
             {name: value[i:i + 1] for name, value in batch.items() if isinstance(value, torch.Tensor)},
-            input_entity_mask[i:i + 1], device, action_coefficient, box_coefficient, offscreen_center_coefficient,
+            input_entity_mask[i:i + 1], device, action_coefficient, box_coefficient, offscreen_center_coefficient, depth=depth,
         ) for i in range(batch_size)]
     return supervised_loss_terms(
         outputs, batch, input_entity_mask, device, action_coefficient,
