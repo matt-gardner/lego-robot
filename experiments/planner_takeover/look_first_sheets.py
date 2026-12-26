@@ -1,4 +1,4 @@
-"""Old grasps beside the new "look first, then turn" ones. usage: look_first_sheets.py CHECK.json OUT_PREFIX      (with the scratch copy whose renderer uses LLVM)
+"""Old grasps beside the new "look first, then turn" ones. usage: look_first_sheets.py CHECK.json OUT_PREFIX [FIRST_NUMBER]      (with the scratch copy whose renderer uses LLVM)
 
 A row for each start. Left the old recording 1.2 s before its jaws close, right the new one at the frame at which the piece counts as seen; tiles as in audit_sheets.py.
 """
@@ -21,7 +21,8 @@ def main():
     dr.set_thread_count(3)
     audit_sheets.ROBOT = ROBOT
     tiles, load, rows = audit_sheets.Tile(audit_sheets.HOME / 'data'), audit_sheets.load_trajectory, []
-    for number, row in enumerate((row for row in json.loads(Path(sys.argv[1]).read_text()) if 'saved' in row), 1):
+    first_number = int(sys.argv[3]) if len(sys.argv) > 3 else 1  # The renderer dies without a word in long runs, so give it a few rows at a time.
+    for number, row in enumerate((row for row in json.loads(Path(sys.argv[1]).read_text()) if 'saved' in row), first_number):
         old = audit_sheets.HOME / 'data' / 'trajectories' / row['name']
         recording = load(old, piles=tiles.data / 'piles', robots=tiles.data / 'robot')
         close = int(np.flatnonzero(recording['tick_phase'] == 'close')[0])

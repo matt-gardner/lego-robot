@@ -17,11 +17,16 @@ PASS MARKS, written before the first run:
 - less smooth than the old recording by the pilot's rules (pilot_table.py) in at most 2 of 20;
 - clearly worse by eye in at most 1 of 20 pairs.
 Told apart from the pass marks: starts at which look_first.py found no pose that shows the piece from 70 mm. They only say what the second look is worth.
+
+SECOND TEST, written after the first (17 of 20; all 3 failures: way to the look at 70 mm blocked by the pile, free at 85 mm) and before its own run: LOOK_HIGH_MM=85 for EVERY start, not only where the pile
+is in the way, as that would tell of what was not seen. On 40 starts that were not used before; the 5 blocked ones again, told apart, as 85 mm was chosen on them.
+- at least 36 of the 40 give a recording; nothing moves for what was not seen, as above; middle added time at most 1.0 s; less smooth in at most 10% of the pairs.
 """
 import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import sys
 
@@ -35,7 +40,7 @@ from so101 import command_continuation, demo_recorder
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT
 
-HIGH, SECOND, LOOKS = .07, .085, 3
+HIGH, SECOND, LOOKS = float(os.environ.get('LOOK_HIGH_MM', 70)) / 1e3, .085, 3  # From the environment, so that the workers have it too.
 OFF_MM, PIECE_UP = 8., .01  # The told point: greatest error, and its height over the table, whatever the piece.
 PIXELS = 4 * 150  # In the 640x480 picture.
 OVER = .03, .04, .05, .02
