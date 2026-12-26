@@ -284,10 +284,11 @@ def known_by_now(beliefs, episode, arrays, limits, errors=None):
     return copy(believe(belief, arrays['since_piece'], arrays['since_arm'][:, rig['link']], rig, jaw, np.where(np.isfinite(told), told, jaw)))
 
 
-def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900.):
+def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900., more=lambda: True):
     """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
 
     A batch waits until ``share`` of the running episodes are ready for it, at most ``hold`` seconds.
+    Once ``more()`` is false no further episode begins; the running ones end, the others keep no outcome.
     A decision's noise comes from the episode's seed and the decision's number, so slots and batches do not matter.
     """
     import torch
@@ -298,6 +299,8 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
 
     def follower(place):
         """The episode this slot goes on with. It keeps its place until the running one ends."""
+        if not more():
+            return None
         if place not in reserved and waiting:
             reserved[place] = waiting.pop()
         episode = reserved.get(place)
@@ -323,7 +326,7 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                         episode.decisions[-1]['rows'] = int(np.clip(done, 1, ROWS))
                     del running[place]
                     if info.get('episode') is None:
-                        if place in reserved:  # Promised to this slot, whose process was lost meanwhile. It begins anew.
+                        if place in reserved and more():  # Promised to this slot, whose process was lost meanwhile. It begins anew.
                             running[place] = reserved.pop(place)
                             client.begin(slot, running[place].name, running[place].start, running[place].keep_motion)
                         continue
@@ -335,7 +338,7 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                 episode.decisions.append(dict(time_s=float(arrays['time_s'][-1]), rows=ROWS, applied=arrays['previous_applied'][-1], seed=seed))
                 look = dict(frame=frame, seed=seed, joints=arrays['joints'], previous_applied=arrays['previous_applied'], arm_poses=arrays['arm_poses'], body_poses=arrays['body_poses'])
                 if getattr(renders, 'tells', False):
-                    look.update(belief=known_by_now(beliefs, episode, arrays, start.limits, renders.errors), attempt=f'{episode.seed}:{episode.name}')
+                    look.update(belief=known_by_now(beliefs, episode, arrays, start.limits, renders.errors), attempt=f'{episode.seed}:{episode.start}')  # Not the name: played again, an episode gets the same errors.
                 renders.ask(slots.index(place), start.folder, look)
         began = time.perf_counter()
         fresh = [(slots[number], sample) for number, sample in renders.ready(patience)]  # Workers return copies, so keys are plain numbers.
