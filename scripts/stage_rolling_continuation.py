@@ -141,6 +141,7 @@ def main():
     parser.add_argument('--stop-if-worse', type=float, metavar='DEGREES', help="end once the arm's error on ordinary windows is this much above the first")
     parser.add_argument('--stop-if-grasps-worse', type=float, metavar='DEGREES', help='the same for ordinary grasps alone')
     parser.add_argument('--stop-if-unsteady', type=float, metavar='TIMES', help='the same for the spread of the turn on a panel of steady turns, as a multiple of the first')
+    parser.add_argument('--stop-on-average', action='store_true', help='the stop lines judge the average of --average-last from here on')
     parser.add_argument('--same-state', type=Path, help='evaluation set of one state with several targets')
     parser.add_argument('--steps-from-here', type=int, metavar='N', help='stop after this many steps')
     parser.add_argument('--score-every', type=int, metavar='N', help='score at the start and then every N steps, counted from here')
@@ -234,6 +235,8 @@ def main():
             if flag in argv:
                 del argv[argv.index(flag):argv.index(flag) + 2]
             argv += [flag, str(value)]
+    if args.stop_on_average and '--stop-on-average' not in argv:
+        argv.append('--stop-on-average')
     here = receipt['step']
     if args.score_every:
         argv[argv.index('--validation-interval') + 1] = str(args.score_every)
