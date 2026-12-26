@@ -318,6 +318,7 @@ def wide_jobs(args):
         if len(jobs) < args.wide and used.get(pile, 0) < args.moments:
             jobs.append(dict(job, what='W', nth=used.get(pile, 0), name=f"{pile}-turnW{args.seed}-{job['name']}"))
             used[pile] = used.get(pile, 0) + 1
+    jobs += [dict(job, name=f"{job['name']}-m{more}", nth=job['nth'] + more * args.moments) for more in range(1, args.again) for job in jobs]
     print(len(attempts), 'attempts,', len(recordings), 'recordings,', len(jobs), 'jobs on', len(used), 'piles', flush=True)
     order = {}
     for job in jobs:
@@ -412,6 +413,7 @@ def main():
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
+    parser.add_argument('--again', type=int, default=1, help='with --near: moments from each recording, where there are few recordings')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
     args = parser.parse_args()
     if args.wide and args.evaluation and (not args.near or args.attempts):
