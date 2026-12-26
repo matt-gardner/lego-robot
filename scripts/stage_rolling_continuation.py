@@ -150,6 +150,7 @@ def main():
     parser.add_argument('--mask-weight', type=float, help="also predict the told piece's pixels from here on, with this weight in the loss")
     parser.add_argument('--mask-to-base', type=float, metavar='SHARE', help='share of its gradient that trains the action part and the open image parts')
     parser.add_argument('--mask-rate', type=float, help='learning rate of the part that predicts it')
+    parser.add_argument('--mask-far', type=float, metavar='TIMES', help='how many times a picture counts for it if the piece is in view but far from the fingers')
     parser.add_argument('--stop-if-worse', type=float, metavar='DEGREES', help="end once the arm's error on ordinary windows is this much above the first")
     parser.add_argument('--stop-if-grasps-worse', type=float, metavar='DEGREES', help='the same for ordinary grasps alone')
     parser.add_argument('--stop-if-unsteady', type=float, metavar='TIMES', help='the same for the spread of the turn on a panel of steady turns, as a multiple of the first')
@@ -237,7 +238,7 @@ def main():
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     if args.corrections_turned is not None:
         settings['--corrections-turned'] = str(args.corrections_turned)
-    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--mask-weight': args.mask_weight, '--mask-to-base': args.mask_to_base, '--mask-rate': args.mask_rate, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
+    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--mask-weight': args.mask_weight, '--mask-to-base': args.mask_to_base, '--mask-rate': args.mask_rate, '--mask-far': args.mask_far, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
                      '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
     if args.panels:
         argv += ['--panels', *args.panels]

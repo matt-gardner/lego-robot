@@ -14,6 +14,7 @@ PATCHES = 32  # A side of the encoder's square of patches; the wrist picture fil
 ROWS = 24
 SIZE = 4 * ROWS, 4 * PATCHES
 RAMP = 100  # Steps over which its gradient into the rest of the model grows to its share.
+FINGERS, AWAY = (160, 130), 40  # Where the gap between the fingers appears in the 320 x 240 picture, x and y (the point whose nearest piece is most often the told one), and how far is far.
 SMOOTH = 64  # Pixels of the prediction, about the size of a distant piece. Added to a piece's area, so that an empty mask has a finite loss.
 
 
@@ -83,6 +84,13 @@ def predicted_mask(model, action):
     (patches, tokens), model.picture_features = model.picture_features, None
     share = model.mask_to_base
     return model.mask_head(scaled(patches, share), scaled(tokens, share), scaled(action, share))
+
+
+def picture_weights(masks, far=1.):
+    """How much each picture's mask counts: ``far`` where the piece is in view but nowhere near the fingers, else 1. There "mark what is at the fingers" is wrong, and only knowing which piece is meant helps."""
+    rows, columns = torch.meshgrid(torch.arange(masks.shape[1], device=masks.device), torch.arange(masks.shape[2], device=masks.device), indexing='ij')
+    near = (columns - FINGERS[0]) ** 2 + (rows - FINGERS[1]) ** 2 <= AWAY ** 2
+    return torch.where(masks.flatten(1).any(1) & ~(masks & near).flatten(1).any(1), float(far), 1.)
 
 
 def mask_target(masks):

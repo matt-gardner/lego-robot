@@ -5,8 +5,8 @@ import pytest
 import torch
 from torch import nn
 
-from so101.control_model.mask_head import MaskTraining, attach_mask_head, mask_losses, mask_target, predicted_mask
-from so101.train_entity_sim import save_training_state
+from so101.control_model.mask_head import MaskTraining, attach_mask_head, mask_losses, mask_target, picture_weights, predicted_mask
+from so101.train_entity_sim import save_training_state, supervised_loss_normalizers, supervised_loss_terms
 
 
 def policy():
@@ -48,6 +48,29 @@ def test_the_loss_prefers_the_right_mask_and_is_finite_without_a_piece():
     everything = mask_losses(torch.full_like(target, 10), target)
     assert right.max() < .4 and right[0] < .01 and nothing[1] < .4
     assert nothing[0] > .9 and (everything > right).all() and everything.isfinite().all()
+
+
+def test_pictures_with_the_piece_far_from_the_fingers_count_more_and_the_mean_stays_one():
+    masks = torch.zeros(5, 240, 320, dtype=torch.bool)
+    masks[0, 120:140, 150:170] = True  # Between the fingers.
+    masks[1, 10:30, 10:40] = True  # Far away.
+    masks[2, 100:240, 199:260] = True  # Large; only its edge is near.
+    masks[3, 100:160, 202:260] = True  # Just too far.
+    assert picture_weights(masks, 3.).tolist() == [1, 3, 1, 3, 1]  # The last one shows no piece.
+    assert picture_weights(masks).tolist() == [1] * 5
+    logits = torch.randn(5, 96, 128, generator=torch.Generator().manual_seed(0))
+    batch = dict(target_mask=masks, action_is_pad=torch.zeros(5, 2, dtype=torch.bool), future_visibility=torch.ones(5, 2, 1), future_center_valid=torch.ones(5, 2, 1),
+                 future_box=torch.zeros(5, 2, 1, 5), future_depth_m=torch.ones(5, 2, 1), future_depth_valid=torch.ones(5, 2, 1))
+    outputs = torch.zeros(5, 2, 6), torch.zeros(5, 2, 1, 5), torch.zeros(5, 2, 1), torch.zeros(5, 2, 1), None, logits
+    used = torch.ones(5, 1, dtype=torch.bool)
+    whole = supervised_loss_terms(outputs, batch, used, 'cpu', 1., 1., .1, depth=(1., 1., 1., 3.))['mask_loss']
+    errors = mask_losses(logits, mask_target(masks))
+    assert whole == pytest.approx(float((errors * torch.tensor([1., 3, 1, 3, 1])).sum() / 9))
+    assert supervised_loss_terms(outputs, batch, used, 'cpu', 1., 1., .1, depth=(1., 1., 1.))['mask_loss'] == pytest.approx(float(errors.mean()))
+    # In parts, each divided by the sum of the whole batch, it is the same.
+    total = dict(supervised_loss_normalizers(batch, used, 'cpu'), pictures=picture_weights(masks, 3.).sum())
+    part = lambda a, b: supervised_loss_terms(tuple(o if o is None else o[a:b] for o in outputs), {k: v[a:b] for k, v in batch.items()}, used[a:b], 'cpu', 1., 1., .1, total, (1., 1., 1., 3.))['mask_loss']
+    assert part(0, 2) + part(2, 5) == pytest.approx(float(whole))
 
 
 @pytest.mark.parametrize('share', [0, .5, 1])
