@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 import other_targets as o
-D = Path('/mnt/dockyard/lego-robot-data/data')
+D = Path('/mnt/data/lego-planner-takeover/data')
 R = Path('/mnt/data/lego-planner-takeover/corrections')
 names, hashes = o.reserved_piles(D)
 present = set(o.evaluation_piles(D))
