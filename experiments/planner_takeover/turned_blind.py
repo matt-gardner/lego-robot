@@ -38,8 +38,11 @@ def study(job):
         return dict(start=first, closes=None)
     close = begin + int(shut[0])
     last = int(np.searchsorted(ticks, close, side='right')) - 1
-    roll = np.degrees(recording['tick_joint_positions_rad'][:, 4].astype(float))
     poses, joints = recording['body_poses_xyz_wxyz'].astype(float), recording['joint_positions_rad'].astype(float)
+    try:
+        roll = np.degrees(recording['tick_joint_positions_rad'][:, 4].astype(float))
+    except KeyError:  # Old recordings have the joints at camera frames only.
+        roll = np.interp(np.arange(len(phases) + 1), ticks, np.degrees(joints[:, 4]))
     scene = planner.Scene(recording.pile.part_bytes, poses[first], recording.static_boxes)
 
     def ask(_):
@@ -117,7 +120,7 @@ def heldout(data, again, path):
 def lists(rows, jobs, out):
     out.mkdir(parents=True, exist_ok=True)
     known = {row['id']: row for row in rows}
-    print('asked', len(jobs), 'known', sum(job['id'] in known for job in jobs), 'errors', sum('error' in row for row in rows))
+    print('asked', len(jobs), 'known', sum(job['id'] in known for job in jobs), 'errors', sum('error' in row for row in known.values()))
     for store in sorted({job['store'] for job in jobs}):
         some = [known[job['id']] for job in jobs if job['store'] == store and job['id'] in known and 'error' not in known[job['id']]]
         blind = [row for row in some if row.get('blind150')]
@@ -155,7 +158,7 @@ def main():
         jobs, rows, out = args.paths
         return lists(read(rows), json.loads(jobs.read_text()), out)
     data, jobs, out = args.paths
-    done = {row['id'] for row in read(out)}
+    done = {row['id'] for row in read(out) if 'error' not in row}  # Failed ones are done again; the later row counts.
     left = [job for job in json.loads(jobs.read_text()) if job['id'] not in done]
     left = [left[k] for k in np.random.default_rng(5).permutation(len(left))[:args.most]]
     print(len(left), 'to do', flush=True)
