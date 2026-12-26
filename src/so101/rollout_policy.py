@@ -259,9 +259,10 @@ class Known:
     limits: np.ndarray
 
 
-def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900.):
+def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900., more=lambda: True):
     """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
 
+    Once ``more()`` is false no further episode begins; the running ones end, the others keep no outcome.
     A batch waits until ``share`` of the running episodes are ready for it, at most ``hold`` seconds.
     A decision's noise comes from the episode's seed and the decision's number, so slots and batches do not matter.
     """
@@ -273,6 +274,8 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
 
     def follower(place):
         """The episode this slot goes on with. It keeps its place until the running one ends."""
+        if not more():
+            return None
         if place not in reserved and waiting:
             reserved[place] = waiting.pop()
         episode = reserved.get(place)
@@ -297,7 +300,7 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                         episode.decisions[-1]['rows'] = int(np.clip(done, 1, ROWS))
                     del running[place]
                     if info.get('episode') is None:
-                        if place in reserved:  # Promised to this slot, whose process was lost meanwhile. It begins anew.
+                        if place in reserved and more():  # Promised to this slot, whose process was lost meanwhile. It begins anew.
                             running[place] = reserved.pop(place)
                             client.begin(slot, running[place].name, running[place].start, running[place].keep_motion)
                         continue
