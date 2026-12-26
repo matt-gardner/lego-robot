@@ -230,8 +230,21 @@ def test_a_piece_that_moves_counts_as_met_even_if_no_contact_is_listed(arm):
         recorder._measure = without
     report, going = tried('push', arm, behind(arm, .03), [.2, -.07], TILES, [TILE] * 2, before=blind)[-1]
     assert report['success'] and report['ends'] == ['arrived'], report
-    stopped = going.carried_out('go on', lambda: (False, dict(failure='the first stroke missed the piece', strokes=2)))
-    assert not stopped['success'] and stopped['why'] == 'the first stroke missed the piece'
+    stopped = going.carried_out('go on', lambda: (False, dict(failure='the first stroke did not move the piece', strokes=2)))
+    assert not stopped['success'] and stopped['why'] == 'the first stroke did not move the piece'
+
+
+def test_a_first_stroke_that_leaves_the_piece_lying_is_no_success_however_it_ended(arm):
+    def held_up_once(episode):
+        slide, calls = episode.demo.slide, []
+
+        def once(stroke, speed=0.):
+            calls.append(1)
+            return 'stuck' if len(calls) == 1 else slide(stroke, speed)
+        episode.demo.slide = once
+    reports = [report for report, _ in tried('push', arm, behind(arm, .03), [.2, -.05], TILES, [TILE] * 2, before=held_up_once)]
+    assert reports and not any(report['success'] for report in reports)
+    assert any(report['why'] == 'the first stroke did not move the piece' for report in reports), reports
 
 
 def test_on_open_table_the_jaws_go_round_without_rising(arm):

@@ -660,8 +660,8 @@ class Push(Going):
                     self.play(way[first_part:])
                 recorder.hold(.2)
         success, report = demo.push(reach, speed, self.trial.first)
-        if success and demo.ends[0] == 'missed':  # Coming back for it later does not make that a way to push.
-            success, report = False, dict(report, failure='the first stroke missed the piece')
+        if success and demo.first_idle:  # Coming back for it later does not make that a way to push, whether the hand passed the piece or got stuck on it.
+            success, report = False, dict(report, failure='the first stroke did not move the piece')
         return success, dict(report, **demo.surroundings())
 
 

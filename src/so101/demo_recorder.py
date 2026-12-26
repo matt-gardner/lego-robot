@@ -547,6 +547,8 @@ class Demonstration:
             recorder.hold(.2)
             self.strokes = attempt + 1
             error, moved = np.linalg.norm(goal - self.centre()[:2]), np.linalg.norm(self.centre()[:2] - before[:2])
+            if not attempt:
+                self.first_idle = bool(moved < .003 and np.linalg.norm(goal - before[:2]) > .008)
             idle = idle + 1 if moved < .001 else 0
             if error <= PUSH_DONE or idle and error <= .008 or idle > 1 or attempt + 1 == PUSH_STROKES:  # Within the success limit, millimetres are not worth another stroke.
                 break
