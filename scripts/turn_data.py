@@ -262,10 +262,11 @@ def any_piece(args, arm, job):
         target, closes = trajectory.command['target_index'], start_tick(trajectory, 'close')
         low = arm.site(trajectory['tick_joint_positions_rad'][closes])[:3]
         away = np.array([np.linalg.norm(arm.site(joints[k])[:3] - low) for k in frames])
-        fits = frames[(away > .008) & (away < .02) & (ticks[frames] < closes - 12)]
+        fits = frames[(away > args.from_mm[0] / 1e3) & (away < args.from_mm[1] / 1e3) & (ticks[frames] < closes - 12)]
         if not lies_free(scene, target) or not len(fits):
             return dict(job, none=True)
-        frame, stands = int(rng.choice(fits)), rng.random() < .5
+        near = away[np.isin(frames, fits)]
+        frame, stands = int(fits[np.abs(near - rng.uniform(near.min(), near.max())).argmin()]), rng.random() < .5  # Every distance as often, not every moment: hands rest above the piece.
         return dict(job, target=int(target), from_piece_mm=round(float(away[list(frames).index(frame)]) * 1e3, 1), kind='standing' if stands else 'moving', hold=int(rng.integers(6, 45)) if stands else 0,
                     late=dict(phase='approach', offset_s=round(float((ticks[frame] - begins + 300) * DT), 4), occurrence=0))
     centres = np.array([scene.centre(i) for i in range(len(scene.clouds))])
@@ -299,8 +300,10 @@ def any_piece(args, arm, job):
 def wide_jobs(args):
     """One moment of each attempt in ``--attempts``, then of recordings of every command in random order, up to ``--moments`` from one pile and each with other pieces."""
     names, hashes = reserved_piles(args.data)
+    present = evaluation_piles(args.data) if args.evaluation else None
     rng, used, attempts, recordings = np.random.default_rng(args.seed), {}, [], []
-    kept = lambda doc: doc['pile_id'] not in names and doc['pile_sha256'] not in hashes and not doc['sft_exclusion'] and doc['success'] and 'engine' in doc
+    allowed = lambda doc: doc['pile_id'] in present if args.evaluation else doc['pile_id'] not in names and doc['pile_sha256'] not in hashes
+    kept = lambda doc: allowed(doc) and not doc['sft_exclusion'] and doc['success'] and 'engine' in doc
     read = lambda name: json.loads((args.data / 'trajectories' / name / 'trajectory.json').read_bytes())
     for folder in args.attempts:
         rows = [row for row in map(json.loads, (folder / 'attempts.jsonl').read_text().splitlines()) if row['motion']]
@@ -407,11 +410,12 @@ def main():
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--wide', type=int, default=0, help='instead: this many scenes of A for variety, with any freely lying piece 25 to 150 mm from the hand, from recordings of every command and --attempts')
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
-    parser.add_argument('--near', action='store_true', help='with --wide: hands 8 to 20 mm from the grasp of the recording itself, so that one lie asks to go down and close and the others to turn first')
+    parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
+    parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
     args = parser.parse_args()
-    if args.wide and args.evaluation:
-        parser.error('--wide is for training piles')
+    if args.wide and args.evaluation and (not args.near or args.attempts):
+        parser.error('on validation piles --wide only goes with --near, and without attempts')
     args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     demo_recorder.engine(wheels=args.data / 'engine')
