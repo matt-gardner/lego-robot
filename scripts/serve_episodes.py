@@ -148,8 +148,8 @@ def answer(place, info, targets, find, motion):
         seen = place.trial.newest(HISTORY)
         arrays.update({key: value if key in ('time_s', 'joints', 'previous_applied') else value[-1:] for key, value in seen.items()})
         # What a robot goes by to know whether it holds something, and where the piece last lay: every observation since the last answer.
-        since = place.trial.observe()
-        if len(since['time_s']):
+        if place.trial.sent < len(place.trial.demo.recorder.observations):  # Nothing new after a refused request.
+            since = place.trial.observe()
             arrays.update(since_joints=since['joints'], since_applied=since['previous_applied'], since_arm=since['arm_poses'], since_piece=since['body_poses'][:, place.trial.demo.target])
     return reply, arrays
 
