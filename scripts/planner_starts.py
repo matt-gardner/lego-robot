@@ -157,14 +157,14 @@ def choose(arm, data, rows, count, used, rng):
     return chosen
 
 
-def link(data, out, chosen):
-    """Make or extend OUT/data. All links are relative, so that they hold wherever the common folder is mounted."""
+def link(data, out, chosen, recordings=True):
+    """Make or extend OUT/data, with DATA's own ``recordings`` or without. All links are relative, so that they hold wherever the common folder is mounted."""
     place = out / 'data'
     place.mkdir(parents=True, exist_ok=True)
     for path in data.iterdir():
         if path.name != 'trajectories' and not (place / path.name).is_symlink():
             (place / path.name).symlink_to(os.path.relpath(path, place))
-    for path in [*(data / 'trajectories').glob('*/*'), *(folder for _, folder in chosen)]:
+    for path in [*((data / 'trajectories').glob('*/*') if recordings else ()), *(folder for _, folder in chosen)]:
         there = place / 'trajectories' / path.parent.name / path.name
         if not there.is_symlink() and (path / 'trajectory.json').exists():
             there.parent.mkdir(parents=True, exist_ok=True)

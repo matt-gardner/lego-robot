@@ -56,12 +56,13 @@ def main():
     parser.add_argument('starts', type=Path)
     parser.add_argument('proven', type=Path)
     parser.add_argument('--processes', type=int, default=5)
+    parser.add_argument('--evaluation', action='store_true', help='a test on reserved piles, from test_starts.py; without this no reserved pile is taken')
     args = parser.parse_args()
     if args.proven.exists():
         raise SystemExit(f'{args.proven} is there already')
     starts, names = json.loads(args.starts.read_text()), reserved_piles(args.data)[0]
-    if bad := [row['trajectory'] for row in starts if row['trajectory'].split('/')[0] in names]:
-        raise SystemExit(f'reserved piles: {bad}')
+    if bad := [row['trajectory'] for row in starts if (row['trajectory'].split('/')[0] in names) != args.evaluation]:
+        raise SystemExit(f"{'not reserved' if args.evaluation else 'reserved'} piles: {bad}")
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=8) as pool:
         found = list(pool.imap(proof, [(args.data, start) for start in starts]))
     good, bad = [start for start, why in found if why is None], [dict(start, why=why) for start, why in found if why is not None]
