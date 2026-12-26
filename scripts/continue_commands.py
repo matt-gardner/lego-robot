@@ -630,12 +630,13 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     if args.around:
         listed = []
         pieces = [i for i in planner.target_order(scene.clouds, 'push', rng) if WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not planner.covered(scene, i)]
-        if args.far:  # On its way: any piece that it is not down beside yet, the recording's own first.
-            pieces = sorted((i for i in pieces if (pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
+        if args.far:  # On its way: any piece that it is not down beside yet, the recording's own first. From rest the wrist camera sees hardly any, in recordings too.
+            unseen = pixels[own[1]] < LEAST_PIXELS
+            pieces = sorted((i for i in pieces if (unseen or pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
         else:  # Down beside a piece, which is the wrong side for at least one of the goals.
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
-        for piece in pieces[:8]:
+        for piece in pieces:
             if goals := continuation.pushes_around(scene, piece, rng):
                 listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
                 break
