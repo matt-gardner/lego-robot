@@ -45,6 +45,7 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT
 
 HIGH, SECOND, LOOKS = float(os.environ.get('LOOK_HIGH_MM', 85)) / 1e3, .085, 3  # From the environment, so that the workers have it too.
+LOWER = .06  # Height of the second look at a piece that is in full view but too small.
 OFF_MM, PIECE_UP = 8., .01  # The told point: greatest error, and its height over the table, whatever the piece.
 PIXELS = 4 * 150  # In the 640x480 picture.
 OVER = .03, .04, .05, .02
@@ -139,8 +140,10 @@ class LookFirst(grasping.Continuation):
                     self.story.update(seen_tick=len(recorder.requested), seen_frame=len(recorder.observations) - 1, look_height_mm=height * 1e3, seen=at, number=number + 1)
                     return
             _, _, q, _, poses = recorder.observations[-1]
+            last = self.now()
+            small = is_in(last)  # All there and open to view, only too few pixels: nearer. Otherwise it is cut off or covered.
             middle = self.eye.middle(np.asarray(q, float), np.asarray(poses, float))
-            aim, height = aim if middle is None else middle, SECOND
+            aim, height = aim if middle is None else middle, LOWER if small else SECOND
         raise planner.NoPlan('never seen well enough')
 
     def turning_way(self, joints, above, end, speed, over):
