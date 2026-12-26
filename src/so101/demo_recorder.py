@@ -606,7 +606,7 @@ class Demonstration:
             low = z - there[2]
             rise = min(rise + .0002, .004) if scraping else float(np.clip(rise + .05 * low, 0., .004)) if low > -.0015 else rise
             left, ahead = aim - centre, np.array([math.cos(way), math.sin(way)])
-            met = met or bool(recorder.touching)
+            met = met or bool(recorder.touching) or np.linalg.norm(centre - start) > .001  # The engine lists only overlapping bodies as contacts, and a pushed piece may keep a hair of clearance.
             if np.degrees(np.abs(recorder.request - np.asarray(self.world.joints()))[:5].max()) > .75 * BEHIND_DEG:
                 return 'held up'
             if left @ ahead <= .001 or np.linalg.norm(left) <= .0015:

@@ -219,6 +219,21 @@ def test_jaws_a_little_too_high_come_down_and_do_not_pass_over_a_flat_piece(arm)
         assert report['success'] and report['kind'] == 'go on' and report['ends'][0] == 'arrived', report
 
 
+def test_a_piece_that_moves_counts_as_met_even_if_no_contact_is_listed(arm):
+    def blind(episode):
+        recorder = episode.demo.recorder
+        measure = recorder._measure
+
+        def without():
+            measure()
+            recorder.touching = set()
+        recorder._measure = without
+    report, going = tried('push', arm, behind(arm, .03), [.2, -.07], TILES, [TILE] * 2, before=blind)[-1]
+    assert report['success'] and report['ends'] == ['arrived'], report
+    stopped = going.carried_out('go on', lambda: (False, dict(failure='the first stroke missed the piece', strokes=2)))
+    assert not stopped['success'] and stopped['why'] == 'the first stroke missed the piece'
+
+
 def test_on_open_table_the_jaws_go_round_without_rising(arm):
     joints = behind(arm, -.035)  # On the wrong side.
     report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2)[-1]

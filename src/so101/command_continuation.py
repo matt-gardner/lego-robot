@@ -177,7 +177,7 @@ class Going(grasping.Early):
         recorder, demo = self.recorder, self.demo
         try:
             success, measured = act()
-            report.update({key: value if isinstance(value, (bool, list)) else float(value) for key, value in measured.items()})
+            report.update({key: value if isinstance(value, (bool, list, str)) else float(value) for key, value in measured.items()})
             report.update(success=bool(success), why=None if success else measured.get('failure', 'the check did not pass'))
         except planner.NoPlan as error:
             return dict(report, kind=kind, success=False, no_plan=True, why=f'no plan: {error}')
