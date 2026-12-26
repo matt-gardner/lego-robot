@@ -72,6 +72,18 @@ def lies_free(scene, target):
     return scene.clouds[target][:, 2].min() < planner.TABLE_Z + .001 and cKDTree(scene.others(target)).query(scene.clouds[target])[0].min() > ROOM
 
 
+def in_the_way(scene, target, block):
+    """Pieces outside of ``target`` and ``block`` that come nearer than ``ROOM`` to these, and -1 if a wall does."""
+    own = cKDTree(np.vstack([scene.clouds[i] for i in (target, *block)]))
+    near = [i for i, cloud in enumerate(scene.clouds) if i != target and i not in block and own.query(cloud)[0].min() <= ROOM]
+    return near + [-1] * bool(len(scene.wall_points) and own.query(np.vstack(scene.wall_points))[0].min() <= ROOM)
+
+
+def block_lies_free(scene, target, block):
+    """Whether nothing else comes nearer than ``ROOM`` to the pieces that turn together. They may rest on each other; whether they stay at rest the engine shows."""
+    return not in_the_way(scene, target, block)
+
+
 def episode(args, arm, job, angle=0.):
     """The job's recording up to ``late`` with its piece, or the job's ``target``, turned; then an attempt's own ``motion`` up to ``tick``. Returns the recording as changed and the running trial."""
     trajectory, late = load_trajectory(args.data / 'trajectories' / job['recording']), job['late']
@@ -79,9 +91,12 @@ def episode(args, arm, job, angle=0.):
     trajectory.doc = dict(trajectory.doc, command=trajectory.command)  # What is saved takes its command from here; the source may be a place.
     if angle:
         poses, target = np.array(trajectory['body_poses_xyz_wxyz']), trajectory.command['target_index']
-        scene = planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes)
-        poses[0] = turned_poses(poses[0], target, scene.centre(target)[:2], angle)
-        if not lies_free(planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes), target):
+        scene, block = planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes), job.get('together') or []
+        middle = scene.centre(target)[:2]
+        for i in (target, *block):
+            poses[0] = turned_poses(poses[0], i, middle, angle)
+        moved = planner.Scene(trajectory.pile.part_bytes, poses[0].astype(float), trajectory.static_boxes)
+        if not (block_lies_free(moved, target, block) if block else lies_free(moved, target)):
             return trajectory, None
         trajectory._decoded['body_poses_xyz_wxyz'] = poses  # Only the first row is used: where the episode begins.
     policy_trial.PolicyTrial._pieces_as_recorded = (lambda *_: True) if angle else AS_RECORDED  # The arm is still compared.

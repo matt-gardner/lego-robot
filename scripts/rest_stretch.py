@@ -37,7 +37,7 @@ import turn_data
 from turn_data import SEEN, STILL, answer, closing_way, episode, fitting, is_square, lies_free, signed
 
 LIES = ('as it was', 'right', 'opposite')
-CROWDED, TIGHT = .010, .0003  # Metres to the nearest other piece or wall that count as crowded, and that a turned piece must keep there.
+CROWDED, TIGHT, TOUCHING, BLOCK = .010, .0003, .0015, 5  # Metres to the nearest other piece or wall that count as crowded, that a turned piece must keep there, and that count as touching; most pieces that turn together.
 
 
 def lies_to_try(needed, number, draw):
@@ -75,14 +75,58 @@ def crowded_piece(args, arm, job):
     return wanted[draw.integers(len(wanted))]
 
 
+def layout(trajectory, target, needed, draw):
+    """``(pieces that turn with the target, {lie number: angle})`` with room for both turned lies: the piece alone if that will do, else together with those that touch it and those they would
+    hit, at most ``BLOCK`` pieces in all; or the piece alone in the lies for which there is room."""
+    poses = np.asarray(trajectory['body_poses_xyz_wxyz'][0], float)
+    parts, walls = trajectory.pile.part_bytes, trajectory.static_boxes
+    scene = planner.Scene(parts, poses, walls)
+    middle, own = scene.centre(target)[:2], cKDTree(scene.clouds[target])
+
+    def hit(block, angle):
+        moved = poses
+        for i in (target, *block):
+            moved = turn_data.turned_poses(moved, i, middle, math.radians(angle))
+        return turn_data.in_the_way(planner.Scene(parts, moved, walls), target, block)
+
+    on_table = scene.clouds[target][:, 2].min() < planner.TABLE_Z + .001
+    alone = {number: next((a for a in lies_to_try(needed, number, draw[number]) if not hit([], a)), None) for number in (1, 2)} if on_table else {}
+    if on_table and None not in alone.values():
+        return [], alone
+    touching = [i for i, cloud in enumerate(scene.clouds) if i != target and own.query(cloud)[0].min() < TOUCHING]
+    for a in lies_to_try(needed, 1, draw[1]):
+        for b in lies_to_try(needed, 2, draw[2]):
+            block = list(touching)
+            while len(block) < BLOCK:
+                more = {*hit(block, a), *hit(block, b)}
+                if not more:
+                    return sorted(block), {1: a, 2: b}
+                if -1 in more:
+                    break
+                block += sorted(more)
+    return [], {number: a for number, a in alone.items() if a is not None}
+
+
 def scene_of(args, arm, job):
     rows, first = [], None
     draw = np.random.default_rng(zlib.crc32(job['name'].encode())).uniform(-4, 4, 3)
+    if args.crowded:  # How much there is to turn is needed first, as every lie of a scene names the same block.
+        trajectory, trial = episode(args, arm, job)
+        joints, scene = np.asarray(trial.demo.recorder.q[-1], float), planner.Scene(trial.demo.scene.parts, np.asarray(trial.demo.world.poses(), float), trial.demo.scene.walls)
+        now, target = closing_way(planner.rotation(arm.site(joints)[3:])), trial.demo.target
+        ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, arm.site(joints), joints)]
+        if not ways:
+            return [dict(lie=LIES[0], band=job['band'], result='no grasp fits')]
+        block, angles = layout(trajectory, target, math.degrees(min(ways, key=abs)), draw)
+        if not angles:
+            return [dict(lie=LIES[0], band=job['band'], result='no room for any other lie')]
+        job['together'] = block
     for number, lie in enumerate(LIES):
-        for angle in lies_to_try(needed, number, draw[number]) if number and args.crowded else [-number * needed + draw[number] if number else 0.]:
-            trajectory, trial = episode(args, arm, job, math.radians(angle))
-            if trial is not None:
-                break
+        if number and args.crowded and number not in angles:
+            rows.append(dict(lie=lie, result='no room to turn'))
+            continue
+        angle = (angles[number] if args.crowded else -number * needed + draw[number]) if number else 0.
+        trajectory, trial = episode(args, arm, job, math.radians(angle))
         if trial is None:
             rows.append(dict(lie=lie, angle=round(angle, 1), result='no room to turn'))
             continue
@@ -92,8 +136,8 @@ def scene_of(args, arm, job):
         about = dict(lie=lie, angle=round(angle, 1), band=job['band'])
         if not number:
             first = np.array(recorder.q), np.array(recorder.requested), poses
-            if scene.clouds[target][:, 2].min() > planner.TABLE_Z + .001 if args.crowded else not lies_free(scene, target):
-                return [dict(about, result='piece does not lie on the table' if args.crowded else 'piece does not lie free')]
+            if not args.crowded and not lies_free(scene, target):
+                return [dict(about, result='piece does not lie free')]
             now = closing_way(planner.rotation(arm.site(recorder.q[-1])[3:]))
             ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, arm.site(recorder.q[-1]), np.asarray(recorder.q[-1], float))]
             if not ways:
@@ -101,15 +145,20 @@ def scene_of(args, arm, job):
             needed = math.degrees(min(ways, key=abs))
             square = is_square(scene.clouds[target])
         else:
-            others = [i for i in range(len(poses)) if i != target]
-            begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
+            block = job.get('together') or []
+            others = [i for i in range(len(poses)) if i != target and i not in block]
+            begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0], float)
             if not (np.array_equal(first[0], np.array(recorder.q)) and np.array_equal(first[1], np.array(recorder.requested))):
                 rows.append(dict(about, result='the arm does not do the same'))
                 continue
-            if np.linalg.norm(poses[target, :3] - begun[:3]) > STILL[0] or continuation.turn_between(poses[target, 3:], begun[3:]) > STILL[1] or np.linalg.norm(poses[others, :3] - first[2][others, :3], axis=1).max(initial=0.) > STILL[0]:
+            if any(np.linalg.norm(poses[i, :3] - begun[i, :3]) > STILL[0] or continuation.turn_between(poses[i, 3:], begun[i, 3:]) > STILL[1] for i in (target, *block)) or np.linalg.norm(poses[others, :3] - first[2][others, :3], axis=1).max(initial=0.) > STILL[0]:
                 rows.append(dict(about, result='pieces do not stay at rest'))
                 continue
         turned = dict(id=job['name'], angle_deg=round(angle, 3), source=job['recording'], piece=int(target), lie=lie, band=job['band'])
+        if args.crowded:
+            turned['gap_mm'] = job['gap_mm']  # To the nearest other piece or wall, in the lie as it was.
+            if job['together']:
+                turned['together'] = [int(i) for i in job['together']]
         rows.append(answer(args, arm, trial, trajectory, dict(job, turned=turned), f"{job['name']}-{number}", dict(about, square=square, needed=round(needed, 1))))
         if not number and rows[0]['result'] in ('hand touches a piece', 'no grasp fits', 'piece not in view'):
             break  # The same for every lie, or nearly so.
