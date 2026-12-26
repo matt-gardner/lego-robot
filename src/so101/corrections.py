@@ -13,6 +13,7 @@ import hashlib
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from so101.sft_view import HISTORY, HORIZON, SftView, continuous_ranges, publish, rows_digest, starts, upcoming_piles
 from so101.trajectory_data import encode_actions, iter_trajectories, policy_rows
@@ -127,6 +128,8 @@ def turned_difference(first, other):
 
     Up to the decision the arm, its orders and every other piece are the same, and the target lies still. The pile settles
     anew with the turned piece, so the others may differ by ``SETTLED``, far less than a picture or box can show.
+    In a crowd the target may turn together with pieces beside it: ``turned.together`` names them, the same in every
+    recording of the scene, and they and the target must then be one rigid body, turned about the vertical.
     """
     tick, frame, target = first.doc['correction']['decision_tick'], decision_frame(first), first.command['target_index']
     if (first.command, first.doc['pile_sha256'], tick) != (other.command, other.doc['pile_sha256'], other.doc['correction']['decision_tick']):
@@ -136,10 +139,36 @@ def turned_difference(first, other):
         if (name in first) != (name in other) or name in first and not np.array_equal(first[name][:end], other[name][:end]):
             return 'its arm differs from the others of its turned scene'
     one, two = (t['body_poses_xyz_wxyz'][:frame + 1] for t in (first, other))
-    if one.shape != two.shape or np.abs(np.delete(one, target, 1) - np.delete(two, target, 1)).max(initial=0.) > SETTLED:
+    block = first.doc['correction']['turned'].get('together') or []
+    if block != (other.doc['correction']['turned'].get('together') or []):
+        return 'another block of pieces than the others of its turned scene'
+    if target in block or len(set(block)) != len(block) or not all(isinstance(i, int) and 0 <= i < one.shape[1] for i in block):
+        return 'its block of pieces turned together is not a list of other pieces'
+    apart = [target, *block]
+    if one.shape != two.shape or np.abs(np.delete(one, apart, 1) - np.delete(two, apart, 1)).max(initial=0.) > SETTLED:
         return 'another piece than the target differs from the others of its turned scene'
     if any(np.abs(poses[:, target] - poses[:1, target]).max() > STAYS for poses in (one, two)):
         return 'its target moves before the decision'
+    return block and block_difference(one.astype(float), two.astype(float), target, block) or ''
+
+
+def block_difference(one, two, target, block):
+    """Why the pieces ``block`` and ``target`` are not one rigid body that was turned about the vertical between the poses ``one`` and ``two`` ([frame, body, 7]), or ''."""
+    if any(np.abs(poses[:, block] - poses[:1, block]).max() > STAYS for poses in (one, two)):
+        return 'a piece of its turned block moves before the decision'
+    here, there = (Rotation.from_quat(np.roll(poses[0, target, 3:], -1)) for poses in (one, two))
+    tilt = (there * here.inv()).as_quat()  # x, y, z, w: about the vertical only z and w.
+    if np.abs(tilt[:2]).max() > STAYS or abs(one[0, target, 2] - two[0, target, 2]) > STAYS:
+        return 'its block is not turned about the vertical'
+    for i in block:
+        places, turns = [], []
+        for poses, own in ((one, here), (two, there)):
+            places.append(own.inv().apply(poses[0, i, :3] - poses[0, target, :3]))
+            turns.append((own.inv() * Rotation.from_quat(np.roll(poses[0, i, 3:], -1))).as_quat())
+        if np.dot(*turns) < 0:  # The same attitude has two quaternions.
+            turns[1] = -turns[1]
+        if np.abs(places[0] - places[1]).max() > SETTLED or np.abs(turns[0] - turns[1]).max() > SETTLED:
+            return 'a piece of its turned block does not turn with the target'
     return ''
 
 
