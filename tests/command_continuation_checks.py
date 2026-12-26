@@ -210,6 +210,15 @@ def test_closed_jaws_behind_the_piece_just_go_on(arm):
     assert low[:, 2].max() < low[0, 2] + .006
 
 
+def test_jaws_a_little_too_high_come_down_and_do_not_pass_over_a_flat_piece(arm):
+    joints = behind(arm, .03)
+    site = arm.site(joints)
+    high = np.r_[arm.ik(site[:3] + [0, 0, .005], 0., joints), CLOSED]
+    for stand in (0., .5):
+        report, going = tried('push', arm, high, [.2, -.05], TILES, [TILE] * 2, before=lambda episode: episode.demo.recorder.hold(stand))[-1]
+        assert report['success'] and report['kind'] == 'go on' and report['ends'][0] == 'arrived', report
+
+
 def test_on_open_table_the_jaws_go_round_without_rising(arm):
     joints = behind(arm, -.035)  # On the wrong side.
     report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2)[-1]

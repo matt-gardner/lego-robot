@@ -566,7 +566,8 @@ class Push(Going):
         rows = demo.points()[:, :2] - face
         before = rows[np.abs(rows @ side) < (.01 if abs(math.sin(heading - way)) > .7 else .005)]  # What the jaws would meet: in a hollow that lies behind the piece's outermost edge.
         gap = ((before if len(before) else rows) @ ahead).min()
-        if not -.004 < gap < BEHIND or np.linalg.norm(left) < (demo_recorder.PUSH_DONE if stroke is None else .003):
+        room = -.004 if site[2] - z < .0015 else .001  # A hand too high must have room to come down behind the piece.
+        if not room < gap < BEHIND or np.linalg.norm(left) < (demo_recorder.PUSH_DONE if stroke is None else .003):
             return None
         there = arm.ik([*site[:2], z], heading, joints)
         return None if there is None else dict(aim=aim, heading=heading, path=[np.r_[there, CLOSED]])
@@ -659,6 +660,8 @@ class Push(Going):
                     self.play(way[first_part:])
                 recorder.hold(.2)
         success, report = demo.push(reach, speed, self.trial.first)
+        if success and demo.ends[0] == 'missed':  # Coming back for it later does not make that a way to push.
+            success, report = False, dict(report, failure='the first stroke missed the piece')
         return success, dict(report, **demo.surroundings())
 
 

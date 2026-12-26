@@ -53,6 +53,7 @@ LEASH = .03  # Farthest that the jaws' target runs ahead of them. Joint friction
 SCRAPE_LEASH = .01  # While the hand scrapes along the table.
 STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; radians a second for the way and for the hand.
 SLID_OFF = .012  # With its middle this far beside the jaws' middle, a piece no longer rests on their broad side of 20 mm.
+SINK_SPEED = .04  # Metres a second at which a hand too high for its stroke comes down while it sets off.
 STUCK_WAY = .03  # The piece must follow the jaws by a fifth of this.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
@@ -595,8 +596,9 @@ class Demonstration:
         here, heading = arm.site(recorder.request), stroke['heading']
         jaws, z, start = face(here), arm.site(stroke['path'][0])[2], self.centre()[:2]
         way = facing = math.atan2(*(aim - start)[::-1])
-        gone, met, trail, rise = 0., False, [], max(0., here[2] - z)
+        gone, met, trail, rise, high = 0., False, [], 0., max(0., here[2] - z)
         while True:
+            high = max(0., high - SINK_SPEED * STEER_DT)  # A hand that starts too high comes down at once, or it would pass over a flat piece.
             centre, there = self.centre()[:2], arm.site(self.world.joints())
             hand = face(there)
             # Under way the hand sinks by a millimetre or two. Once it scrapes along the table, pulling harder only jams it: let it rise first.
@@ -629,7 +631,7 @@ class Demonstration:
             gone += speed * STEER_DT
             turn = heading + facing - math.atan2(*(aim - start)[::-1])
             site = jaws - (rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)]) @ planner.JAW_FACE)[:2]
-            q = arm.ik([*site, z + rise], turn, recorder.request)
+            q = arm.ik([*site, z + high + rise], turn, recorder.request)
             if q is None:
                 return 'out of reach'
             first, last, count = recorder.request, np.r_[q, CLOSED], round(STEER_DT / DT)
