@@ -661,7 +661,7 @@ def pushes(begin, pressed=False, **_):
     first, why = Push.ready(begin()), None
     if pressed and first.recorder.request[5] > CLOSED + .05:
         why = 'the jaws hold the piece'
-    elif planner.covered(first.demo.scene, first.demo.target):
+    elif first.demo.target not in first.touches and not first.low(first.demo.points()) and planner.covered(first.demo.scene, first.demo.target):  # Not a push under way, nor between two strokes: a piece that slides against another may get a little under it, and stopping there helps nobody. The check judges the end.
         why = 'something lies on top of the piece'
     else:
         try:
