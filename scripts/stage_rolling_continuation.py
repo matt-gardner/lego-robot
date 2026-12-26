@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
 from so101.control_model.files import read, sha, write
 from so101.control_model.rolling_native_admission import identity
@@ -307,7 +308,7 @@ def main():
             argv += ['--keep-states', *(str(here + n) for n in range(args.keep_every, args.steps_from_here + 1, args.keep_every))]
     if args.home:  # The base model's files moved with the data.
         old = prepared['env']['HF_HOME'].removesuffix('/hf')
-        argv = [value.replace(old, str(args.home)) for value in argv]
+        argv = [sys.executable, *(value.replace(old, str(args.home)) for value in argv[1:])]  # The parent's Python may have moved too.
         prepared['env'] = {key: value.replace(old, str(args.home)) for key, value in prepared['env'].items()}
     repo = Path(__file__).resolve().parents[1]
     prepared.update(argv=argv, cwd=str(repo), log_root=str(out))
