@@ -308,6 +308,8 @@ def main():
     state_file, began = args.output / 'state.pt', time.time()
     state = torch.load(state_file, map_location='cpu', weights_only=False) if state_file.exists() else None
     policy, config, normalization = loaded = load_entity_checkpoint(args.weights, 'mps')
+    if config.seen_command:
+        raise SystemExit('RL cannot yet tell a policy what a real robot would know (seen_command); its renders, its SFT batches and its panel need the errors')
     policy.float().eval()  # Small updates would be rounded away in half precision.
     policy.model.rl_train_full_model = True
     if state:
