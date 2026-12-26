@@ -52,7 +52,7 @@ def main():
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(folder.resolve())
     fresh = {path.resolve() / 'trajectories' for path in args.newest}
-    newest = {name for name, folder in chosen.items() if folder.parent.parent.resolve() in fresh}
+    newest = {name: folder.parent.parent.parent.name for name, folder in chosen.items() if folder.parent.parent.resolve() in fresh}
     view, skipped = publish_corrections(args.dest, open_main(args.data), evaluation=args.evaluation, newest=newest)
     print(json.dumps(dict(view=str(args.dest / 'sft'), revision=view.revision, used=len(view.report['recordings']), newest=sum(bool(entry.get('newest')) for entry in view.report['corrections'].values()), repeated_motions=repeated, refused=skipped, windows_left_out=sum(view.report['jumping_windows'].values()),
                           commands=Counter(row['command'] for row in view.report['recordings'].values())), indent=1))

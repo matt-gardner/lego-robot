@@ -186,7 +186,8 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
 def publish_corrections(root, main, evaluation=False, newest=()):
     """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
 
-    ``newest`` names the recordings, ``pile/trajectory``, that training may draw apart from the older ones.
+    ``newest`` names the recordings, ``pile/trajectory``, that training may draw apart from the older ones. As a dict it
+    also names the set of each; the sets that have the drawn command then count the same, whatever their size.
     Returns the view and the reason for each recording left out; ``jumping_windows`` in its report counts the windows
     left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
@@ -229,7 +230,7 @@ def publish_corrections(root, main, evaluation=False, newest=()):
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
         report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'),
-                                          **({'turned': turned} if turned else {}), **({'newest': True} if name in newest else {}))
+                                          **({'turned': turned} if turned else {}), **({'newest': newest[name] if isinstance(newest, dict) else True} if name in newest else {}))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -264,14 +265,14 @@ class CorrectionWindows:
             raise ValueError('this set has no turned scenes')
         if newest and not any(entry.get('newest') for entry in entries.values()):
             raise ValueError('this set names no newest recordings')
-        fresh = set()  # Windows of the newest recordings, while they are drawn apart.
+        fresh = {}  # Windows of the newest recordings, while they are drawn apart, and the pool of their set.
         for key, (_, command, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
             self.where[key], self.command[key] = entry.get('moment', 'late'), command
             if newest and entry.get('newest'):
-                fresh.add(key)
-            pool = self.pools.setdefault('single newest' if key in fresh else 'single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
+                fresh[key] = 'newest' if entry['newest'] is True else f"newest {entry['newest']}"
+            pool = self.pools.setdefault(f'single {fresh[key]}' if key in fresh else 'single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
             # The turns of one scene count as one attempt, or they would crowd out the others.
             first, later = pool[f"turned {entry['turned']}" if entry.get('turned') else entry['attempt']].setdefault(rid, ([], []))
             if entry.get('turned') and frame == entry['decision_frame']:
@@ -283,7 +284,7 @@ class CorrectionWindows:
             (first if frame == entry['decision_frame'] else later).append(key)
         for kind, state, keys in [('group', *item) for item in self.states.items()] + [('turned', *item) for item in self.scenes.items()]:
             if len(keys) > 1:  # A state counts for the command and moment of each of its targets.
-                side = f'{kind} newest' if any(key in fresh for key in keys) else kind  # A state that got new answers is new as a whole.
+                side = ' '.join([kind, *sorted({fresh[key] for key in keys if key in fresh})[:1]])  # A state that got new answers is new as a whole.
                 for key in keys:
                     self.pools.setdefault(side, {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
 
@@ -295,12 +296,14 @@ class CorrectionWindows:
         for level in range(2):
             if self.newest and level == 0:
                 # The command is drawn from all there is, so a newest set without some command does not change the shares.
-                fresh = self.pools.get(f'{kind} newest', {})
-                names = sorted(pool.keys() | fresh.keys())
+                fresh = {name: own for name, own in self.pools.items() if name.startswith(f'{kind} newest')}
+                names = sorted(pool.keys() | {command for own in fresh.values() for command in own})
                 weights = np.array([shares[n] for n in names])
                 chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
-                if chosen in fresh and (chosen not in pool or self.rng.random() < self.newest):
-                    pool, name = fresh, f'{kind} newest'
+                sets = sorted(name for name, own in fresh.items() if chosen in own)
+                if sets and (chosen not in pool or self.rng.random() < self.newest):
+                    name = sets[self.rng.integers(len(sets))] if len(sets) > 1 else sets[0]
+                    pool = fresh[name]
                 pool, name = pool[chosen], f'{name}/{chosen}'
                 continue
             shares = shares if level == 0 else shares_of(chosen, self.closing if kind == 'single' else None)
@@ -319,7 +322,7 @@ class CorrectionWindows:
         if count > len(self.where):
             raise ValueError(f'there are only {len(self.where)} windows')
         chosen, taken = [], set()
-        if self.pools.keys() & {'group', 'group newest'}:
+        if any(name == 'group' or name.startswith('group newest') for name in self.pools):
             for _ in range(20 * self.groups):  # A state may come up twice; a small set may have too few.
                 if len(taken) == self.groups:
                     break

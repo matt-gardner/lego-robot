@@ -100,6 +100,29 @@ def test_the_newest_get_their_share_and_the_commands_keep_theirs(lego_data, monk
     assert [again.draw(4) for _ in range(5)] == after
 
 
+def test_named_newest_sets_count_the_same_whatever_their_size(lego_data, monkeypatch):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    place = dict(phrase='place', target_index=1, goal_xy=[.2, 0.], goal_point='resting box centre')
+    names = {}
+    for name, size in (('old', 4), ('large', 8), ('small', 1)):
+        for i in range(size):
+            folder = correct(lego_data, f'{name}{i}', f'{name}{i}', 2)
+            if name != 'old':
+                names[f'{folder.parent.name}/traj_{name}{i}'] = name
+    folder = correct(lego_data, 'p0', 'p0', 2, command=place)
+    names[f'{folder.parent.name}/traj_p0'] = 'places'  # A set without the drawn command takes no share of it.
+    publish_corrections(lego_data.root / 'corrections/first', main_view(lego_data), newest=names)
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    entries, windows, count = snapshot.view.report['corrections'], CorrectionWindows(Snapshot(lego_data.root / 'corrections/first/sft'), seed=1, newest=.5), Counter()
+    for _ in range(3000):
+        key, = windows.draw(1)
+        if windows.command[key] == 'grasp':
+            count[entries[snapshot.segments[snapshot.data[key][2]][0]['recording_id']].get('newest', 'old')] += 1
+    assert set(count) == {'old', 'large', 'small'}
+    for name, share in (('old', .5), ('large', .25), ('small', .25)):
+        assert abs(count[name] / count.total() - share) < .04
+
+
 def test_without_a_share_nothing_changes(lego_data, monkeypatch):  # noqa: F811
     monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
     snapshot, windows = newest(lego_data, 0.)
