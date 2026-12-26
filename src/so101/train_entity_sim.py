@@ -1014,22 +1014,35 @@ def train(
     policy.model.box_to_base = 0.
 
     def evaluate_view(step, samples_seen):
-        optimizer.zero_grad(set_to_none=True);log['status']='evaluating';atomic_json(output/'sft_training.json',log)
+        # On the Mac's GPU each batch size keeps its own working memory, which emptying the cache does not return: score in the size that training uses.
+        import so101.control_model.dense_validation as dense_validation
+        dense_validation.BATCH = min(dense_validation.BATCH, micro_batch_size)
+        optimizer.zero_grad(set_to_none=True);torch.mps.empty_cache();log['status']='evaluating';atomic_json(output/'sft_training.json',log)
         metrics=dense_panel.evaluate(policy,entity_config,device,depth_mode,(action_coefficient,box_coefficient,offscreen_center_coefficient),step,start_step-1,samples_seen)
         if targets_panel is not None:
-            metrics['same_state'] = targets_panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization())
+            torch.mps.empty_cache()
+            metrics['same_state'] = targets_panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization(), batch=min(32, micro_batch_size))
         for name, panel in ready_panels.items():
+            torch.mps.empty_cache()
             metrics[f'panel {name}'] = panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization(), batch=min(32, micro_batch_size))
         log['validation'].append(metrics);log['status']='training'
         save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
             path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
         atomic_json(output/'sft_training.json',log)
 
-    if dense_panel is not None and completed_step == validation_from > 0:
-        evaluate_view(completed_step, log['pile_consumed_cursor'])  # The starting point, by the same measures.
-    accumulate = gradient_accumulation or view is not None and micro_batch_size < batch_size  # Each part has its own backward pass, so only one is held at a time.
-    if mps_limit_gb is not None:  # An allocation above it fails, and the run ends with its last save.
+    if mps_limit_gb is not None:  # Before the first scoring, or its cache grows unchecked. An allocation above it fails, and the run ends with its last save.
         torch.mps.set_per_process_memory_fraction(mps_limit_gb * 1e9 / torch.mps.recommended_max_memory())
+    if dense_panel is not None and completed_step == validation_from > 0:
+        if (given := output / 'start_scores.json').exists():  # The same weights were scored already, in a run that ended before its first steps.
+            metrics = json.loads(given.read_text())
+            if metrics['step'] != completed_step:
+                raise ValueError('start_scores.json belongs to another step')
+            log['validation'].append(metrics)
+            save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
+                path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
+        else:
+            evaluate_view(completed_step, log['pile_consumed_cursor'])  # The starting point, by the same measures.
+    accumulate = gradient_accumulation or view is not None and micro_batch_size < batch_size  # Each part has its own backward pass, so only one is held at a time.
     average = None
     if average_last:
         from so101.short_round import RunningAverage
