@@ -1098,13 +1098,13 @@ def train(
             waited = time.monotonic() - waited
             if hide_past:
                 extra['hide_past'] = torch.from_numpy(rng.random(corrections_batch) < hide_past)
-            parts = accumulate and micro_batch_size < corrections_batch
+            in_parts = accumulate and micro_batch_size < corrections_batch
             extra_losses, _, _ = supervised_batch_losses(policy, extra, entity_config, device, depth_mode, False, 1., action_coefficient, box_coefficient,
-                                                         offscreen_center_coefficient, micro_batch_size=micro_batch_size if parts else corrections_batch,
-                                                         accumulate_gradients=parts, loss_scale=corrections_weight if parts else 1.)
+                                                         offscreen_center_coefficient, micro_batch_size=micro_batch_size if in_parts else corrections_batch,
+                                                         accumulate_gradients=in_parts, loss_scale=corrections_weight if in_parts else 1.)
             if not torch.isfinite(extra_losses['loss']):
                 raise FloatingPointError('Non-finite loss of the corrections; previous checkpoint preserved')
-            if not parts:
+            if not in_parts:
                 (corrections_weight * extra_losses['loss']).backward()
         gradient_norm = float(torch.nn.utils.clip_grad_norm_(parameters, 10))
         if not math.isfinite(gradient_norm):
