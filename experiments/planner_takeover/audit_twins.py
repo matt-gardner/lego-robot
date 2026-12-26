@@ -2,7 +2,7 @@
 
 Ordinary grasp recordings. Look-alike as in audit_table.py: arm, history, last order, direction and apparent size of the piece. Moments of the same two recordings are one pair, at the look-alike moment farthest from
 the closing, because that is where the turn is chosen. No filter by the true lie of the piece. For up to --pairs random pairs that differ, and as many that agree:
-in view    the told piece shows at least 20 pixels in both wrist pictures, in one or in none (planner's view: pieces hide each other, fingers hide nothing)
+in view    the told piece shows at least 20 pixels in both wrist pictures, in one or in none (planner's view: pieces and fingers hide what is behind them)
 overlap    outlines of the two pieces seen from above, each placed as its own hand sees it: common area over joined area. SAME LIE if at least .7
 told apart SAME LIE and answers differ: neither picture nor numbers give a reason in the piece itself. Neighbours can still be one: ``neighbours`` is the same overlap for everything within 60 mm.
 """

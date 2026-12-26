@@ -1,6 +1,6 @@
 """Is the told piece in the wrist picture at the decision? usage: audit_visible.py DATA LIST.json --out OUT.json [--processes 5]
 
-Counts the pixels of the told piece with the planner's own view (pieces only hide each other and the fingers hide nothing), not with the training renderer. ``--check SHEETS_DIR`` compares with the sheets' renders.
+Counts the pixels of the told piece with the planner's own view (collision shapes; pieces and fingers hide what is behind them), not with the training renderer. ``--check SHEETS_DIR`` compares with the sheets' renders.
 """
 import argparse
 from collections import defaultdict
