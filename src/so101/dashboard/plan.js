@@ -1,6 +1,7 @@
 /* global document, fetch, Intl, setInterval */
 "use strict";
 
+{ // The page's other scripts use some of the same names.
 // status/training-plan.json: {updated, summary, lanes: {id: label}, events: [event], later: [{title, text, state?}]}.
 // An event is {start, end?, lane, title, short?, text?, result?, state}, with ISO times and one of STATES below.
 // Without a text it is only drawn in the chart. ``short`` labels a bar too narrow for its title.
@@ -82,7 +83,7 @@ function chart(plan, now) {
     for (const event of events) {
       const left = place(Math.max(event.from, first)), width = place(Math.min(event.to, last)) - left;
       const bar = element(event.text ? "a" : "span", `plan-bar ${event.state}${width < 6 ? " short" : ""}`, width < 6 ? event.short || "" : event.title);
-      if (event.text) bar.href = `#event-${event.index}`;
+      if (event.text) bar.href = `#plan-event-${event.index}`;
       bar.title = `${event.title} (${span(event, now)})`;
       bar.setAttribute("aria-label", bar.title);
       Object.assign(bar.style, {left: `${left}%`, width: `max(8px, ${width}%)`, top: `${9 + 31 * event.row}px`});
@@ -111,7 +112,7 @@ function render(plan, now) {
   }));
   $("plan-chart").replaceChildren(...chart(plan, now));
   const open = listed.filter(event => ["running", "planned", "waiting"].includes(event.state)).sort(start);
-  $("plan-next").replaceChildren(...open.map(event => item(event, now, `event-${event.index}`)));
+  $("plan-next").replaceChildren(...open.map(event => item(event, now, `plan-event-${event.index}`)));
   $("plan-later-section").hidden = !(plan.later || []).length;
   $("plan-later").replaceChildren(...(plan.later || []).map(entry => item(entry, now)));
   const days = new Map();
@@ -123,7 +124,7 @@ function render(plan, now) {
   $("plan-history").replaceChildren(...[...days].flatMap(([name, done]) => {
     const list = element("ol", "plan-list");
     // The day is already in the heading.
-    list.append(...done.map(event => item(event, Date.parse(event.start), `event-${event.index}`)));
+    list.append(...done.map(event => item(event, Date.parse(event.start), `plan-event-${event.index}`)));
     return [element("h3", "plan-day", name), list];
   }));
 }
@@ -141,3 +142,4 @@ async function loadPlan() {
 
 loadPlan();
 setInterval(loadPlan, 60e3);
+}

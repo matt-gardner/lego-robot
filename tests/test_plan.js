@@ -74,7 +74,7 @@ test("overlapping bars get separate rows and old events stay out of the chart", 
   assert.equal(bars[0].style.top, bars[2].style.top);
   assert.equal(bars[3].textContent, "O"); // Narrow and without a text: a short label, and nothing to jump to.
   assert.equal(bars[3].href, undefined);
-  assert.equal(bars[2].href, "#event-0");
+  assert.equal(bars[2].href, "#plan-event-0");
 });
 
 test("an old plan says so and an error is shown", async () => {

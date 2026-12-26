@@ -38,7 +38,7 @@ rm -rf /tmp/lego-studio && mkdir /tmp/lego-studio \
 # studio_app_deploy(slug="lego-robot", source_path="/tmp/lego-studio")
 ```
 
-The Plan tab shows `status/training-plan.json` from the data folder, read on every
+The Plan part of the Training page shows `status/training-plan.json` from the data folder, read on every
 request, so changing the plan needs no deployment. The format is described at the
 top of `src/so101/dashboard/plan.js`. A planned event whose start has passed shows
 "Not confirmed yet" until its state is changed.

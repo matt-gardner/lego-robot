@@ -760,10 +760,13 @@ def test_training_plan_is_linked_and_read_fresh(tmp_path, base_path):
     base = f"http://127.0.0.1:{server.server_port}{base_path}"
     plan = tmp_path / "status" / "training-plan.json"
     try:
-        with urlopen(base + "/plan") as response:
+        with urlopen(base + "/plan") as response:  # Forwards to the training page.
             page = response.read().decode()
-        assert f'href="{base_path}/plan" aria-current="page">Plan</a>' in page
+        assert 'href="#plan">Plan</a>' in page and 'id="plan-view"' in page
         assert f'src="{base_path}/plan.js"' in page and f'href="{base_path}/plan.css"' in page
+        for asset in ("plan.js", "plan.css"):
+            with urlopen(f"{base}/{asset}") as response:
+                assert response.status == 200
         with pytest.raises(HTTPError) as missing:
             urlopen(base + "/api/plan")
         assert missing.value.code == 404

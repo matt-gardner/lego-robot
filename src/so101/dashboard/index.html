@@ -1,9 +1,24 @@
 <!doctype html>
 <html lang="en" data-base-path=""><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>LEGO · Training</title><link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/rl.css"><script defer src="/rl.js"></script><script defer src="/sft.js"></script></head>
+<title>LEGO · Training</title><link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/rl.css"><link rel="stylesheet" href="/plan.css"><script defer src="/rl.js"></script><script defer src="/plan.js"></script><script defer src="/sft.js"></script></head>
 <body><!-- dashboard-header -->
 <main class="rl">
-<nav class="rl-views" aria-label="Kind of training"><a id="sft-link" href="#sft">Training on recordings</a><a id="rl-link" href="#rl">Reinforcement learning</a></nav>
+<nav class="rl-views" aria-label="Parts of this page"><a id="sft-link" href="#sft">Training on recordings</a><a id="rl-link" href="#rl">Reinforcement learning</a><a id="plan-link" href="#plan">Plan</a></nav>
+<div id="plan-view" class="plan" hidden>
+<section>
+  <p id="plan-updated" class="plan-muted" role="status">Reading the plan…</p>
+  <p id="plan-summary" class="plan-summary"></p>
+  <div id="plan-running" class="plan-running"></div>
+</section>
+<section>
+  <h2>Next 24 hours</h2>
+  <p class="plan-muted">Pacific time. Future times are estimates.</p>
+  <div class="plan-scroll"><div id="plan-chart" class="plan-chart"></div></div>
+  <ol id="plan-next" class="plan-list"></ol>
+</section>
+<section id="plan-later-section" hidden><h2>After that</h2><ol id="plan-later" class="plan-list plan-later"></ol></section>
+<section><h2>What was done</h2><div id="plan-history"></div></section>
+</div>
 <div id="sft-view" hidden>
 <section class="rl-head">
   <p id="sft-state" class="rl-state" role="status">Reading the training log…</p>

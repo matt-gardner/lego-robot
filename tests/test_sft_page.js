@@ -21,4 +21,5 @@ test("time left counts only the steps to come", () => {
 
 test("what ran last is shown unless the address says otherwise", () => {
   assert.deepEqual([chosenView("", true), chosenView("", false), chosenView("#rl", true), chosenView("#sft", false)], ["sft", "rl", "rl", "sft"]);
+  assert.deepEqual([chosenView("#plan", true), chosenView("#plan-event-3", false)], ["plan", "plan"]);
 });

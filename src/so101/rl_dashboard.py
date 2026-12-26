@@ -538,13 +538,12 @@ def dashboard_header(path: str) -> str:
         "/design/training": ("DESIGN", "Arm training design"),
         "/review": ("REVIEW", "Data review"),
         "/status": ("STATUS", "Project status"),
-        "/plan": ("PLAN", "Training plan"),
     }
     section, title = pages[path]
     active = "/design" if path.startswith("/design/") else path
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == active else "") + f'>{label}</a>'
-        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/plan", "Plan"), ("/design", "Design docs"))
+        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/design", "Design docs"))
     )
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
@@ -608,7 +607,6 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/status": ("status.html", "text/html; charset=utf-8"),
         "/status.js": ("status.js", "text/javascript; charset=utf-8"),
         "/status.css": ("status.css", "text/css; charset=utf-8"),
-        "/plan": ("plan.html", "text/html; charset=utf-8"),
         "/plan.js": ("plan.js", "text/javascript; charset=utf-8"),
         "/plan.css": ("plan.css", "text/css; charset=utf-8"),
     }
@@ -624,6 +622,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     self.respond(404, {"error": "Not found"})
                     return
                 path = path[len(base_path):]
+            if path == "/plan":
+                self.send_body(308, b"", "text/plain", {"Location": base_path + "/#plan"})
+                return
             if path == "/design/training":
                 self.send_body(308, b"", "text/plain", {"Location": base_path + "/design#wrist-training"})
                 return

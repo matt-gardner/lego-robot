@@ -36,6 +36,7 @@ function secondsLeft(data) {
 
 // Which part of the page is shown: what the address asks for, else what ran last.
 function chosenView(hash, latest) {
+  if (hash.startsWith("#plan")) return "plan"; // Also the addresses of single entries.
   return ["#sft", "#rl"].includes(hash) ? hash.slice(1) : latest ? "sft" : "rl";
 }
 
@@ -90,7 +91,7 @@ else {
       const response = await fetch(`${document.documentElement.dataset.basePath || ""}/api/sft-training`, {cache: "no-store"});
       if (!response.ok) throw new Error(response.status);
       const data = await response.json(), view = chosenView(location.hash, data.run && data.latest);
-      for (const name of ["sft", "rl"]) {
+      for (const name of ["sft", "rl", "plan"]) {
         byId(`${name}-view`).hidden = name !== view;
         byId(`${name}-link`).setAttribute("aria-current", name === view ? "page" : "false");
       }
