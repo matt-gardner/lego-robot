@@ -151,7 +151,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
-                          "corrections_newest": 0., "learning_rate_fall": None, "average_last": 0}
+                          "corrections_newest": 0., "learning_rate_fall": None, "average_last": 0, "image_layers": None, "image_rate": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -203,6 +203,7 @@ def save_training_state(
     rng: np.random.Generator | None = None,
     log: dict | None = None,
     average=None,
+    images=None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -211,7 +212,7 @@ def save_training_state(
         "model": {
             name: parameter.detach().cpu()
             for name, parameter in policy.named_parameters()
-            if parameter.requires_grad
+            if parameter.requires_grad and (images is None or name not in images.own)
         },
         "optimizer": optimizer.state_dict(),
     }
@@ -228,6 +229,8 @@ def save_training_state(
         state["log"] = log
     if average is not None:
         state["average"] = average.state()
+    if images is not None:
+        state["image_parts"] = dict(images.state(), layers=policy.model.open_image_layers)
     torch.save(state, temporary)
     temporary.replace(path)
 
@@ -617,6 +620,8 @@ def train(
     mps_limit_gb: float | None = None,
     renderer_restart_gb: float | None = None,
     panels: tuple[str, ...] = (),
+    image_layers: int | None = None,
+    image_rate: float = 1e-5,
 ) -> None:
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
         raise ValueError("corrections_newest is a share of the corrections")
@@ -756,7 +761,9 @@ def train(
         raise ValueError("Only an SFT view has the geometry for box_sights")
     if resume_state is not None and resume_state["log"].get("box_sights", False) != box_sights:
         raise ValueError("The checkpoint describes boxes differently; stage_rolling_continuation.py --box-sights can change it")
-    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion, box_sights=box_sights, **parts)
+    if resume_state is not None and (opened := resume_state.get("image_parts")) is not None and opened["layers"] != image_layers:
+        raise ValueError("The checkpoint has trained image parts; continue with the same --image-layers")
+    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion, box_sights=box_sights, image_layers=image_layers, **parts)
     source_checkpoint = pretrained
     normalization = staged_normalization
     if resume is None:
@@ -800,7 +807,12 @@ def train(
     output.mkdir(parents=True, exist_ok=True)
     if training_state is None:
         training_state = output / "training_state.pt"
-    parameters = [parameter for parameter in policy.parameters() if parameter.requires_grad]
+    images = None
+    if image_layers is not None:  # Before the main optimizer, which must not know them: its saved entries follow the other weights.
+        from so101.control_model.image_parts import ImageTraining
+        images = ImageTraining(policy, image_layers, image_rate, (resume_state or {}).get("image_parts"))
+    image_names = set(images.own) if images is not None else set()
+    parameters = [parameter for name, parameter in policy.named_parameters() if parameter.requires_grad and name not in image_names]
     optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=1e-10)
     start_step = 1
     log = {
@@ -831,7 +843,7 @@ def train(
             "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
-            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "average_last": average_last,
+            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -1111,6 +1123,9 @@ def train(
             raise FloatingPointError("Non-finite supervised gradients; previous checkpoint preserved")
         if dense_provider is not None: anchor=policy.model.action_out_proj.weight.detach().clone()
         optimizer.step()
+        if images is not None:
+            image_gradient = images.step(current_lr / learning_rate_fall[0] if learning_rate_fall is not None else 1.)
+            images.zero_grad()
         if average is not None:
             average.update()
         if dense_provider is not None:
@@ -1126,6 +1141,8 @@ def train(
             "batch_size": batch_size, "micro_batch_size": min(batch_size, micro_batch_size),
             "data_seconds": data_seconds,
         }
+        if images is not None:
+            row['image_gradient_norm'] = image_gradient
         if box_to_base:
             row['box_to_base'] = policy.model.box_to_base
         if hide_past:
@@ -1203,11 +1220,12 @@ def train(
                 rng,
                 log,
                 average,
+                images,
             )
             last_save = time.monotonic()
             row['checkpoint_save_seconds'] = last_save - save_started
         if step in keep_states:  # The timed save is overwritten; these stay.
-            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log, average)
+            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log, average, images)
             if average is not None:
                 with average.in_place():
                     save_entity_checkpoint(output / 'kept' / f'{step:06d}' / 'averaged', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
@@ -1220,7 +1238,7 @@ def train(
         atexit.unregister(corrected.close);corrected.close()
     log["status"] = "stopped" if completed_step < steps else "completed"
     atomic_json(output / "sft_training.json", log)
-    save_training_state(training_state, policy, optimizer, completed_step, rng, log, average)
+    save_training_state(training_state, policy, optimizer, completed_step, rng, log, average, images)
     if average is not None:
         with average.in_place():
             save_entity_checkpoint(output / 'averaged', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
@@ -1284,6 +1302,8 @@ def main() -> None:
     parser.add_argument("--mps-limit-gb", type=float, help="Most memory the GPU part may take; beyond it the run ends with its last save")
     parser.add_argument("--renderer-restart-gb", type=float, help="Replace a render process that has grown above this")
     parser.add_argument("--panels", nargs="*", default=(), metavar="NAME=FILE", help="Scenes rendered beforehand by scripts/render_panel.py, scored at every validation")
+    parser.add_argument("--image-layers", type=int, help="Train the image connector (0) and the last N layers of the image encoder as well; frozen without it")
+    parser.add_argument("--image-rate", type=float, default=1e-5, help="Learning rate of the image parts; it falls together with the main one")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
     parser.add_argument("--same-state", type=Path, help="Evaluation set of one state with several targets, from publish_corrections(evaluation=True); scored at every validation")
     parser.add_argument("--stop-at", type=int, help="End after this step, saved so that it can go on; --steps still shapes the learning rate")
@@ -1413,7 +1433,7 @@ def main() -> None:
         box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, average_last=args.average_last,
-        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels),
+        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate,
     )
 
 

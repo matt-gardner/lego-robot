@@ -154,6 +154,8 @@ class EntityModelConfig:
     # The older frames of the arm's history can be hidden behind a learned marker during training. The current position
     # and the last command are always shown: without them the next motion is not determined.
     hideable_past: bool = False
+    # Trained image parts, see ``image_parts``: None for none, 0 for the connector alone, N for the last N encoder layers as well.
+    image_layers: int | None = None
 
     def __post_init__(self) -> None:
         if self.motion_inputs is not None:
@@ -788,6 +790,9 @@ def attach_entity_modules(
     if not isinstance(policy.model, EntityVLAFlowMatching):
         policy.model.__class__ = EntityVLAFlowMatching
         policy.model.init_entity_modules(entity_config)
+        if entity_config.image_layers is not None:
+            from .image_parts import open_image_parts
+            open_image_parts(policy.model, entity_config.image_layers)
     return policy
 
 
@@ -829,6 +834,8 @@ def save_entity_checkpoint(
         config_data.pop("current_grasp_prediction")
     if entity_config.motion_inputs is None:
         config_data.pop("motion_inputs")
+    if entity_config.image_layers is None:
+        config_data.pop("image_layers")
     for name in ("role_only_tracking", "hideable_past"):  # Older code can read a checkpoint without them.
         if not config_data[name]:
             config_data.pop(name)
