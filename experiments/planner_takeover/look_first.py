@@ -1,6 +1,6 @@
 """Look first, then turn: can the hand bring the told piece into the wrist picture knowing only its direction, and has it room to turn afterwards?
 
-usage: look_first.py DATA AUDIT_DIR OUT.json [--count 200] [--gone LIST ...] [--processes 5] [--table]
+usage: look_first.py DATA AUDIT_DIR OUT.jsonl [--count 200] [--gone LIST ...] [--processes 5] [--table]      (goes on where it stopped)
 
 Starts of ordinary grasp recordings, the arm at home, nothing moved. The wrist roll stays as at home ("not turned for it"); the hand points down; its height over the table is one of HEIGHTS.
 Aim      The hand goes where the piece would be in the middle of the picture if it were where its direction says. The direction is told anew all the time and is always off by the same angle ERRORS, to one of 8 sides, so what
@@ -206,9 +206,13 @@ def main():
         gone = {line.split('/')[-1] for path in args.gone for line in path.read_text().split()}
         jobs = [job for job in json.loads((args.folder / 'ordinary.json').read_text()) if Path(job['folder']).name not in gone]
         jobs = [jobs[k] for k in np.random.default_rng(31).permutation(len(jobs))[:args.count]]
-        with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool:
-            args.out.write_text(json.dumps(pool.map(aside, jobs, chunksize=1)))
-    table(json.loads(args.out.read_text()))
+        done = {json.loads(line)['folder'] for line in args.out.read_text().splitlines()} if args.out.exists() else set()
+        jobs = [job for job in jobs if Path(job['folder']).name not in done]
+        with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool, args.out.open('a') as file:
+            for row in pool.imap_unordered(aside, jobs, chunksize=1):
+                file.write(json.dumps(row) + '\n')
+                file.flush()
+    table([json.loads(line) for line in args.out.read_text().splitlines()])
 
 
 if __name__ == '__main__':
