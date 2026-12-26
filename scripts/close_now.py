@@ -40,27 +40,28 @@ NARROWER = .12  # Radians. Recorded jaws come down .08 or .15 wider than the pie
 def starts(args, arm):
     """The list of states to make from recordings."""
     rng = np.random.default_rng(args.seed)
+    used = {json.loads(path.read_text())['correction']['recording'] for folder in args.without for path in folder.glob('trajectories/*/traj_*/trajectory.json')}
     names = {path.name for path in (args.data / 'trajectories').glob('pile_*')} - evaluation_piles(args.data) if args.evaluation else reserved_piles(args.data)[0]
     folders, found, piles = sorted(path for path in (args.data / 'trajectories').glob('pile_*') if path.name not in names), [], 0
     for i in rng.permutation(len(folders)):
         docs = [(path.parent, json.loads(path.read_bytes())) for path in sorted(folders[i].glob('traj_*/trajectory.json'))]
-        docs = [path for path, doc in docs if doc['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion'] and doc['robot_sha256'] == arm.robot.sha256 and 'engine' in doc]
+        docs = [path for path, doc in docs if doc['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion'] and doc['robot_sha256'] == arm.robot.sha256 and 'engine' in doc and f'{path.parent.name}/{path.name}' not in used]
         if not docs:
             continue
-        path = docs[rng.integers(len(docs))]
-        recording, moment = load_trajectory(path), -float(rng.uniform(0., LAST_S))
-        piles += 1
-        for still in (int(rng.integers(*STILL_FRAMES, endpoint=True)), 0)[:1 + piles % 2]:
-            joints = recording['requested_joint_targets_rad'][start_tick(recording, 'close', moment) - 1]
-            shift, angle = rng.uniform(0, SIDEWAYS), rng.uniform(0, 2 * math.pi)
-            moved = continuation.move_hand(arm, joints, (math.cos(angle) * shift, math.sin(angle) * shift, 0.))
-            if moved is None:
-                continue
-            offset = np.r_[moved - joints[:5], 0.]
-            offset[4] += rng.uniform(-TURN, TURN)
-            offset[5] = -rng.uniform(0., NARROWER) * (rng.random() < .4)  # Some jaws are half closed already.
-            found.append(dict(name=f"{folders[i].name}-{'still' if still else 'now'}", recording=f'{path.parent.name}/{path.name}', shift_mm=shift * 1e3, motion=None, hold_frames=still, decision=2,
-                              late=dict(phase='close', offset_s=moment, occurrence=0, joint_offset=offset.tolist())))
+        for path in [docs[k] for k in rng.permutation(len(docs))[:args.each]]:
+            recording, moment = load_trajectory(path), -float(rng.uniform(0., LAST_S))
+            piles += 1
+            for still in (int(rng.integers(*STILL_FRAMES, endpoint=True)), 0)[:1 + piles % 2]:
+                joints = recording['requested_joint_targets_rad'][start_tick(recording, 'close', moment) - 1]
+                shift, angle = rng.uniform(0, SIDEWAYS), rng.uniform(0, 2 * math.pi)
+                moved = continuation.move_hand(arm, joints, (math.cos(angle) * shift, math.sin(angle) * shift, 0.))
+                if moved is None:
+                    continue
+                offset = np.r_[moved - joints[:5], 0.]
+                offset[4] += rng.uniform(-TURN, TURN)
+                offset[5] = -rng.uniform(0., NARROWER) * (rng.random() < .4)  # Some jaws are half closed already.
+                found.append(dict(name=f"{folders[i].name}-{path.name[5:13] + '-' if args.each > 1 else ''}{'still' if still else 'now'}", recording=f'{path.parent.name}/{path.name}', shift_mm=shift * 1e3, motion=None, hold_frames=still, decision=2,
+                                  late=dict(phase='close', offset_s=moment, occurrence=0, joint_offset=offset.tolist())))
         if len({row['recording'] for row in found}) == args.from_recordings:
             break
     return found
@@ -151,6 +152,8 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--from-recordings', type=int, default=0, metavar='PILES')
     parser.add_argument('--attempts', type=Path, nargs='*', default=[])
+    parser.add_argument('--each', type=int, default=1, help='grasps from one pile')
+    parser.add_argument('--without', type=Path, nargs='*', default=[], help='earlier sets whose recordings are left out')
     parser.add_argument('--processes', type=int, default=4)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--try-seconds', type=float, default=120.)
