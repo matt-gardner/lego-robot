@@ -1,6 +1,7 @@
 """Which grasp answers of a training collection turn the wrist before the told piece is in the wrist picture, and from which frame on it is.
 
 usage: turned_blind.py jobs LISTS_DIR JOBS.json COLLECTION.json [COLLECTION.json ...]      reads the big collections, one after the other, and ends
+       turned_blind.py heldout DATA REPLANNED JOBS.json COLLECTION.json                    the same for grasps that only serve evaluation
        turned_blind.py run DATA JOBS.json OUT.jsonl [--processes 1]                        goes on where it stopped; never opens a collection
        turned_blind.py lists JOBS.json OUT.jsonl OUT_DIR
 
@@ -100,6 +101,19 @@ def population(folder, collections):
     return jobs
 
 
+def heldout(data, again, path):
+    """The grasps of a collection that only serve evaluation, and those of ``again``, a folder of recordings."""
+    doc, jobs = json.loads(path.read_text()), []
+    training = {doc['segments'][name]['trajectory'] for name in doc['train_segments']}
+    for name, row in sorted(doc['recordings'].items()):
+        if row['command'] == 'grasp' and row['trajectory'] not in training:
+            jobs.append(dict(id=name, store=path.parent.name[:12] + '-heldout', set='ordinary, held out', folder=str(data / 'trajectories' / row['trajectory'])))
+    for file in sorted((again / 'trajectories').glob('*/*/trajectory.json')):
+        jobs.append(dict(id=json.loads(file.read_text())['recording_id'], store=again.name, set='held out, planned again', folder=str(file.parent)))
+    print(Counter(job['store'] for job in jobs), 'folder missing:', [job['folder'] for job in jobs if not Path(job['folder']).is_dir()])
+    return jobs
+
+
 def lists(rows, jobs, out):
     out.mkdir(parents=True, exist_ok=True)
     known = {row['id']: row for row in rows}
@@ -108,7 +122,7 @@ def lists(rows, jobs, out):
         some = [known[job['id']] for job in jobs if job['store'] == store and job['id'] in known and 'error' not in known[job['id']]]
         blind = [row for row in some if row.get('blind150')]
         (out / f'blind-{store}.txt').write_text(''.join(row['id'] + '\n' for row in blind))
-        (out / f'frames-{store}.json').write_text(json.dumps({row['id']: {key: row.get(key) for key in ('start', 'seen30', 'seen150', 'closes', 'turn', 'done30', 'done150', 'blind30', 'blind150')} for row in some}, indent=0))
+        (out / f'frames-{store}.json').write_text(json.dumps({row['id']: dict(blind=bool(row.get('blind150')), seen=row.get('seen150'), **{key: row.get(key) for key in ('start', 'closes', 'seen30', 'blind30', 'turn', 'done150', 'done30')}) for row in some}, indent=0))
         early = lambda chosen, key: sum((row[key] if row[key] is not None else row['closes']) - row['start'] for row in chosen)
         turning = [row for row in some if row['closes'] is not None and abs(row['turn']) >= TURN]
         print(f'\n{store}: {len(some)} grasps, {len(turning)} turn {TURN:.0f} deg or more; BLIND {len(blind)} ({len(blind) / len(some):.1%}), with 30 pixels {sum(bool(row.get("blind30")) for row in some)}; '
@@ -123,7 +137,7 @@ def lists(rows, jobs, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('what', choices=('jobs', 'run', 'lists'))
+    parser.add_argument('what', choices=('jobs', 'heldout', 'run', 'lists'))
     parser.add_argument('paths', type=Path, nargs='+')
     parser.add_argument('--processes', type=int, default=1)
     parser.add_argument('--most', type=int, help='only so many, to try it')
@@ -131,6 +145,10 @@ def main():
     if args.what == 'jobs':
         folder, out, *collections = args.paths
         out.write_text(json.dumps([job for path in collections for job in population(folder, [path])]))
+        return
+    if args.what == 'heldout':
+        data, again, out, collection = args.paths
+        out.write_text(json.dumps(heldout(data, again, collection)))
         return
     read = lambda path: [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     if args.what == 'lists':
