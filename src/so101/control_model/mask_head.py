@@ -94,6 +94,15 @@ def picture_weights(masks, far=1.):
     return torch.where(masks.flatten(1).any(1) & ~(masks & near).flatten(1).any(1), float(far), 1.)
 
 
+def share_now(step, target, ramp=None, file=None):
+    """The mask's share of the gradient at ``step``: from what an earlier run had, ``ramp`` (its last step and share), evenly to ``target``; then what ``file`` says, if somebody lowered it while the run goes on."""
+    if file is not None and file.exists():
+        target = min(target, float(file.read_text()))  # Only ever less than was agreed.
+    if ramp is None:
+        return target
+    return ramp['before'] + (target - ramp['before']) * min(1., (step - ramp['step']) / RAMP)
+
+
 def mask_target(masks):
     """``[batch, 240, 320]`` of yes and no as the share of each predicted pixel that the piece covers."""
     return F.interpolate(masks[:, None].float(), size=(480, 640), mode='nearest').unfold(2, 5, 5).unfold(3, 5, 5).mean((-1, -2))[:, 0]

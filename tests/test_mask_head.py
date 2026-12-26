@@ -5,7 +5,7 @@ import pytest
 import torch
 from torch import nn
 
-from so101.control_model.mask_head import MaskTraining, attach_mask_head, mask_losses, mask_target, picture_weights, predicted_mask
+from so101.control_model.mask_head import MaskTraining, attach_mask_head, mask_losses, mask_target, picture_weights, predicted_mask, share_now
 from so101.train_entity_sim import save_training_state, supervised_loss_normalizers, supervised_loss_terms
 
 
@@ -71,6 +71,16 @@ def test_pictures_with_the_piece_far_from_the_fingers_count_more_and_the_mean_st
     total = dict(supervised_loss_normalizers(batch, used, 'cpu'), pictures=picture_weights(masks, 3.).sum())
     part = lambda a, b: supervised_loss_terms(tuple(o if o is None else o[a:b] for o in outputs), {k: v[a:b] for k, v in batch.items()}, used[a:b], 'cpu', 1., 1., .1, total, (1., 1., 1., 3.))['mask_loss']
     assert part(0, 2) + part(2, 5) == pytest.approx(float(whole))
+
+
+def test_another_share_comes_in_evenly_and_can_be_lowered_while_running(tmp_path):
+    ramp, file = dict(step=1000, before=.08), tmp_path / 'MASK_TO_BASE'
+    assert share_now(5, .4) == .4
+    assert [round(share_now(1000 + n, .4, ramp, file), 4) for n in (0, 50, 100, 900)] == [.08, .24, .4, .4]
+    file.write_text('0.2\n')
+    assert round(share_now(1300, .4, ramp, file), 4) == .2
+    file.write_text('3')
+    assert round(share_now(1300, .4, ramp, file), 4) == .4  # Never more than the run was given.
 
 
 @pytest.mark.parametrize('share', [0, .5, 1])

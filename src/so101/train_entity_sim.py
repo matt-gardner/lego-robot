@@ -30,7 +30,7 @@ from so101.control_model.modeling_entity_smolvla import (
     prepare_history_images,
     save_entity_checkpoint,
 )
-from so101.control_model.mask_head import MaskTraining, mask_losses, mask_target, picture_weights
+from so101.control_model.mask_head import MaskTraining, mask_losses, mask_target, picture_weights, share_now
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
 from so101.collection_sources import collection_sources, split_sources
@@ -912,6 +912,7 @@ def train(
     if full_state_checkpoint:
         log["run_config"]["full_state_checkpoint"] = True
     saved_average = resume_state.get('average') if resume_state is not None else None
+    mask_before = resume_state['log']['run_config'].get('mask_to_base') if resume_state is not None and resume_state.get('mask_head') is not None else None
     if resume_state is not None:
         assert device_rng_plan is not None
         state = resume_state
@@ -927,6 +928,8 @@ def train(
         )
         del state
         del resume_state
+        if mask_before is not None and mask_before != mask_to_base:  # A trained head goes on with another share: not in one jump.
+            log['mask_ramp'] = dict(step=start_step - 1, before=mask_before)
     log["memory_optimization"] = {
         "method": "microbatch-activation-checkpointing" if batch_size > 16 else "none",
         "micro_batch_size": min(batch_size, micro_batch_size), "optimizer_batch_size": batch_size,
@@ -1153,7 +1156,7 @@ def train(
         if box_to_base:  # The predictor first learns to do without the box itself; until then its gradient is mostly noise.
             policy.model.box_to_base = box_to_base * min(1., (step - box_ramp_start) / BOX_RAMP)
         if masks is not None:  # The head learns to read the features first, for the same reason.
-            policy.model.mask_to_base = mask_to_base * masks.share()
+            policy.model.mask_to_base = share_now(step, mask_to_base, log.get('mask_ramp'), output / 'MASK_TO_BASE') * masks.share()
             policy.model.mask_to_images = None if mask_to_images is None else mask_to_images * masks.share()
         if accumulate:
             optimizer.zero_grad(set_to_none=True)
