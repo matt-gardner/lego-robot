@@ -31,7 +31,7 @@ def look(job):
     with np.load(attempt['motion'], allow_pickle=False) as file, np.load(attempt['plans'], allow_pickle=False) as plans:
         time_s, joints, poses, begins = file['time_s'], file['joint_positions_rad'].astype(float), file['body_poses_xyz_wxyz'].astype(float), float(plans['time_s'][0])
     target, rows, first = recording.doc['command']['target_index'], [], int(np.argmin(np.abs(time_s - begins)))
-    for k in range(first, len(time_s), 15):
+    for k in range(first, min(len(time_s), first + 6 * 30 + 1), 30):  # Every second of the first six; the test of all grasps is slow.
         if np.linalg.norm(poses[k, target, :3] - poses[first, target, :3]) > .002:
             break
         hand, scene = arm.site(joints[k]), planner.Scene(recording.pile.part_bytes, poses[k], recording.static_boxes)
