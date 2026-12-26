@@ -29,12 +29,15 @@ def study(job):
     worst = gap.max(0)
     joint = int(worst.argmax())
     tick = int(gap[:, joint].argmax())
-    moved = abs(now[tick, joint] - now[max(0, tick - 25), joint]) / .05  # Degrees a second in the 50 ms before the greatest gap.
+    whole = np.degrees(measured[:, joint].astype(float))
+    end = begin + 1 + tick
+    first = max(0, end - 25)  # May lie before the decision: a gap taken over from the policy says nothing about standing still otherwise.
+    moved = abs(whole[end] - whole[first]) / max(.002, (end - first) * .002)  # Degrees a second in the 50 ms before the greatest gap.
     close = np.flatnonzero(phases[begin:] == 'close')
     before = gap[:int(close[0])] if len(close) else gap[:0]
     speed = np.abs(applied[10:] - applied[:-10]).max(0) / .02 if n > 10 else np.zeros(5)
     return dict(set=job['set'], folder=str(folder), pile=doc['pile_id'], worst=worst.round(1).tolist(), joint=JOINTS[joint], at_s=round(tick * .002, 2), over_s=round(float((gap.max(1) > 10).sum() * .002), 2), before_closing=round(float(before.max(initial=0.)), 1),
-                blocked=bool(moved < 20), speed=speed.round().tolist(), clipped=round(float(np.degrees(np.abs(asked[begin:begin + n, :5] - np.radians(applied)).max(initial=0.))), 1))
+                at_decision=bool(tick < 5), blocked=bool(moved < 20), speed=speed.round().tolist(), clipped=round(float(np.degrees(np.abs(asked[begin:begin + n, :5] - np.radians(applied)).max(initial=0.))), 1))
 
 
 def main():
@@ -60,6 +63,9 @@ def main():
         for row in bad:
             joints[row['joint']] += 1
         print(f"{name:<52} {len(some):>5}  {len(bad):>5} {len(bad) / max(1, len(some)):6.1%}   {sum(row['before_closing'] > 10 for row in some):>5}        {sum(max(row['worst']) > 20 for row in some):>5}     {sum(row['blocked'] for row in bad):>4} / {sum(not row['blocked'] for row in bad):<4}      {sum(row['speed'][4] > 180 for row in some):>5}   {dict(joints)}")
+    fixes = [row for row in rows if not row['set'].startswith('ordinary') and max(row['worst']) > 10]
+    print('corrections over 10 deg: greatest gap already there at the decision', sum(row['at_decision'] for row in fixes), '; later and standing', sum(row['blocked'] and not row['at_decision'] for row in fixes), '; later and turning', sum(not row['blocked'] and not row['at_decision'] for row in fixes))
+    print('standing:', *(f"{row['set']} {row['folder'].split('/')[-2]}/{row['folder'].split('/')[-1][:12]} {row['joint']} {max(row['worst'])} at {row['at_s']} for {row['over_s']}" for row in fixes if row['blocked']), sep='\n  ')
     for row in sorted(rows, key=lambda row: -max(row['worst']))[:12]:
         print(max(row['worst']), row['joint'], 'at', row['at_s'], 's for', row['over_s'], 's', 'blocked' if row['blocked'] else 'too fast', row['set'], row['folder'].split('/')[-2:], 'speed', row['speed'][4])
 
