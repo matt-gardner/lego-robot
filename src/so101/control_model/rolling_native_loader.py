@@ -15,6 +15,7 @@ from torch.utils.data import default_collate
 
 from so101.off_path import HISTORY, Shift
 from so101.sft_view import current
+from .blind_grasps import leave_out_the_roll
 from .dense_render_pool import DenseRenderPool
 from .rolling_resident import RollingResident, Snapshot, adopt, require, same_terms
 from .view_rows import loaded
@@ -140,6 +141,8 @@ class DatasetBridge:
                     shown = data.get('goal_mask')
                     sample['goal_mask'] = torch.from_numpy(np.unpackbits(np.frombuffer(shown, np.uint8)).reshape(240, 320).astype(bool)) if shown else torch.zeros(240, 320, dtype=torch.bool)
                     sample['has_goal'] = torch.tensor(shown is not None)
+            if (first := getattr(self.ds, 'blind_grasps', None)) is not None:
+                leave_out_the_roll(sample, req['frames'][0] < first.get(ep['recording_id'], 0), self.ds.normalization())
         finally:
             rows[begin:f+51] = original
             self.ds.wrist_rgb_provider = saved

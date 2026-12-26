@@ -24,6 +24,8 @@ def became_worse(first, last, error=None, grasps=None, unsteady=None):
     if error is not None and last['action_error']['arm_degrees'] > first['action_error']['arm_degrees'] + error:
         return f"the error on ordinary windows rose from {first['action_error']['arm_degrees']:.2f} to {last['action_error']['arm_degrees']:.2f} degrees"
     before, after = (m['action_error'].get('by_command', {}).get('grasp', {}).get('arm_degrees') for m in (first, last))
+    if 'grasps_by_view' in first and 'grasps_by_view' in last:  # Where the piece is not seen yet a turn by heart scores well; only from then on it says something.
+        before, after = (m['grasps_by_view']['seen']['arm_degrees'] for m in (first, last))
     if grasps is not None:
         if before is None or after is None:
             raise ValueError('the scores have no grasps')

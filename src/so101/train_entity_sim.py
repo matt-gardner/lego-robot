@@ -31,6 +31,7 @@ from so101.control_model.modeling_entity_smolvla import (
     prepare_history_images,
     save_entity_checkpoint,
 )
+from so101.control_model.blind_grasps import first_good_frames, taught_joints
 from so101.control_model.mask_head import MaskTraining, mask_losses, mask_target, picture_weights, share_now
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
@@ -148,7 +149,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
                           "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
-                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None, "seen_command": None, "goal_mask_weight": 0.}
+                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None, "seen_command": None, "goal_mask_weight": 0., "blind_grasps": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -460,7 +461,7 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
     weights = torch.linspace(1, 2, batch["future_box"].shape[1], device=device)
     weights = weights / weights.mean()
     return {
-        "action": (valid.sum() * 6).clamp_min(1),
+        "action": taught_joints(batch, valid).sum().clamp_min(1),
         "steps": valid.sum().clamp_min(1),
         "visible_center": (weights[None, :, None] * (centers & visible)).sum().clamp_min(1),
         "offscreen_center": (weights[None, :, None] * (centers & ~visible)).sum().clamp_min(1),
@@ -478,10 +479,10 @@ def supervised_loss_terms(
 ):
     action_losses, predicted_box, predicted_log_depth, visibility_logits, _, *mask_logits = outputs
     valid_steps = ~batch["action_is_pad"].to(device)
-    action_mask = valid_steps[:, :, None]
-    action_denominator = ((action_mask.sum() * 6).clamp_min(1)
+    action_mask, taught = valid_steps[:, :, None], taught_joints(batch, valid_steps)
+    action_denominator = (taught.sum().clamp_min(1)
                           if normalizers is None else normalizers["action"])
-    action_loss = (action_losses[:, :, :6] * action_mask).sum() / action_denominator
+    action_loss = (action_losses[:, :, :6] * taught).sum() / action_denominator
     # The action vector has more values than the arm has joints. The pretrained weights know that the others
     # are zero. Without this term fine-tuning forgets it, and they drift and disturb the joints while sampling.
     unused = action_losses[:, :, 6:]
@@ -669,7 +670,11 @@ def train(
     stop_on_average: bool = False,
     seen_command: dict | None = None,
     goal_mask_weight: float = 0.,
+    blind_grasps: tuple[str, ...] = (),
+    seen_frames: str | None = None,
 ) -> None:
+    if blind_grasps and seen_command is None:
+        raise ValueError("blind_grasps needs a seen_command: other commands say how a piece lies even out of view")
     if goal_mask_weight < 0 or goal_mask_weight and (not mask_weight or seen_command is None):
         raise ValueError("goal_mask_weight needs a mask_weight and a seen_command")
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
@@ -877,6 +882,7 @@ def train(
         images = ImageTraining(policy, image_layers, image_rate, (resume_state or {}).get("image_parts"), image_warmup)
     masks = MaskTraining(policy, mask_rate, (resume_state or {}).get("mask_head"), goal=goal_mask_weight > 0) if mask_weight else None
     dataset.target_mask = masks is not None  # The renderer then sends the told piece's pixels with every picture.
+    blind = first_good_frames(blind_grasps) if blind_grasps else None  # Only of the windows to train on; held-out ones are scored whole.
     apart = {name for part in (images, masks) if part is not None for name in part.own}
     losses_wanted = (depth_beta, depth_weight, *((mask_weight, mask_far, *((goal_mask_weight,) if goal_mask_weight else ())) if masks is not None else ()))
     parameters = [parameter for name, parameter in policy.named_parameters() if parameter.requires_grad and name not in apart]
@@ -934,6 +940,7 @@ def train(
     if seen_command is not None:
         log["seen_command"] = log["run_config"]["seen_command"] = asdict(seen_errors)
         log["run_config"]["goal_mask_weight"] = goal_mask_weight
+        log["run_config"]["blind_grasps"] = list(blind_grasps) or None
     if parts:
         log["model_parts"] = parts
     if benchmark_only_allow_unadmitted:
@@ -986,7 +993,9 @@ def train(
     probe_dataset, probe_indices = None, []
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
-        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights);dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
+        held=set(excluded); probe_dataset=EntityTrajectoryDataset(collection,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=dataset.normalization(),excluded_sources=tuple(s for s in catalog if s not in held),wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights,seen_command=None if seen_command is None else Errors());dense_panel=DenseValidationPanel(probe_dataset,dense_provider,output,probe_seed,collection)
+        if seen_frames is not None:
+            dense_panel.seen_frames = {rid: row['seen'] for rid, row in json.loads(Path(seen_frames).read_text()).items()}
         log['dense_live']={'revision':view.revision,'box_source':'live simulated full wrist projection; not real planner predictions','rgb_graph_reuse':True,'renderer_fallback_policy':'none','label_intersection':'first_hit','input':'one current native wrist RGB','render_workers':render_workers,'render_samples':render_samples,'train_eligible_starts':len(dataset),'validation_mode':'supervised_only_no_rollout','validation_segments':len(probe_dataset.episodes)}
     elif supervised_validation_probe_enabled:
         held_out = set(excluded)
@@ -1067,6 +1076,7 @@ def train(
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
         make_ds=lambda root,errors=None: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights,seen_command=None if seen_command is None else errors or seen_errors)
+        dataset.blind_grasps = blind
         pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples},off_path=off_path,restart_bytes=round(renderer_restart_gb*1e9) if renderer_restart_gb else None)
         atexit.register(pile_loader.close)
     corrected = None
@@ -1074,7 +1084,7 @@ def train(
         from so101.corrections import CorrectionBatches, Prefetched
         def make_corrected(root):
             made = make_ds(root)
-            made.target_mask = masks is not None
+            made.target_mask, made.blind_grasps = masks is not None, blind
             return made
         corrected = Prefetched(CorrectionBatches(corrections, make_corrected, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, newest=corrections_newest, restart_bytes=round(renderer_restart_gb * 1e9) if renderer_restart_gb else None, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
         atexit.register(corrected.close)
@@ -1404,6 +1414,8 @@ def main() -> None:
     parser.add_argument("--seen-command", type=json.loads, metavar="ERRORS", help="Tell the policy piece and goal as a real robot could know them, see control_model/seen_command.py: a direction, and a box in the picture while in view. "
                                                                                   "ERRORS is a JSON object with the values of Errors to train with, {} for none")
     parser.add_argument("--goal-mask-weight", type=float, default=0., help="With both: also predict which pixels show the goal's marked spot, with this weight in the loss")
+    parser.add_argument("--seen-frames", metavar="FILE", help="First frame of every held-out grasp in which its piece is well in view: its windows are then also scored apart, and the stop line for grasps judges those from there on")
+    parser.add_argument("--blind-grasps", nargs="*", default=(), metavar="FILE", help="Grasps that turn before the piece is in view, see control_model/blind_grasps.py: their early windows teach the way there, not the turn")
     parser.add_argument("--box-sights", action="store_true",
                         help="Describe the piece and goal by direction and apparent size, known everywhere, instead of a box in the image plane")
     parser.add_argument("--off-path", type=float, default=0.,
@@ -1565,7 +1577,7 @@ def main() -> None:
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
-        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, seen_command=args.seen_command, goal_mask_weight=args.goal_mask_weight, off_path=args.off_path,
+        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, seen_command=args.seen_command, goal_mask_weight=args.goal_mask_weight, blind_grasps=tuple(args.blind_grasps), seen_frames=args.seen_frames, off_path=args.off_path,
         box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,

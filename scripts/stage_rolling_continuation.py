@@ -155,6 +155,8 @@ def main():
     parser.add_argument('--seen-command', type=lambda text: Errors(**json.loads(text)), metavar='ERRORS',
                         help='from here on tell the policy piece and goal as a real robot could know them, with these errors as JSON, {} for none; the first time this converts the weights')
     parser.add_argument('--goal-mask-weight', type=float, help="also predict the goal's marked spot from here on, with this weight in the loss")
+    parser.add_argument('--seen-frames', type=Path, metavar='FILE', help='when the piece comes into view in every held-out grasp, for the split score')
+    parser.add_argument('--blind-grasps', type=Path, nargs='*', default=[], metavar='FILE', help='lists of grasps that turn before the piece is in view; needs a seen command')
     parser.add_argument('--off-path', type=float, metavar='CHANCE',
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--depth-beta', type=float, help='error in log depth beyond which the depth loss is linear, from here on')
@@ -280,6 +282,10 @@ def main():
                      '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
     if args.panels:
         argv += ['--panels', *args.panels]
+    if args.seen_frames:
+        argv += ['--seen-frames', str(args.seen_frames.absolute())]
+    if args.blind_grasps:
+        argv += ['--blind-grasps', *(str(file.absolute()) for file in args.blind_grasps)]
     if args.learning_rate_fall:
         if '--learning-rate-fall' in argv:
             del argv[argv.index('--learning-rate-fall'):argv.index('--learning-rate-fall') + 3]

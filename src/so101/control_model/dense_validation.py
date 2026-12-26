@@ -72,6 +72,16 @@ def action_error(errors, commands, sampled=None):
     return {**{key: float(np.mean([row[key] for row in by_command.values()])) for key in overall}, 'by_command': by_command}
 
 
+def by_view(errors, members, commands, seen):
+    """The arm's error of grasp windows that begin before the piece is well in view, and from then on. ``seen``: ``{recording id: first such frame, or None}``."""
+    sides = {'before': [], 'seen': []}
+    for row, member, command in zip(np.asarray(errors, float)[..., :5].mean((1, 2)), members, commands, strict=True):
+        if command == 'grasp':
+            first = seen[member['id'].split(':')[0]]
+            sides['before' if first is None or member['source_frame'] < first else 'seen'].append(row)
+    return {side: {'n': len(rows), 'arm_degrees': float(np.mean(rows)) if rows else None} for side, rows in sides.items()}
+
+
 def baseline_errors(batch, statistics):
     """[window, step, joint] error, as from ``sampled_actions``, of three guesses that need no policy."""
     def units(value, kind):
@@ -191,6 +201,9 @@ class DenseValidationPanel:
                   'validation_wall_s': elapsed, 'train_wall_s': train_s, 'n_train_steps': steps,
                   'overhead_fraction': elapsed / (elapsed + train_s), 'materialization_wall_s': ready - start,
                   'kind': 'cold_materialization' if cold else 'warm_ram_reuse', 'rollout_behavior_measured': False}
+        result['windows'] = np.abs(sampled - recorded)[..., :5].mean((1, 2)).round(3).tolist()  # In the order of validation_set.json.
+        if (seen := getattr(self, 'seen_frames', None)) is not None:
+            result['grasps_by_view'] = by_view(np.abs(sampled - recorded), self.members, self.commands, seen)
         if hidden is not None:
             result['action_error_past_hidden'] = action_error(np.abs(hidden - recorded), self.commands, hidden)
         result['mean_loss'] = result['components']['loss']
