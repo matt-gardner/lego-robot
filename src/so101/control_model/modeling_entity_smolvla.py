@@ -154,6 +154,9 @@ class EntityModelConfig:
     # The older frames of the arm's history can be hidden behind a learned marker during training. The current position
     # and the last command are always shown: without them the next motion is not determined.
     hideable_past: bool = False
+    # All inputs see each other, both ways: picture and words also look at the arm's state, its history and the boxes, instead
+    # of only the later ones at the earlier. No input sees the actions, and the actions see what they saw before.
+    open_prefix: bool = False
     # Trained image parts, see ``image_parts``: None for none, 0 for the connector alone, N for the last N encoder layers as well.
     image_layers: int | None = None
 
@@ -399,6 +402,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             device=attention_mask.device,
         ).expand(attention_mask.shape[0], -1)
         attention_mask = torch.cat((attention_mask, added_attention), dim=1)
+        if self.entity_config.open_prefix:
+            attention_mask = torch.zeros_like(attention_mask)  # One block; what is padded or unused stays out by ``pad_mask``.
         if self.entity_config.role_only_tracking:
             entity_embeddings = self.entity_norm(role_embeddings(self, role_tokens, role_attention_mask)).detach()
         return prefix, pad_mask, attention_mask, entity_embeddings
@@ -836,7 +841,7 @@ def save_entity_checkpoint(
         config_data.pop("motion_inputs")
     if entity_config.image_layers is None:
         config_data.pop("image_layers")
-    for name in ("role_only_tracking", "hideable_past"):  # Older code can read a checkpoint without them.
+    for name in ("role_only_tracking", "hideable_past", "open_prefix"):  # Older code can read a checkpoint without them.
         if not config_data[name]:
             config_data.pop(name)
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))
