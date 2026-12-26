@@ -784,6 +784,23 @@ def early_state(args, arm, name, seed, rng):
     yield recording, trial, state, np.repeat(recorder.request[None].copy(), 50, 0), repeats
 
 
+def whole_state(args, arm, name, seed, rng):
+    """The very start of a recording: the pile has settled and the arm is at home. The planner is asked for the recording's own task from there to the end."""
+    recording = load_trajectory(args.data / 'trajectories' / name)
+    if (recording.doc['pile_id'] in reserved_piles(args.data)[0]) != args.validation:
+        raise ValueError('a pile of the other kind')
+    trial = PolicyTrial(arm, recording, None, None, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+    recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
+    state = dict(id=f"whole-{recording.folder.name}", recording=name, late=None, tick=tick, policy_from_tick=tick, shift_mm=0., seed=seed, weights=dict(name='recording'), source_state='recording', from_rest=True, made='from the very start', replaces=recording.folder.name)
+
+    def repeats(again):
+        for _ in range(100):
+            trial._tick(recorder.request)
+            again._tick(again.demo.recorder.request)
+        return np.array_equal(recorder.q[-1], again.demo.recorder.q[-1]) and np.array_equal(trial.demo.world.poses(), again.demo.world.poses())
+    yield recording, trial, state, np.repeat(recorder.request[None].copy(), 50, 0), repeats
+
+
 def grips(recorder):
     """Whether the jaws hold the target between them. Closed jaws that push it press on one side of it only."""
     force = {link: np.zeros(3) for link in planner.FINGERS}
@@ -946,7 +963,7 @@ def work(job):
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
         arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(seed)
-        for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else recorded_state)(args, arm, name, seed, rng):
+        for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
             states.append(explore(args, arm, *found, rng))
             words += ' '.join(f"{row['command']}:{row['kind'] if row['success'] else '-' if row['tries'] and not row['tries'][-1].get('no_plan') else 'x'}" for row in states[-1]['rows']) + ' | '
         result = dict(states=states)
@@ -994,6 +1011,7 @@ def main():
     parser.add_argument('--after-stroke', action='store_true', help='recorded pushes right after their last stroke, the piece at its goal: asked for that goal, where the recording itself ends, and for one farther ahead')
     parser.add_argument('--empty', action='store_true', help='pairs of states from one moment of a recorded place shortly after the jaws have closed: once they are shut on nothing, because they closed beside the piece or lost it on the way, once they hold it')
     parser.add_argument('--beside-goal', action='store_true', help='with --now release: the piece rests at its goal, and is asked for there and for a goal 10 to 30 mm away')
+    parser.add_argument('--whole', type=Path, help='a file with recordings (pile/trajectory): do their own tasks again from the very start; needs --own-only')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
     args = parser.parse_args()
@@ -1029,6 +1047,8 @@ def main():
         parser.error('--empty needs --from-commands place --commands place --own-only, and recordings')
     if args.beside_goal and (args.now != 'release' or args.own_only):
         parser.error('--beside-goal needs --now release, without --own-only')
+    if args.whole and not args.own_only:
+        parser.error('--whole needs --own-only')
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):  # Readers look for them beside the recordings.
@@ -1055,6 +1075,8 @@ def main():
         if wrong := set(shown) - piles:
             parser.error(f'piles of the other kind: {sorted(wrong)}')
         jobs = [(args, name, args.seed) for names in itertools.zip_longest(*shown.values()) for name in names if name]  # One of each pile, then a second.
+    elif args.whole:
+        jobs = [(args, name, args.seed) for name in args.whole.read_text().split()]
     elif args.places_of:
         jobs = [(args, *state) for state in draw_places(args.data, args.places_of, args.states, args.seed)]
     else:

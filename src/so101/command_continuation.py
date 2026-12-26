@@ -143,7 +143,7 @@ def ways(arm, start, speed, end, limits, free, last=False, quick=False, ramps=gr
         way = quick_way(arm, points, speed, seconds, jaws, ramps=ramps) if quick else smooth_way(points, speed, seconds)
         way = np.clip(way, limits[:, 0], limits[:, 1])
         steps = np.unique(np.linspace(0, len(way) - 1, 26).astype(int))
-        if all(free(way[i], (i + 1) / len(way)) for i in steps):
+        if all(free(way[i], (i + 1) / len(way)) for i in steps) and arm.passes_itself([start, *way[steps]]):
             found.append((hand_way(arm, [start, *way[steps]]), rise, way))
     return sorted(found, key=lambda row: row[0])
 
@@ -191,6 +191,9 @@ class Going(grasping.Early):
         report['camera_overlap_mm'] = float(self.arm.camera.overlap([row[3][4] for row in rows], [row[4] for row in rows], self.demo.scene.parts) * 1e3)
         if report['success'] and report['camera_overlap_mm'] > demo_recorder.CAMERA_OVERLAP_MM:
             report.update(success=False, why='camera passed through a piece')
+        report['behind_deg'] = self.recorder.behind(self.from_tick)
+        if report['success'] and report['behind_deg'] > demo_recorder.BEHIND_DEG:
+            report.update(success=False, why='a joint did not follow its order')
         work = [row[2] for row in rows if row[1] not in ENDED]
         report['length_mm'] = hand_way(self.arm, work[::3] + work[-1:]) * 1e3 if work else 0.
         return report
@@ -384,6 +387,8 @@ class Place(Going):
             shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
             if any(arm.hits(q, self.others, touch=True) or self.others.query(held(q))[0].min() < PIECE_ROOM for q in shown):
                 why = 'a piece is in the way'
+            elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
+                why = 'hand would jam against the arm'
             elif not arm.camera_clear([*shown, *down[-1:]], self.others):
                 why = 'camera would pass through a piece'
             elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.others.query(held(down[-1]))[0].min() < PIECE_ROOM):

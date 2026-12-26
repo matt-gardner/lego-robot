@@ -47,6 +47,8 @@ CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piec
 PUSH_STROKES = 6
 PUSH_DONE = .006  # Metres from the goal at which a push ends; up to 8 mm count as success.
 SLIDE_SPEED, SLIDE_RAMP, SHIFT_SPEED = .03, .06, .04  # Metres a second, squared for the ramp.
+JOINT_SPEED = math.pi  # Radians a second that an arm joint is told to turn at most: the greatest in ordinary recordings of grasps. It then trails by 18 degrees.
+BEHIND_DEG = 20.  # Degrees behind its order at which an arm joint is not merely trailing but held up.
 LEASH = .03  # Farthest that the jaws' target runs ahead of them. Joint friction takes 5 to 9 mm, and more to start from rest.
 SCRAPE_LEASH = .01  # While the hand scrapes along the table.
 STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; radians a second for the way and for the hand.
@@ -261,6 +263,13 @@ class Recorder:
         if self.spent > (SETTLE_LIMIT if self.phase == 'settle' else ATTEMPT_LIMIT):
             raise Failed(f'simulation too slow: {self.spent:.0f} s for {len(self.step_seconds)} ticks, stopped in {self.phase}')
 
+    def behind(self, since=0):
+        """Degrees that an arm joint was behind its order at most, from tick ``since`` on. A joint in motion trails by about a tenth of its speed; one that is held up falls far behind."""
+        if len(self.applied) <= since:
+            return 0.
+        orders, joints = np.asarray(self.applied[since:], float), np.asarray(self.q[since + 1:since + 1 + len(self.applied) - since], float)
+        return float(np.degrees(np.abs(orders - joints)[:, :5].max()))
+
     def hold(self, seconds):
         for _ in range(round(seconds / DT)):
             self.tick()
@@ -268,7 +277,11 @@ class Recorder:
     def move(self, waypoints, seconds, stop=None):
         """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it."""
         points = np.vstack([self.request, *waypoints])
-        length = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+        legs = np.linalg.norm(np.diff(points, axis=0), axis=1)
+        length = np.r_[0., np.cumsum(legs)]
+        if length[-1]:  # Longer than asked for if a joint could not follow otherwise.
+            steepest = (np.abs(np.diff(points, axis=0))[:, :5].max(1) / np.maximum(legs, 1e-9)).max()
+            seconds = max(seconds, 1.875 * length[-1] * steepest / JOINT_SPEED)
         count = round(seconds / DT)
         for i in range(1, count + 1):
             u = i / count
@@ -364,9 +377,11 @@ class Demonstration:
 
     def with_camera(self, success, report):
         """Refuse an otherwise good outcome if the camera passed through a piece: a real arm would have hit it."""
-        report = dict(report, camera_overlap_mm=self.camera_overlap())
+        report = dict(report, camera_overlap_mm=self.camera_overlap(), behind_deg=self.recorder.behind())
         if success and report['camera_overlap_mm'] > CAMERA_OVERLAP_MM:
             return False, dict(report, failure='camera passed through a piece')
+        if success and report['behind_deg'] > BEHIND_DEG:
+            return False, dict(report, failure='a joint did not follow its order')
         return success, report
 
     def phase(self, name):
@@ -558,7 +573,12 @@ class Demonstration:
             stroke = plan(quarters=(quarter,))
             if stroke is not None and (shift := planner.around(arm, request, stroke, points, centre, others)) is not None:
                 return stroke, shift
-        return plan(), None
+        above = arm.ik(here[:3] + [0, 0, .05], now, request)  # Where ``leave`` lifts the hand to, from which it goes straight to above the next stroke.
+        begin = request if above is None else np.r_[above, CLOSED]
+        for quarter in (1, 0, -1, 2):
+            if (stroke := plan(quarters=(quarter,))) is not None and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
+                return stroke, None
+        return None, None
 
     def leave(self):
         """Lift the hand straight off the table."""
@@ -585,6 +605,8 @@ class Demonstration:
             rise = min(rise + .0002, .004) if scraping else float(np.clip(rise + .05 * low, 0., .004)) if low > -.0015 else rise
             left, ahead = aim - centre, np.array([math.cos(way), math.sin(way)])
             met = met or bool(recorder.touching)
+            if np.degrees(np.abs(recorder.request - np.asarray(self.world.joints()))[:5].max()) > .75 * BEHIND_DEG:
+                return 'held up'
             if left @ ahead <= .001 or np.linalg.norm(left) <= .0015:
                 return 'arrived'
             if met:
