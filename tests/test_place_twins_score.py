@@ -44,6 +44,8 @@ def test_planner_and_policies_that_do_not_look(pairs):
     for level in (0., .3):  # Never open, always open: half of the single questions right, no pair told apart.
         found = shares({name: np.full(50, before + level) for name, before, _ in rows})
         assert [value for name, value in found.items() if 'apart' in name] == [0., 0.] and {value for name, value in found.items() if 'apart' not in name} == {0., 1.}
+        assert {row['score'] for row in score.score(pairs, {name: np.full(50, before + level) for name, before, _ in rows})['as_for_grasps'].values()} == {0.}
+    assert {row['score'] for row in score.score(pairs, {name: jaws for name, _, jaws in rows})['as_for_grasps'].values()} == {1.}
 
 
 def test_a_missing_plan_takes_its_pair_out(pairs):

@@ -18,6 +18,7 @@ from pathlib import Path
 import numpy as np
 
 STEP_TICKS, TIMES, OPENS = 1 / 30 / .002, (.5, 1.), .05  # Radians. Later than a second the planner has reached a goal that is 1 cm away, and opens there.
+REOPENS, KEEPS = np.radians(6.), np.radians(3.)  # The thresholds of the grasp score.
 RIGHT = dict(missed=True, dropped=True, holds=False, at=True, beside=False)
 
 
@@ -55,6 +56,20 @@ def share(rows, rng):
     return dict(share=round(float(sums[:, 0].sum() / sums[:, 1].sum()), 2), of=len(rows), range=np.percentile(drawn[:, 0] / drawn[:, 1], [5, 95]).round(2).tolist())
 
 
+def two_sided(whole, plans):
+    """As for grasps (21f1f7ff's sets), so that the commands compare: opens by ``REOPENS`` within half a second where it should, plus keeps within ``KEEPS`` where it should, minus 1.
+
+    0 for whoever always opens or never does; the planner need not have 1, as it opens slowly on a long way back to the piece.
+    """
+    out = {}
+    for name, one, other in (('lost or held', ('missed', 'dropped'), 'holds'), ('at or beside the goal', ('at',), 'beside')):
+        rises = {side: [float(np.max(np.asarray(plans[pair[kind][0]], float)[:15]) - pair[kind][1]) for _, pair in whole for kind in pair if kind in kinds] for side, kinds in (('opens', one), ('keeps', (other,)))}
+        if rises['opens']:
+            opens_share, keeps_share = np.mean(np.array(rises['opens']) >= REOPENS), np.mean(np.array(rises['keeps']) < KEEPS)
+            out[name] = dict(score=round(float(opens_share + keeps_share - 1), 2), opens=round(float(opens_share), 2), keeps=round(float(keeps_share), 2), pairs=len(rises['opens']))
+    return out
+
+
 def score(pairs, plans, seed=0):
     out, rng = {}, np.random.default_rng(seed)
     whole = [(pile, pair) for pile, pair in pairs if all(row[0] in plans for row in pair.values())]
@@ -66,7 +81,7 @@ def score(pairs, plans, seed=0):
                 found[('opens ' if RIGHT[kind] else 'stays shut ') + dict(missed='after a miss', dropped='after a loss on the way', holds='while it holds the piece', at='at the goal', beside='beside the goal')[kind]].append((pile, value))
             found['pairs told apart: ' + ('at or beside the goal' if 'at' in pair else 'lost or held')].append((pile, all(good.values())))
         out[f'{t:.1f} s'] = {name: share(rows, rng) for name, rows in sorted(found.items())}
-    return dict(pairs=len(whole), without_a_plan=len(pairs) - len(whole), **out)
+    return dict(pairs=len(whole), without_a_plan=len(pairs) - len(whole), as_for_grasps=two_sided(whole, plans), **out)
 
 
 def main():
