@@ -98,6 +98,10 @@ def main():
         by[int(np.searchsorted(CROWDS, row['pieces'], side='left'))][2] += bool(row['named'])
     for k, (good, bad, named) in sorted(by.items()):
         print(f'  piles of {CROWDS[k - 1] + 1} to {CROWDS[k] if CROWDS[k] < 10 ** 6 else "more"} pieces: {good + bad} starts, without a recording {bad} ({bad / (good + bad):.0%}), named by a rule {named} ({named / max(1, good):.0%})')
+    lower = [row for row in rows if row['looks'] > 1 and row['look_height_mm'] < 70]
+    (args.results / 'closer-look.json').write_text(json.dumps([{key: row[key] for key in ('old', 'folder', 'look_height_mm', 'looks', 'closes_s', 'named')} for row in lower], indent=0))
+    twice = [row for row in rows if row['looks'] > 1 and row['look_height_mm'] >= 70]
+    print(f'second look: from 60 mm, as the piece was in full view but small: {len(lower)}, named by a rule {sum(bool(row["named"]) for row in lower)} (closer-look.json); from 85 mm, as it was cut off or covered: {len(twice)}, named {sum(bool(row["named"]) for row in twice)}')
     q = lambda key: np.percentile([row[key] for row in rows if row[key] is not None], [5, 50, 95]).round(2).tolist()
     if rows:
         print('closes after, s', q('closes_s'), 'detour', q('detour'), 'pause', q('pause'), 'another piece moved, mm', q('others_moved_mm'))
