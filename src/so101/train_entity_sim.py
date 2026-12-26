@@ -148,7 +148,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     for name in ("supervised_validation_probe", "retain_validation_checkpoints"):
         if name in requested_config:
             previous_config.setdefault(name, False)
-    execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "hide_past": 0.,
+    execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "depth_beta": DEPTH[0], "depth_weight": DEPTH[1], "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
                           "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0}
@@ -273,12 +273,15 @@ def restore_training_state(
     return log
 
 
+DEPTH = 1., 1.  # Where the depth loss turns from quadratic to linear, in log depth (.02 is 2%), and its weight. Scoring always uses these, so that runs compare.
+
+
 def supervised_batch_losses(
     policy, batch, entity_config, device, depth_mode, matched_step,
     obstacle_input_probability, action_coefficient, box_coefficient,
     offscreen_center_coefficient,
     micro_batch_size=16, accumulate_gradients=False, benchmark_profile=None,
-    window_seeds=None, sample_actions=False, inputs_only=False, loss_scale=1.,
+    window_seeds=None, sample_actions=False, inputs_only=False, loss_scale=1., depth=DEPTH,
 ):
     """Losses of one batch. ``window_seeds`` gives each window its own noise and returns a list, one
     loss dict per window, as if each had been a batch of one after seeding. ``sample_actions``
@@ -406,7 +409,7 @@ def supervised_batch_losses(
             losses = supervised_loss_terms(
                 outputs, chunk_batch, input_entity_mask[start:end], device,
                 action_coefficient, box_coefficient, offscreen_center_coefficient,
-                normalizers,
+                normalizers, depth,
             )
             if not torch.isfinite(losses["loss"]):
                 raise FloatingPointError("Non-finite supervised microbatch loss; previous checkpoint preserved")
@@ -427,7 +430,7 @@ def supervised_batch_losses(
         ) for i in range(batch_size)]
     return supervised_loss_terms(
         outputs, batch, input_entity_mask, device, action_coefficient,
-        box_coefficient, offscreen_center_coefficient,
+        box_coefficient, offscreen_center_coefficient, depth=depth,
     ), input_entity_mask, obstacle_slots
 
 
@@ -454,7 +457,7 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
 
 def supervised_loss_terms(
     outputs, batch, input_entity_mask, device, action_coefficient,
-    box_coefficient, offscreen_center_coefficient, normalizers=None,
+    box_coefficient, offscreen_center_coefficient, normalizers=None, depth=DEPTH,
 ):
     action_losses, predicted_box, predicted_log_depth, visibility_logits, _ = outputs
     valid_steps = ~batch["action_is_pad"].to(device)
@@ -507,7 +510,7 @@ def supervised_loss_terms(
     depth_mask = tracking_mask & (batch["future_depth_valid"].to(device) > .5)
     if depth_mask.any():
         depth_loss = F.smooth_l1_loss(
-            predicted_log_depth[depth_mask], future_depth.log()[depth_mask],
+            predicted_log_depth[depth_mask], future_depth.log()[depth_mask], beta=depth[0],
             reduction="mean" if normalizers is None else "sum",
         )
         if normalizers is not None:
@@ -524,7 +527,7 @@ def supervised_loss_terms(
     else:
         visibility_loss = visibility_logits.sum() * 0
     loss = (action_coefficient * (action_loss + padding_loss) + box_coefficient * box_loss
-            + depth_loss + .1 * visibility_loss)
+            + depth[1] * depth_loss + .1 * visibility_loss)
     return {
         "loss": loss, "action_loss": action_loss, "padding_loss": padding_loss, "box_loss": box_loss,
         "depth_loss": depth_loss, "visibility_loss": visibility_loss,
@@ -601,6 +604,8 @@ def train(
     box_sights: bool = False,
     off_path: float = 0.,
     box_to_base: float = 0.,
+    depth_beta: float = DEPTH[0],
+    depth_weight: float = DEPTH[1],
     hide_past: float = 0.,
     corrections: Path | None = None,
     corrections_batch: int = 0,
@@ -639,6 +644,8 @@ def train(
         raise ValueError("An average is over the last steps of a round with an end")
     if hide_past and micro_batch_size < batch_size:
         raise ValueError("The past cannot be hidden in micro-batches")
+    if not (depth_beta > 0 and depth_weight >= 0):
+        raise ValueError("depth_beta is above 0, depth_weight at least 0")
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
     if not 0 <= corrections_at_decision <= 1:
@@ -848,7 +855,7 @@ def train(
             "retain_validation_checkpoints": retain_validation_checkpoints,
             "gradient_accumulation": gradient_accumulation,
             "micro_batch_size": micro_batch_size, "off_path": off_path,
-            "box_to_base": box_to_base, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
+            "box_to_base": box_to_base, "depth_beta": depth_beta, "depth_weight": depth_weight, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
             "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
@@ -1122,7 +1129,7 @@ def train(
             policy, batch, entity_config, device, depth_mode, matched_step,
             obstacle_input_probability, action_coefficient, box_coefficient,
             offscreen_center_coefficient, micro_batch_size=micro_batch_size,
-            accumulate_gradients=accumulate,
+            accumulate_gradients=accumulate, depth=(depth_beta, depth_weight),
         )
         loss = losses["loss"]
         if not accumulate:
@@ -1140,7 +1147,7 @@ def train(
             in_parts = accumulate and micro_batch_size < corrections_batch
             extra_losses, _, _ = supervised_batch_losses(policy, extra, entity_config, device, depth_mode, False, 1., action_coefficient, box_coefficient,
                                                          offscreen_center_coefficient, micro_batch_size=micro_batch_size if in_parts else corrections_batch,
-                                                         accumulate_gradients=in_parts, loss_scale=corrections_weight if in_parts else 1.)
+                                                         accumulate_gradients=in_parts, loss_scale=corrections_weight if in_parts else 1., depth=(depth_beta, depth_weight))
             if not torch.isfinite(extra_losses['loss']):
                 raise FloatingPointError('Non-finite loss of the corrections; previous checkpoint preserved')
             if not in_parts:
@@ -1325,6 +1332,8 @@ def main() -> None:
                         help="Describe the piece and goal by direction and apparent size, known everywhere, instead of a box in the image plane")
     parser.add_argument("--off-path", type=float, default=0.,
                         help="Chance that a training window is shown with the arm 1 to 4 cm beside its path and leads back; only free-space windows allow it")
+    parser.add_argument("--depth-beta", type=float, default=DEPTH[0], help="Error in log depth beyond which the depth loss is linear; at 1 an error of 9%% hardly counts, .02 is what the box uses")
+    parser.add_argument("--depth-weight", type=float, default=DEPTH[1], help="Weight of the depth loss")
     parser.add_argument("--box-to-base", type=float, default=0.,
                         help="Share of the box loss's gradient that also trains the base model; the box predictor then no longer gets the box itself, only which piece is meant")
     parser.add_argument("--hide-past", type=float, default=0.,
@@ -1476,7 +1485,7 @@ def main() -> None:
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
-        box_to_base=args.box_to_base, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
+        box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
         mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, stop_if_worse=args.stop_if_worse,

@@ -489,6 +489,28 @@ def test_unused_action_values_are_trained_and_do_not_change_the_joint_loss():
         assert float(without["padding_loss"]) == 0. and float(result["loss"] - without["loss"]) == pytest.approx(5.)
 
 
+def test_the_depth_loss_bites_at_small_errors_only_if_asked():
+    shape = (2, 3, 1)
+    log_depth = torch.tensor(.1).log() + torch.tensor([.09, -.09, .01, 0., 0., 0.]).reshape(shape)
+    batch = dict(action_is_pad=torch.zeros(2, 3, dtype=torch.bool), future_visibility=torch.zeros(shape), future_center_valid=torch.zeros(shape),
+                 future_box=torch.zeros(*shape, 5), future_depth_m=torch.full(shape, .1), future_depth_valid=torch.ones(shape))
+    mask, found = torch.ones(2, 1, dtype=torch.bool), {}
+    for depth in (None, (1., 1.), (.02, 1.), (.02, .5)):
+        for parts in (False, True):
+            guess = log_depth.clone().requires_grad_()
+            options = {} if depth is None else dict(depth=depth)
+            total = trainer.supervised_loss_terms((torch.zeros(*shape[:2], 6), torch.zeros(*shape, 5), guess, torch.zeros(shape), None), batch, mask, "cpu", 1., 1., .1,
+                                                  trainer.supervised_loss_normalizers(batch, mask, "cpu") if parts else None, **options)
+            total["loss"].backward()
+            found[depth, parts] = float(total["depth_loss"]), guess.grad.flatten() * 6
+    for parts in (False, True):
+        torch.testing.assert_close(found[None, parts][1], found[(1., 1.), parts][1])
+        torch.testing.assert_close(found[None, parts][1], torch.tensor([.09, -.09, .01, 0., 0., 0.]), atol=1e-6, rtol=0)
+        torch.testing.assert_close(found[(.02, 1.), parts][1], torch.tensor([1., -1., .5, 0., 0., 0.]), atol=1e-4, rtol=0)
+        torch.testing.assert_close(found[(.02, .5), parts][1], found[(.02, 1.), parts][1] / 2)
+        assert found[(.02, 1.), parts][0] == pytest.approx((2 * (.09 - .01) + .01 ** 2 / .04) / 6, abs=1e-5)
+
+
 def test_execution_mode_change_on_resume_is_recorded_without_rewriting_updates():
     saved = {"run_config": {"validation_interval": 48},
              "steps": [{"step": 48, "loss": .5}], "validation": []}

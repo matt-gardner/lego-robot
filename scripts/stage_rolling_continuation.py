@@ -114,6 +114,8 @@ def main():
                         help='describe piece and goal by direction and apparent size from here on, instead of image-plane boxes')
     parser.add_argument('--off-path', type=float, metavar='CHANCE',
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
+    parser.add_argument('--depth-beta', type=float, help='error in log depth beyond which the depth loss is linear, from here on')
+    parser.add_argument('--depth-weight', type=float, help='its weight')
     parser.add_argument('--box-to-base', type=float, metavar='SHARE', help="train the base model with this share of the box loss's gradient from here on")
     parser.add_argument('--open-prefix', action='store_true', help='from here on all inputs see each other both ways: the picture also looks at the boxes and the arm')
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
@@ -207,7 +209,7 @@ def main():
         if '--off-path' in argv:
             del argv[argv.index('--off-path'):argv.index('--off-path') + 2]
         argv += ['--off-path', str(args.off_path)]
-    settings = {'--box-to-base': args.box_to_base, '--hide-past': args.hide_past, '--same-state': args.same_state}
+    settings = {'--box-to-base': args.box_to_base, '--depth-beta': args.depth_beta, '--depth-weight': args.depth_weight, '--hide-past': args.hide_past, '--same-state': args.same_state}
     if args.corrections:
         settings.update(zip(('--corrections', '--corrections-batch', '--corrections-weight', '--corrections-groups', '--corrections-workers'), args.corrections))
     if args.corrections_closing is not None:
