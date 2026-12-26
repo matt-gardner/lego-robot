@@ -1,4 +1,6 @@
 """The bookkeeping of continue_commands.py, and command_continuation_checks.py in a process of its own because of the engine."""
+from collections import Counter
+import itertools
 import json
 import math
 import os
@@ -90,17 +92,16 @@ def asked(holding=False, own=('push', 0, [.2, -.03])):
     return driver.variants(own, pile, [5000] * 4 + [0] + [5000] * 2, rays, holding, driver.COMMANDS, np.random.default_rng(0))
 
 
-def test_goals_all_round_a_piece_lie_on_three_sides():
-    pile, rng, full = scene(), np.random.default_rng(1), 0
-    for piece in range(4):
-        for first in np.arange(0, 6, .5):
-            goals = driver.continuation.pushes_around(pile, piece, rng, first)
-            if len(goals) == 3:
-                full += 1
-                ways = [np.arctan2(*(np.array(goal) - pile.centre(piece)[:2])[::-1]) for goal in goals]
-                apart = [abs((a - b + np.pi) % (2 * np.pi) - np.pi) for a, b in ((ways[0], ways[1]), (ways[1], ways[2]), (ways[0], ways[2]))]
-                assert min(apart) > np.radians(79)
-    assert full
+def test_goals_all_round_a_piece_lie_on_opposite_sides():
+    pile, rng, found = scene(), np.random.default_rng(1), Counter()
+    for piece in range(5):
+        for _ in range(10):
+            goals = driver.continuation.pushes_around(pile, piece, rng)
+            found[len(goals)] += 1
+            ways = [np.arctan2(*(np.array(goal) - pile.centre(piece)[:2])[::-1]) for goal in goals]
+            apart = [abs((a - b + np.pi) % (2 * np.pi) - np.pi) for a, b in itertools.combinations(ways, 2)]
+            assert not goals or max(apart) >= np.radians(110) - 1e-6 and min(apart) >= np.radians(60) - 1e-6
+    assert found[2] + found[3] > 10 and not found[1]
 
 
 def test_one_state_is_asked_about_other_goals_pieces_and_commands():

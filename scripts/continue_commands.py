@@ -628,7 +628,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     if args.near_push or args.mid_stroke:  # The same piece to another goal comes before other pieces, two of which are enough.
         listed = [(min(wanted, 2), rows) for wanted, rows in sorted(listed, key=lambda group: not group[1] or ('own', 'other goal', 'other target').index(group[1][0][3]))]
     if args.around:
-        listed, number = [], int(hashlib.sha256(state['id'].encode()).hexdigest()[:6], 16)
+        listed = []
         pieces = [i for i in planner.target_order(scene.clouds, 'push', rng) if WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not planner.covered(scene, i)]
         if args.far:  # On its way: any piece that it is not down beside yet, the recording's own first.
             pieces = sorted((i for i in pieces if (pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
@@ -636,12 +636,8 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
         for piece in pieces[:8]:
-            for turned in range(6):  # Until all three sides have room.
-                goals = continuation.pushes_around(scene, piece, rng, evenly(number) + turned * math.pi / 9)
-                if len(goals) == 3:
-                    listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
-                    break
-            if listed:
+            if goals := continuation.pushes_around(scene, piece, rng):
+                listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
                 break
     room, began = args.answers, time.time()
     for wanted, choices in listed:
