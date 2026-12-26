@@ -1,5 +1,6 @@
 """Switches for short training rounds: same gradient in parts, a falling rate, an average, renewed renderers, a share for the newest corrections."""
 from collections import Counter
+import json
 import os
 import time
 
@@ -12,7 +13,7 @@ from test_sft_view import lego_data  # noqa: F401
 from so101.control_model import dense_render_pool as ipc
 from so101.control_model.rolling_resident import Snapshot
 from so101.corrections import CorrectionWindows, publish_corrections
-from so101.short_round import RunningAverage, falling_rate
+from so101.short_round import RunningAverage, became_worse, falling_rate
 
 
 def test_the_rate_falls_from_the_first_step_of_the_round_to_its_last():
@@ -24,6 +25,28 @@ def test_the_rate_falls_from_the_first_step_of_the_round_to_its_last():
     for wrong in ((5, 5, 1e-5, 1e-6), (1, 5, 1e-6, 1e-5), (1, 5, 1e-5, 0.), (1, 5, 1e-5, 1e-6, 1.)):
         with pytest.raises(ValueError):
             falling_rate(3, *wrong)
+
+
+def test_scores_of_the_average_stay_out_of_the_runs_own_history(tmp_path):
+    from types import SimpleNamespace
+
+    from so101.control_model.dense_validation import DenseValidationPanel
+
+    panel = DenseValidationPanel(SimpleNamespace(view=SimpleNamespace(report={'unavailable_validation_only': {}})), None, tmp_path, 0, None)
+    panel.history = [dict(step=10, own=True), dict(step=10, own=False)]
+    panel.forget_last()
+    assert panel.history == [dict(step=10, own=True)]
+    assert json.loads((tmp_path / 'validation_history.json').read_text()) == panel.history
+
+
+def test_an_average_can_pass_where_the_weights_themselves_would_end_the_round():
+    def scores(grasp, spread):
+        return dict(action_error=dict(arm_degrees=2.8, by_command=dict(grasp=dict(arm_degrees=grasp))), **{'panel steady': dict(steady=dict(spread_deg=[1., spread, 9.]))})
+
+    first = scores(2.17, 6.6)
+    assert 'ordinary grasps' in became_worse(first, scores(2.35, 6.6), 1., .12, 1.3)
+    assert became_worse(first, scores(2.20, 8.0), 1., .12, 1.3) is None
+    assert 'spreads' in became_worse(first, scores(2.20, 8.7), 1., .12, 1.3)
 
 
 def test_the_average_follows_the_last_steps_and_leaves_the_model_as_it_was():

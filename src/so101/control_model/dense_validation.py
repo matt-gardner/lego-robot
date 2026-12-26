@@ -145,6 +145,11 @@ class DenseValidationPanel:
             recorded.append(decode_actions(batch['actions'].numpy()[..., :6], last, statistics))
         return np.concatenate(sampled), np.concatenate(recorded)
 
+    def forget_last(self):
+        """Take the last scoring out of the history: it was of other weights than the run's own."""
+        self.history.pop()
+        write(self.out / 'validation_history.json', self.history)
+
     def evaluate(self, policy, config, device, mode, coeffs, step, first_step, samples_seen=None):
         from so101.train_entity_sim import isolated_evaluation, supervised_batch_losses  # Import cycle.
 

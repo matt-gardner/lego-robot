@@ -627,11 +627,14 @@ def train(
     stop_if_worse: float | None = None,
     stop_if_grasps_worse: float | None = None,
     stop_if_unsteady: float | None = None,
+    stop_on_average: bool = False,
 ) -> None:
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
         raise ValueError("corrections_newest is a share of the corrections")
     if learning_rate_fall is not None and (stop_at is None or not validation_from < stop_at or not 0 < learning_rate_fall[1] <= learning_rate_fall[0]):
         raise ValueError("A falling learning rate goes from HIGH to LOW between --validation-from and --stop-at")
+    if stop_on_average and not average_last:
+        raise ValueError("stop_on_average needs average_last")
     if average_last and (average_last < 2 or stop_at is None):
         raise ValueError("An average is over the last steps of a round with an end")
     if hide_past and micro_batch_size < batch_size:
@@ -1016,7 +1019,8 @@ def train(
     box_ramp_start = log.setdefault('box_to_base_start', start_step - 1) if box_to_base else 0
     policy.model.box_to_base = 0.
 
-    def evaluate_view(step, samples_seen):
+    def evaluate_view(step, samples_seen, of_average=False):
+        """``of_average``: the model holds the average of the last steps. Its scores are kept apart, so that the run's own ones stay a series."""
         # On the Mac's GPU each batch size keeps its own working memory, which emptying the cache does not return: score in the size that training uses.
         import so101.control_model.dense_validation as dense_validation
         dense_validation.BATCH = min(dense_validation.BATCH, micro_batch_size)
@@ -1028,6 +1032,11 @@ def train(
         for name, panel in ready_panels.items():
             torch.mps.empty_cache()
             metrics[f'panel {name}'] = panel.evaluate(policy, entity_config, device, depth_mode, (action_coefficient, box_coefficient, offscreen_center_coefficient), dataset.normalization(), batch=min(32, micro_batch_size))
+        if of_average:
+            dense_panel.forget_last()
+            log.setdefault('validation_of_average', []).append(metrics);log['status']='training'
+            atomic_json(output/'sft_training.json',log)
+            return
         log['validation'].append(metrics);log['status']='training'
         save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
             path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
@@ -1253,9 +1262,14 @@ def train(
         if dense_panel is not None and ((step - validation_from) % validation_interval==0 or step in (steps, stop_at)):
             evaluate_view(step, row['samples_seen'])
             own = [m for m in log['validation'] if m['step'] >= validation_from]
+            judged = own[-1]
+            if stop_on_average:
+                with average.in_place():
+                    evaluate_view(step, row['samples_seen'], of_average=True)
+                judged = log['validation_of_average'][-1]
             from so101.short_round import became_worse
-            if len(own) > 1 and (why := became_worse(own[0], own[-1], stop_if_worse, stop_if_grasps_worse, stop_if_unsteady)):
-                log['stopped_because'] = why
+            if len(own) > 1 and (why := became_worse(own[0], judged, stop_if_worse, stop_if_grasps_worse, stop_if_unsteady)):
+                log['stopped_because'] = f'average of the last steps: {why}' if stop_on_average else why
                 print(log['stopped_because'], flush=True)
                 break
     if pile_loader is not None:
@@ -1333,6 +1347,7 @@ def main() -> None:
     parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
     parser.add_argument("--stop-if-grasps-worse", type=float, metavar="DEGREES", help="The same for the ordinary windows of grasps alone")
     parser.add_argument("--stop-if-unsteady", type=float, metavar="TIMES", help="The same once the turn of hands that are turned well already spreads this many times as much as at first; needs a panel of steady turns")
+    parser.add_argument("--stop-on-average", action="store_true", help="The three stop lines judge the average of --average-last instead of the weights themselves; it is scored as well at every validation")
     parser.add_argument("--stop-if-worse", type=float, metavar="DEGREES", help="End, with everything saved, once a validation finds the arm's error on ordinary windows this much above the run's first one")
     parser.add_argument("--image-rate", type=float, default=1e-5, help="Learning rate of the image parts; it falls together with the main one")
     parser.add_argument("--corrections-workers", type=int, default=1, help="Processes that render corrections, beside --render-workers")
@@ -1465,7 +1480,7 @@ def main() -> None:
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
         mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, stop_if_worse=args.stop_if_worse,
-        stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady,
+        stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady, stop_on_average=args.stop_on_average,
     )
 
 
