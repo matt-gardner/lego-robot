@@ -21,7 +21,7 @@ data, sets, out = map(Path, sys.argv[1:4])
 demo_recorder.engine(wheels=data / 'engine')
 arm = planner.Arm(str(data / 'robot' / ROBOT))
 signed = lambda a, b: (b - a + math.pi / 2) % math.pi - math.pi / 2
-leave = {}
+leave, itself = {}, {}
 for name in sys.argv[4:]:
     wrong, group_of, members, turning = [], {}, defaultdict(list), 0
     for path in sorted((sets / name / 'trajectories').glob('*/*/trajectory.json')):
@@ -44,7 +44,7 @@ for name in sys.argv[4:]:
             if half / course[-1] < -.05 and abs(half) >= 2:
                 wrong.append(rid)
     whole = sorted({other for rid in wrong for other in (members[group_of[rid]] if rid in group_of else [rid])})
-    leave[name] = whole
+    leave[name], itself[name] = whole, wrong
     print(f'{name}: {len(wrong)} go the wrong way of {turning} that turn; left out with their groups {len(whole)}', flush=True)
-out.write_text(json.dumps(dict(why=' '.join(__doc__.split('\n\n')[1].split()), leave_out=leave), indent=1))
+out.write_text(json.dumps(dict(why=' '.join(__doc__.split('\n\n')[1].split()), leave_out=leave, wrong_themselves=itself), indent=1))
 print('together', sum(map(len, leave.values())))
