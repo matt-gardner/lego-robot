@@ -60,6 +60,7 @@ STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, .6, (5., 20.)
 HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
 # Moments to close the jaws or let the piece down at once: millimetres off, degrees turned, seconds before the recording does it, share that first stands still, and for how long.
 NOW_MM, NOW_TURN_DEG, NOW_S, STILL, STILL_S = (0., 4.), 4., .2, .5, (.5, 3.)
+BESIDE, BESIDE_UP = .04, .03  # With --around: metres level from a piece's middle, and above the table, within which a hand is down beside it.
 HANG_UP_MM, HANG_OFF_MM, HANG_S, HANG_HIGH_MM = (5., 40.), (0., 10.), (.2, 3.), 30.  # With --hanging: a held piece's height above the table, how far it is off its goal, how long the hand stands there; and above what every fourth one is.
 LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --lowering: how far a piece is off its goal; its height above the table, at least, so much more for each millimetre off, and at most; metres a second that the hand sinks.
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
@@ -626,6 +627,22 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
         listed[first:] = [listed[first + i] for i in rng.permutation(len(listed) - first)]
     if args.near_push or args.mid_stroke:  # The same piece to another goal comes before other pieces, two of which are enough.
         listed = [(min(wanted, 2), rows) for wanted, rows in sorted(listed, key=lambda group: not group[1] or ('own', 'other goal', 'other target').index(group[1][0][3]))]
+    if args.around:
+        listed, number = [], int(hashlib.sha256(state['id'].encode()).hexdigest()[:6], 16)
+        pieces = [i for i in planner.target_order(scene.clouds, 'push', rng) if WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not planner.covered(scene, i)]
+        if args.far:  # On its way: any piece that it is not down beside yet, the recording's own first.
+            pieces = sorted((i for i in pieces if (pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
+        else:  # Down beside a piece, which is the wrong side for at least one of the goals.
+            pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
+            pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
+        for piece in pieces[:8]:
+            for turned in range(6):  # Until all three sides have room.
+                goals = continuation.pushes_around(scene, piece, rng, evenly(number) + turned * math.pi / 9)
+                if len(goals) == 3:
+                    listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
+                    break
+            if listed:
+                break
     room, began = args.answers, time.time()
     for wanted, choices in listed:
         for choice in choices:
@@ -769,6 +786,7 @@ def main():
     parser.add_argument('--skip', type=Path, nargs='+', help='other folders like OUT, which must not grow any more: leave out what they have finished')
     parser.add_argument('--lowering', action='store_true', help='places on the way down, the hand still sinking and the piece 3 to 15 mm off: from recordings with the hand carried aside, or with --attempts every such decision that the sets --unlike have no answer for. Asks for the own goal and others evenly around the piece')
     parser.add_argument('--hanging', action='store_true', help='places whose hand stands still with the piece 5 to 40 mm up over its goal, up to 10 mm off: from recordings stopped there, or with --attempts the decisions where a policy hangs')
+    parser.add_argument('--around', action='store_true', help='one piece of each state is pushed to three goals about 120 degrees apart, so that only the goal tells from which side to come: with --far a piece ahead, with --near-push or --attempts one that the hand is down beside')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
     args = parser.parse_args()

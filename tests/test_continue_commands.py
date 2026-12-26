@@ -90,6 +90,19 @@ def asked(holding=False, own=('push', 0, [.2, -.03])):
     return driver.variants(own, pile, [5000] * 4 + [0] + [5000] * 2, rays, holding, driver.COMMANDS, np.random.default_rng(0))
 
 
+def test_goals_all_round_a_piece_lie_on_three_sides():
+    pile, rng, full = scene(), np.random.default_rng(1), 0
+    for piece in range(4):
+        for first in np.arange(0, 6, .5):
+            goals = driver.continuation.pushes_around(pile, piece, rng, first)
+            if len(goals) == 3:
+                full += 1
+                ways = [np.arctan2(*(np.array(goal) - pile.centre(piece)[:2])[::-1]) for goal in goals]
+                apart = [abs((a - b + np.pi) % (2 * np.pi) - np.pi) for a, b in ((ways[0], ways[1]), (ways[1], ways[2]), (ways[0], ways[2]))]
+                assert min(apart) > np.radians(79)
+    assert full
+
+
 def test_one_state_is_asked_about_other_goals_pieces_and_commands():
     groups = asked()
     assert groups[0] == (1, [('push', 0, [.2, -.03], 'own')])

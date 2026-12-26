@@ -730,6 +730,20 @@ def places_free(scene, target, purpose, rng, count, apart_from=None):
     return [goal.tolist() for goal in found]
 
 
+def pushes_around(scene, target, rng, first):
+    """Three goals for pushing ``target``, about 120 degrees apart as seen from it, the first about at the angle ``first``. Fewer where one side has no room."""
+    cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
+    tree, found = cKDTree(others[:, :2]), []
+    for turn in range(3):
+        for tries in range(200):
+            a, way = first + turn * 2 * math.pi / 3 + rng.uniform(-.35, .35), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR)
+            goal = centre + way * np.array([math.cos(a), math.sin(a)])
+            if .15 <= np.linalg.norm(goal) <= .25 and abs(math.atan2(goal[1], goal[0])) < planner.AZIMUTH and tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP:
+                found.append(goal.tolist())
+                break
+    return found
+
+
 COMMANDS = dict(view=views, place=places, push=pushes, grasp=grasps)
 
 
