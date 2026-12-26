@@ -11,6 +11,7 @@ import pickle
 import random
 import time
 from contextlib import contextmanager
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -147,7 +148,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
                           "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
-                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None}
+                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None, "seen_command": None, "goal_mask_weight": 0.}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -437,6 +438,17 @@ def supervised_batch_losses(
     ), input_entity_mask, obstacle_slots
 
 
+def box_targets(batch, tracking, device):
+    """``(shape known, "there" known, there)`` for each step and entity: which sizes and which yes or no the predictor is taught.
+
+    For a seen command that is whether there is a box in the picture, known at some steps only, and the box where there is one."""
+    if 'future_box_known' not in batch:
+        seen = batch['future_visibility'].to(device)
+        return tracking & (batch.get('future_shape_valid', batch['future_visibility']).to(device) > .5), tracking, seen
+    known, there = tracking & (batch['future_box_known'].to(device) > .5), batch['future_box'][..., -1].to(device)
+    return known & (there > .5), known, there
+
+
 def supervised_loss_normalizers(batch, input_entity_mask, device):
     valid = ~batch["action_is_pad"].to(device)
     tracking = valid[:, :, None] & input_entity_mask[:, None, :]
@@ -444,7 +456,7 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
         raise ValueError("Full supervised batch has no valid entity-tracking targets")
     visible = tracking & (batch["future_visibility"].to(device) > .5)
     centers = tracking & (batch["future_center_valid"].to(device) > .5)
-    shape_known = tracking & (batch.get('future_shape_valid',batch['future_visibility']).to(device) > .5)
+    shape_known, there_known, _ = box_targets(batch, tracking, device)
     weights = torch.linspace(1, 2, batch["future_box"].shape[1], device=device)
     weights = weights / weights.mean()
     return {
@@ -454,8 +466,9 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
         "offscreen_center": (weights[None, :, None] * (centers & ~visible)).sum().clamp_min(1),
         "shape": (weights[None, :, None] * shape_known).sum().clamp_min(1),
         "depth": (tracking & (batch["future_depth_valid"].to(device) > .5)).sum().clamp_min(1),
-        "visibility": tracking.sum(),
+        "visibility": there_known.sum().clamp_min(1),
         "pictures": len(valid),
+        **({"goals": batch["has_goal"].to(device).sum().clamp_min(1)} if "has_goal" in batch else {}),
     }
 
 
@@ -476,14 +489,15 @@ def supervised_loss_terms(
     padding_loss = (unused * action_mask).sum() / steps
     future_visibility = batch["future_visibility"].to(device)
     tracking_mask = valid_steps[:, :, None] & input_entity_mask[:, None, :]
-    shape_valid_mask = tracking_mask & (batch.get('future_shape_valid',batch['future_visibility']).to(device) > .5)
+    shape_valid_mask, there_mask, there = box_targets(batch, tracking_mask, device)
     center_valid_mask = tracking_mask & (batch["future_center_valid"].to(device) > .5)
     visible_center_mask = center_valid_mask & (future_visibility > .5)
     offscreen_center_mask = center_valid_mask & (future_visibility <= .5)
     future_box = batch["future_box"].to(device)
     step_weights = torch.linspace(1, 2, predicted_box.shape[1], device=device)
     step_weights = step_weights / step_weights.mean()
-    centre = [0, 1, 5] if predicted_box.shape[-1] > 5 else [0, 1]  # A direction has a third part.
+    # A seen command: direction, then the box. ``sight``: a direction has a third part, after the size.
+    centre, shape = ([0, 1, 2], slice(3, 7)) if 'future_box_known' in batch else ([0, 1, 5] if predicted_box.shape[-1] > 5 else [0, 1], slice(2, 5))
     center_errors = F.smooth_l1_loss(
         predicted_box[..., centre], future_box[..., centre], beta=.02, reduction="none"
     ).mean(dim=-1)
@@ -499,13 +513,13 @@ def supervised_loss_terms(
     offscreen_center_loss = weighted_center_loss(offscreen_center_mask, "offscreen_center")
     if shape_valid_mask.any():
         shape_errors = F.smooth_l1_loss(
-            predicted_box[..., 2:5], future_box[..., 2:5], beta=.02, reduction="none"
+            predicted_box[..., shape], future_box[..., shape], beta=.02, reduction="none"
         ).mean(dim=-1)
         weights = step_weights[None, :, None] * shape_valid_mask
         denominator = weights.sum().clamp_min(1) if normalizers is None else normalizers["shape"]
         shape_loss = (shape_errors * weights).sum() / denominator
     else:
-        shape_loss = predicted_box[..., 2:5].sum() * 0
+        shape_loss = predicted_box[..., shape].sum() * 0
     box_loss = (
         2 * visible_center_loss
         + 2 * offscreen_center_coefficient * offscreen_center_loss + shape_loss
@@ -521,9 +535,9 @@ def supervised_loss_terms(
             depth_loss = depth_loss / normalizers["depth"]
     else:
         depth_loss = predicted_log_depth.sum() * 0
-    if tracking_mask.any() or normalizers is None:
+    if there_mask.any() or normalizers is None and 'future_box_known' not in batch:
         visibility_loss = F.binary_cross_entropy_with_logits(
-            visibility_logits[tracking_mask], future_visibility[tracking_mask],
+            visibility_logits[there_mask], there[there_mask],
             reduction="mean" if normalizers is None else "sum",
         )
         if normalizers is not None:
@@ -538,6 +552,11 @@ def supervised_loss_terms(
         errors, counts = mask_losses(mask_logits[0].float(), mask_target(shown)), picture_weights(shown, depth[3] if len(depth) > 3 else 1.)
         parts["mask_loss"] = (errors * counts).sum() / (counts.sum() if normalizers is None else normalizers["pictures"])
         loss = loss + depth[2] * parts["mask_loss"]
+        if len(mask_logits) > 1:  # Of the goal's spot, for the windows that have one; covered, it is an empty mask.
+            goals = batch["has_goal"].to(device).float()
+            missed = mask_losses(mask_logits[1].float(), mask_target(batch["goal_mask"].to(device)))
+            parts["goal_mask_loss"] = (missed * goals).sum() / (goals.sum().clamp_min(1) if normalizers is None else normalizers["goals"])
+            loss = loss + (depth[4] if len(depth) > 4 else 0.) * parts["goal_mask_loss"]
     return {
         "loss": loss, "action_loss": action_loss, "padding_loss": padding_loss, "box_loss": box_loss,
         "depth_loss": depth_loss, "visibility_loss": visibility_loss, **parts,
@@ -648,7 +667,11 @@ def train(
     stop_if_grasps_worse: float | None = None,
     stop_if_unsteady: float | None = None,
     stop_on_average: bool = False,
+    seen_command: dict | None = None,
+    goal_mask_weight: float = 0.,
 ) -> None:
+    if goal_mask_weight < 0 or goal_mask_weight and (not mask_weight or seen_command is None):
+        raise ValueError("goal_mask_weight needs a mask_weight and a seen_command")
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
         raise ValueError("corrections_newest is a share of the corrections")
     if learning_rate_fall is not None and (stop_at is None or not validation_from < stop_at or not 0 < learning_rate_fall[1] <= learning_rate_fall[0]):
@@ -661,7 +684,7 @@ def train(
         raise ValueError("The past cannot be hidden in micro-batches")
     if not (depth_beta > 0 and depth_weight >= 0):
         raise ValueError("depth_beta is above 0, depth_weight at least 0")
-    if mask_weight < 0 or mask_to_base < 0 or (mask_to_images or 0) < 0 or mask_rate <= 0 or mask_far <= 0 or (mask_to_base or mask_far != 1) and not mask_weight:
+    if mask_weight < 0 or mask_to_base < 0 or (mask_to_images or 0) < 0 or mask_rate <= 0 or mask_far < 0 or (mask_to_base or mask_far != 1) and not mask_weight:
         raise ValueError("mask_weight and mask_to_base are at least 0, and mask_to_base needs a weight")
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
@@ -754,6 +777,9 @@ def train(
         from so101.control_model.rolling_resident import Snapshot
         dense_identity,staged_normalization=dataset_identity(view),view.report['normalization']
         dense_provider=DenseProvider(graph_reuse=True,simulated_command=True,partial_future_geometry=True,signed_geometry=True,renderer={'samples':render_samples})
+        if seen_command is not None:
+            from so101.control_model.seen_command import Errors
+            seen_errors,dense_provider.seen=Errors(**seen_command),Errors()  # Held-out windows are told the truth, so that scores of runs with other errors compare.
     elif not benchmark_only_allow_unadmitted:
         require_training_admission(catalog)
     if not set(excluded).issubset(catalog):
@@ -793,13 +819,15 @@ def train(
         if missing := parts.keys() - resume_state["log"].get("model_parts", {}).keys():
             raise ValueError(f"The checkpoint lacks {sorted(missing)}; stage_rolling_continuation.py can add them")
         parts = resume_state["log"].get("model_parts", {})
-    if box_sights and view is None:
-        raise ValueError("Only an SFT view has the geometry for box_sights")
+    if (box_sights or seen_command is not None) and view is None:
+        raise ValueError("Only an SFT view has the geometry for box_sights or a seen_command")
+    if resume_state is not None and (resume_state["log"].get("seen_command") is None) != (seen_command is None):
+        raise ValueError("The checkpoint is told the command differently; stage_rolling_continuation.py --seen-command can change it")
     if resume_state is not None and resume_state["log"].get("box_sights", False) != box_sights:
         raise ValueError("The checkpoint describes boxes differently; stage_rolling_continuation.py --box-sights can change it")
     if resume_state is not None and (opened := resume_state.get("image_parts")) is not None and opened["layers"] != image_layers:
         raise ValueError("The checkpoint has trained image parts; continue with the same --image-layers")
-    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion, box_sights=box_sights, image_layers=image_layers, **parts)
+    entity_config = EntityModelConfig(history_steps=history_steps, depth_input=depth_mode != "blind", current_rgb_only=view is not None, motion_inputs=motion, box_sights=box_sights, seen_command=seen_command is not None, image_layers=image_layers, **parts)
     source_checkpoint = pretrained
     normalization = staged_normalization
     if resume is None:
@@ -838,7 +866,7 @@ def train(
         phase_prompts,
         excluded,
         storage_path=episode_storage,
-        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':True, 'box_sights': box_sights} if dense_provider is not None else {}),
+        **({'wrist_rgb_provider': dense_provider, 'current_rgb_only':True, 'box_sights': box_sights, 'seen_command': None if seen_command is None else seen_errors} if dense_provider is not None else {}),
     )
     output.mkdir(parents=True, exist_ok=True)
     if training_state is None:
@@ -847,10 +875,10 @@ def train(
     if image_layers is not None:  # Before the main optimizer, which must not know them: its saved entries follow the other weights.
         from so101.control_model.image_parts import ImageTraining
         images = ImageTraining(policy, image_layers, image_rate, (resume_state or {}).get("image_parts"), image_warmup)
-    masks = MaskTraining(policy, mask_rate, (resume_state or {}).get("mask_head")) if mask_weight else None
+    masks = MaskTraining(policy, mask_rate, (resume_state or {}).get("mask_head"), goal=goal_mask_weight > 0) if mask_weight else None
     dataset.target_mask = masks is not None  # The renderer then sends the told piece's pixels with every picture.
     apart = {name for part in (images, masks) if part is not None for name in part.own}
-    losses_wanted = (depth_beta, depth_weight, *((mask_weight, mask_far) if masks is not None else ()))
+    losses_wanted = (depth_beta, depth_weight, *((mask_weight, mask_far, *((goal_mask_weight,) if goal_mask_weight else ())) if masks is not None else ()))
     parameters = [parameter for name, parameter in policy.named_parameters() if parameter.requires_grad and name not in apart]
     optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=1e-10)
     start_step = 1
@@ -903,6 +931,9 @@ def train(
         log["run_config"]["motion_inputs"] = motion_inputs
     if box_sights:
         log["box_sights"] = log["run_config"]["box_sights"] = True
+    if seen_command is not None:
+        log["seen_command"] = log["run_config"]["seen_command"] = asdict(seen_errors)
+        log["run_config"]["goal_mask_weight"] = goal_mask_weight
     if parts:
         log["model_parts"] = parts
     if benchmark_only_allow_unadmitted:
@@ -1035,7 +1066,7 @@ def train(
     if view is not None:
         assert log['pile_consumed_cursor']==sum(r['batch_size'] for r in log['steps']) and len(log['steps'])==start_step-1
         segment_example_start=log['pile_consumed_cursor']
-        make_ds=lambda root: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights)
+        make_ds=lambda root,errors=None: EntityTrajectoryDataset(root,policy.config.chunk_size,history_steps,entity_config.max_entities,normalization=normalization,excluded_sources=excluded,wrist_rgb_provider=dense_provider,current_rgb_only=True,box_sights=box_sights,seen_command=None if seen_command is None else errors or seen_errors)
         pile_loader=NativeRolling(snap,dataset,log,make_ds,workers=render_workers,renderer={'samples':render_samples},off_path=off_path,restart_bytes=round(renderer_restart_gb*1e9) if renderer_restart_gb else None)
         atexit.register(pile_loader.close)
     corrected = None
@@ -1050,7 +1081,7 @@ def train(
     targets_panel = None
     if same_state is not None:
         from so101.same_state import SameState
-        targets_panel = SameState(same_state, make_ds, seed=validation_seed, renderer={'samples': render_samples})
+        targets_panel = SameState(same_state, make_ds if seen_command is None else lambda root: make_ds(root, Errors()), seed=validation_seed, renderer={'samples': render_samples})
     ready_panels = {}
     for item in panels:  # Rendered beforehand by scripts/render_panel.py, so they cost the run no time to begin.
         name, _, file = item.partition('=')
@@ -1370,6 +1401,9 @@ def main() -> None:
                         choices=("constant", "triangular", "warmup-constant"), default="constant")
     parser.add_argument("--motion-inputs", choices=MOTION_KINDS, default="off",
                         help="Also give the model the arm's joint changes, or those and its gap to the last target, in useful units")
+    parser.add_argument("--seen-command", type=json.loads, metavar="ERRORS", help="Tell the policy piece and goal as a real robot could know them, see control_model/seen_command.py: a direction, and a box in the picture while in view. "
+                                                                                  "ERRORS is a JSON object with the values of Errors to train with, {} for none")
+    parser.add_argument("--goal-mask-weight", type=float, default=0., help="With both: also predict which pixels show the goal's marked spot, with this weight in the loss")
     parser.add_argument("--box-sights", action="store_true",
                         help="Describe the piece and goal by direction and apparent size, known everywhere, instead of a box in the image plane")
     parser.add_argument("--off-path", type=float, default=0.,
@@ -1531,7 +1565,7 @@ def main() -> None:
         args.full_state_checkpoint,
         args.benchmark_only_allow_unadmitted,
         dense_segment_seconds=args.dense_segment_seconds, checkpoint_seconds=args.checkpoint_seconds,
-        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, off_path=args.off_path,
+        render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, seen_command=args.seen_command, goal_mask_weight=args.goal_mask_weight, off_path=args.off_path,
         box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,

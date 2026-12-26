@@ -5,6 +5,8 @@ from torch.utils.data import default_collate
 
 from so101.control_model.dense_wrist_provider import DenseProvider
 from so101.control_model.live_amodal import LiveAmodal
+from so101.control_model.seen_command import JAW, SIZE, Belief, Errors
+from so101.control_model.seen_scene import SeenCommand, believe, wrist_rig
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.sft_view import HORIZON
 from so101.trajectory_data import command_roles, decode_actions, decode_joints, encode_joints
@@ -30,6 +32,7 @@ class LiveScene:
 class LiveProvider(DenseProvider):
     """The training renderer, pointed at a ``LiveScene`` instead of a file."""
 
+    belief = attempt = None  # For a seen command: what the robot knows by now, and what the errors of this attempt follow from.
     noise_frame = None  # Set it where the scene holds only the newest state, so that the renderer's noise still changes.
 
     def __init__(self, live, renderer=None):
@@ -49,6 +52,10 @@ class LiveProvider(DenseProvider):
         # The rows after the newest observation repeat it, so its labels are theirs. The GPU traces meanwhile.
         self.start(rows[index])
         self._prepare_labels(source, episode, rows, index, index, False, False, 0.)
+        if self.seen is not None:
+            frame, roles = rows[index]['source_frame'], len(rows[index]['command_roles'])
+            told = SeenCommand(self.scene, self.amodal.middle, self.belief.closed).now(frame, self.belief, self.attempt, self.seen, self.noise_frame)
+            rows[index].update(seen_now=told, seen_future=np.zeros((HORIZON, roles, SIZE)), seen_known=np.zeros((HORIZON, roles)))  # A live window has nothing to predict.
         found = {key: value for key, value in rows[index].items() if key.startswith(('amodal_', 'command_'))}
         for row in rows[index + 1:end + 1]:
             if row['source_frame'] != rows[index]['source_frame']:
@@ -59,7 +66,8 @@ class LiveProvider(DenseProvider):
 class LivePolicy:
     """Feed it observations as they are measured; ``targets`` gives the next joint targets in radians."""
 
-    def __init__(self, loaded, trajectory, device='mps', seed=0, renderer=None, provider=None):
+    def __init__(self, loaded, trajectory, device='mps', seed=0, renderer=None, provider=None, errors=Errors()):
+        """``errors``: how far what the policy is told is from the truth, for one that gets a seen command."""
         self.policy, self.config, self.normalization = loaded
         self.limits, self.device, self.seed, self.calls = trajectory.joint_limits, device, seed, 0
         self.live = LiveScene(trajectory)
@@ -77,9 +85,17 @@ class LivePolicy:
             offset_std=None if offsets is None else np.asarray(offsets, np.float32), dense_live=True, current_rgb_only=True, phase_prompts=False, storage=None,
             box_sights=self.config.box_sights, horizon=HORIZON, history_steps=self.config.history_steps, max_entities=self.config.max_entities,
             wrist_rgb_provider=provider or LiveProvider(self.live, renderer), episodes=[(name, episode, None)], samples=[(0, 0)])
+        self.belief = None
+        if self.config.seen_command:
+            self.belief, self.target = Belief(float(self.limits[JAW, 0]), errors), command['target_index']
+            self.dataset.seen_command = errors
+            self.dataset.wrist_rgb_provider.__dict__.update(seen=errors, belief=self.belief, attempt=str(seed))
 
     def observe(self, joints, arm_poses, body_poses, previous_applied, time_s=None):
         self.live.add(np.asarray(body_poses), np.asarray(arm_poses))
+        if self.belief is not None:
+            rig, jaw, told = wrist_rig(), np.asarray(joints)[:, JAW], np.asarray(previous_applied)[:, JAW]
+            believe(self.belief, np.asarray(body_poses)[:, self.target], np.asarray(arm_poses)[:, rig['link']], rig, jaw, np.where(np.isfinite(told), told, jaw))
         states = encode_joints(joints, self.limits)
         for i, state in enumerate(states):
             known = np.isfinite(previous_applied[i]).all()

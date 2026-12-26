@@ -473,12 +473,13 @@ class CorrectionBatches:
             from so101.control_model.dense_render_pool import DenseRenderPool
 
             pool = DenseRenderPool(nslots=workers, catalog=self.snapshot.root, renderer=renderer, restart_bytes=restart_bytes)
-        self.pool, self.workers, self.count = pool, workers, 0
+        self.pool, self.workers, self.count, self.batches = pool, workers, 0, 0
         self.bridge = DatasetBridge(dataset, pool)
         self.bridge.catalog = str(self.snapshot.root)
 
     def packets(self, keys):
         """One rendered packet per window, in the given order."""
+        self.batches += 1
         found, waiting = {}, list(enumerate(keys))[::-1]
         busy = {}
         while waiting or busy:
@@ -486,7 +487,7 @@ class CorrectionBatches:
                 if slot not in busy and waiting:
                     place, key = waiting.pop()
                     self.count += 1
-                    self.bridge.submit(slot, self.count, self.index[key], self.snapshot.data[key][0], self.count & 0xffffffff)
+                    self.bridge.submit(slot, self.count, self.index[key], self.snapshot.data[key][0], self.count & 0xffffffff, attempt=f'{self.batches}:{self.windows.state_of.get(key, key.split(":")[0])}')  # Windows of one state are told the same.
                     busy[slot] = place
             for slot, place in list(busy.items()):
                 if len(busy) == 1 or self.pool.poll_ready(slot):

@@ -1,5 +1,6 @@
 """Prepare a NEW managed output that continues a stopped run on the current SFT view. Launches nothing."""
 import argparse
+from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import subprocess
 from so101.control_model.files import read, sha, write
 from so101.control_model.rolling_native_admission import identity
 from so101.control_model.rolling_resident import digest
+from so101.control_model.seen_command import Errors
 from so101.sft_view import SftView, current, motion_statistics, same_normalization
 
 NEW_WEIGHT = 'model.history_motion_extra.weight'
@@ -56,6 +58,32 @@ def use_box_sights(state):
         slots[name].update(exp_avg=first, exp_avg_sq=second)
     state['model'].update(sights_from_boxes(state['model']))
     state['log']['box_sights'] = state['log']['run_config']['box_sights'] = True
+
+
+def use_seen_command(state, errors):
+    """Let a saved training state that uses ``box_sights`` continue with what a real robot can be told, see ``seen_command``.
+
+    Weights and AdamW's moments of the input and output tensors that change are carried over as far as they mean the same;
+    the learned "no box" state comes last, as in the model. The average of a finished round no longer fits and is dropped.
+    """
+    from so101.control_model.modeling_entity_smolvla import seen_from_sights, seen_moments
+
+    if not state['log'].get('box_sights') or state['log'].get('seen_command') is not None:
+        raise ValueError('only a state that uses box_sights can change to a seen command')
+    group, = state['optimizer']['param_groups']
+    names, slots = list(state['model']), state['optimizer']['state']
+    if group['params'] != list(range(len(names))) or len(slots) != len(names):
+        raise ValueError('optimizer entries do not follow the saved weights')
+    weights, moments = seen_from_sights(state['model']), seen_moments({name: slots[i] for i, name in enumerate(names)})
+    slots[len(names)] = {name: value.clone() for name, value in slots[0].items()}
+    group['params'].append(len(names))
+    state['model'].update(weights)
+    for i, name in enumerate(state['model']):
+        if name in moments:
+            slots[i].update(exp_avg=moments[name][0], exp_avg_sq=moments[name][1])
+    del state['log']['box_sights'], state['log']['run_config']['box_sights']
+    state['log']['seen_command'] = state['log']['run_config']['seen_command'] = asdict(errors)
+    state.pop('average', None)
 
 
 def add_model_parts(state, role_only=False, hideable_past=False, seed=0):
@@ -124,6 +152,9 @@ def main():
                         help='give the model scaled motion inputs from here on; they start at zero, so its first predictions are unchanged')
     parser.add_argument('--box-sights', action='store_true',
                         help='describe piece and goal by direction and apparent size from here on, instead of image-plane boxes')
+    parser.add_argument('--seen-command', type=lambda text: Errors(**json.loads(text)), metavar='ERRORS',
+                        help='from here on tell the policy piece and goal as a real robot could know them, with these errors as JSON, {} for none; the first time this converts the weights')
+    parser.add_argument('--goal-mask-weight', type=float, help="also predict the goal's marked spot from here on, with this weight in the loss")
     parser.add_argument('--off-path', type=float, metavar='CHANCE',
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--depth-beta', type=float, help='error in log depth beyond which the depth loss is linear, from here on')
@@ -177,7 +208,7 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.new_recordings and not args.box_sights and not args.box_to_base and not args.hide_past and not args.open_prefix:
+    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.new_recordings and not args.box_sights and args.seen_command is None and not args.box_to_base and not args.hide_past and not args.open_prefix:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
@@ -195,6 +226,10 @@ def main():
         if args.box_sights:
             use_box_sights(state)
             receipt['box_sights_from'] = receipt['changed_from']
+        if args.seen_command is not None:
+            if state['log'].get('seen_command') is None:
+                use_seen_command(state, args.seen_command)
+                receipt['seen_command_from'] = receipt['changed_from']
         if args.open_prefix:
             state['log'].setdefault('model_parts', {})['open_prefix'] = True  # Another mask, no new weights; optimizer and weights stay.
         if args.box_to_base or args.hide_past:
@@ -224,6 +259,8 @@ def main():
         argv[argv.index(flag) + 1] = str(value)
     if args.add_motion_inputs != 'off':
         argv += ['--motion-inputs', args.add_motion_inputs]
+    if args.seen_command is not None and '--box-sights' in argv:
+        argv.remove('--box-sights')
     if args.box_sights:
         argv.append('--box-sights')
     if args.off_path is not None:
@@ -239,7 +276,7 @@ def main():
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     if args.corrections_turned is not None:
         settings['--corrections-turned'] = str(args.corrections_turned)
-    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--mask-weight': args.mask_weight, '--mask-to-base': args.mask_to_base, '--mask-rate': args.mask_rate, '--mask-far': args.mask_far, '--mask-to-images': args.mask_to_images, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
+    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--mask-weight': args.mask_weight, '--mask-to-base': args.mask_to_base, '--mask-rate': args.mask_rate, '--mask-far': args.mask_far, '--mask-to-images': args.mask_to_images, '--seen-command': None if args.seen_command is None else json.dumps(asdict(args.seen_command)), '--goal-mask-weight': args.goal_mask_weight, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--average-last': args.average_last,
                      '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
     if args.panels:
         argv += ['--panels', *args.panels]

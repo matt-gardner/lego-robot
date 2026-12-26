@@ -6,10 +6,13 @@ import numpy as np
 import psutil
 from so101.control_model.dense_wrist import LiveWristScene
 from so101.control_model.live_amodal import LiveAmodal
+from so101.control_model.seen_command import Errors
+from so101.control_model.seen_scene import SeenCommand, jaws_of
 from so101.trajectory_data import load_trajectory
 
 class DenseProvider:
     variant='metal_ad_rgb'
+    seen=None  # ``Errors``: also describe each window's piece and goal as ``seen_command`` does, with these errors.
     def __init__(self, *, graph_reuse=False, simulated_command=False, partial_future_geometry=False,signed_geometry=False,renderer=None):
         self.renderer=renderer or {}
         self.key=None;self.scene=None;self.current=None;self.images=[];self.last=None
@@ -34,8 +37,18 @@ class DenseProvider:
             self.scene=self.scene_type(trajectory,**self.renderer);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
             if self.simulated_command:
                 self.amodal=LiveAmodal(self.scene)
+            self.jaws=jaws_of(trajectory),float(trajectory.joint_limits[5,0])
         scene_seconds=time.monotonic()-started if scene_changed else 0.
         self._prepare_labels(source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds)
+        if self.seen is not None:
+            self.describe(rows,index,end,*self.jaws,seed=key,errors=self.seen)
+
+    def describe(self,rows,index,end,jaws,closed,*,seed,errors=Errors()):
+        """What the policy is told in this window, and what there is to predict; into its first row. The scene must show the recording's states up to the window's end."""
+        command=SeenCommand(self.scene,self.amodal.middle,closed); frame=rows[index]['source_frame']
+        future,known=command.later([r['source_frame'] for r in rows[index+1:end+1]],errors.least_px)
+        rows[index].update(seen_now=command.now(frame,command.belief(frame,jaws,errors),seed,errors),seen_future=future,seen_known=known)
+        return command
 
     def _prepare_labels(self,source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds,*,previous_window=None):
         key=episode['recording_sha256']

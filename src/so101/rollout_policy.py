@@ -24,11 +24,12 @@ NEEDED = ('images', 'history_state', 'history_action', 'actions', 'entity_box', 
 class World:
     """One recording's pile and command, shown in whatever state it is told. Lives in a render worker."""
 
-    def __init__(self, folder, config, normalization, renderer):
+    def __init__(self, folder, config, normalization, renderer, errors=None):
         from so101.control_model.live_policy import LivePolicy
+        from so101.control_model.seen_command import Errors
         from so101.trajectory_data import load_trajectory
 
-        self.view = LivePolicy((None, config, normalization), load_trajectory(folder), renderer=renderer)
+        self.view = LivePolicy((None, config, normalization), load_trajectory(folder), renderer=renderer, errors=errors or Errors())
         self.provider = self.view.dataset.wrist_rgb_provider
         self.provider.queue_uint8 = True
         self.pile = self.view.live.doc['pile_sha256']
@@ -43,9 +44,16 @@ class World:
             del renderer.kept[key]
         return True
 
-    def look(self, frame, seed, joints, previous_applied, arm_poses, body_poses):
-        """The model's inputs for this moment. ``frame`` only picks the renderer's noise, as in training."""
+    def look(self, frame, seed, joints, previous_applied, arm_poses, body_poses, belief=None, attempt=None):
+        """The model's inputs for this moment. ``frame`` only picks the renderer's noise, as in training.
+
+        For a policy with a seen command also ``belief``, the robot's own after everything it has observed, and ``attempt``, from which the
+        episode's fixed errors follow. Only the newest state is known here, so a box is never older than that."""
         view = self.view
+        if view.belief is not None:
+            if belief is None:
+                raise ValueError('a policy with a seen command needs what the robot knows by now')
+            self.provider.__dict__.update(belief=belief, attempt=attempt)
         view.live.channels = dict(body_poses_xyz_wxyz=np.asarray(body_poses)[-1:], arm_poses_xyz_wxyz=np.asarray(arm_poses)[-1:])
         view.rows, view.seed, view.calls = [], seed, 0
         for state, applied in zip(encode_joints(joints, view.limits), encode_joints(previous_applied, view.limits), strict=True):
@@ -76,8 +84,8 @@ class Worlds:
         return self.open[folder]
 
 
-def _render(number, jobs, done, config, normalization, renderer, kept):
-    worlds = Worlds(lambda folder: World(folder, config, normalization, renderer), kept)
+def _render(number, jobs, done, config, normalization, renderer, kept, errors=None):
+    worlds = Worlds(lambda folder: World(folder, config, normalization, renderer, errors), kept)
     while (job := jobs.get()) is not None:
         key, folder, look, running = job
         began = time.perf_counter()
@@ -89,12 +97,15 @@ def _render(number, jobs, done, config, normalization, renderer, kept):
 
 
 class Renders:
-    def __init__(self, workers, config, normalization, renderer=None, kept=KEPT_WORLDS):
+    def __init__(self, workers, config, normalization, renderer=None, kept=KEPT_WORLDS, errors=None):
+        """``errors``: ``seen_command.Errors`` of what a policy with a seen command is told; none without it."""
+        self.errors = errors if getattr(config, 'seen_command', False) else None
+        self.tells = getattr(config, 'seen_command', False)
         context = multiprocessing.get_context('spawn')
         self.done, self.jobs, self.home = context.Queue(), [context.Queue() for _ in range(workers)], {}
         self.busy, self.pending = 0., 0
         self.shows, self.counts, self.reported = {}, {}, (0, 0)  # What each slot shows now; what each worker said about its worlds.
-        self.processes = [context.Process(target=_render, args=(number, jobs, self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept), daemon=True)
+        self.processes = [context.Process(target=_render, args=(number, jobs, self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept, errors), daemon=True)
                           for number, jobs in enumerate(self.jobs)]
         for process in self.processes:
             process.start()
@@ -259,6 +270,20 @@ class Known:
     limits: np.ndarray
 
 
+def known_by_now(beliefs, episode, arrays, limits, errors=None):
+    """A copy of what the robot of this episode knows after the observations that came with ``arrays``; ``beliefs`` keeps it for the next ones."""
+    from copy import copy
+
+    from so101.control_model.seen_command import JAW, Belief, Errors
+    from so101.control_model.seen_scene import believe, wrist_rig
+
+    if 'since_joints' not in arrays:
+        raise ValueError('this episode server does not send every observation; it is too old for a seen command')
+    belief, rig = beliefs.setdefault(episode.name, Belief(float(limits[JAW, 0]), errors or Errors())), wrist_rig()
+    jaw, told = arrays['since_joints'][:, JAW], arrays['since_applied'][:, JAW]
+    return copy(believe(belief, arrays['since_piece'], arrays['since_arm'][:, rig['link']], rig, jaw, np.where(np.isfinite(told), told, jaw)))
+
+
 def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900.):
     """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
 
@@ -267,7 +292,7 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
     """
     import torch
 
-    waiting, running, reserved, rendered = list(episodes)[::-1], {}, {}, []
+    waiting, running, reserved, rendered, beliefs = list(episodes)[::-1], {}, {}, [], {}
     clock = dict(render_wait=0., decide=0., decisions=0, batches=0)
     slots = [(client, slot) for client, info in clients for slot in range(info['slots'])]
 
@@ -292,6 +317,7 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                     raise RuntimeError(f'{episode.name}, then {reserved.get(place)}: {info["refused"]}')
                 if 'ended' in info:
                     episode.outcome = info['ended']
+                    beliefs.pop(episode.name, None)
                     if episode.decisions and 'final_time_s' in arrays:  # The last chunk may not have run to its end.
                         done = round((float(arrays['final_time_s'][-1]) - episode.decisions[-1]['time_s']) * 30) + 1
                         episode.decisions[-1]['rows'] = int(np.clip(done, 1, ROWS))
@@ -307,8 +333,10 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                 frame, start = round(float(arrays['time_s'][-1]) * 30), known[episode.start]
                 seed = int(np.random.SeedSequence([episode.seed, len(episode.decisions)]).generate_state(1)[0]) & 0x7fffffff
                 episode.decisions.append(dict(time_s=float(arrays['time_s'][-1]), rows=ROWS, applied=arrays['previous_applied'][-1], seed=seed))
-                renders.ask(slots.index(place), start.folder, dict(frame=frame, seed=seed, joints=arrays['joints'], previous_applied=arrays['previous_applied'],
-                                                      arm_poses=arrays['arm_poses'], body_poses=arrays['body_poses']))
+                look = dict(frame=frame, seed=seed, joints=arrays['joints'], previous_applied=arrays['previous_applied'], arm_poses=arrays['arm_poses'], body_poses=arrays['body_poses'])
+                if getattr(renders, 'tells', False):
+                    look.update(belief=known_by_now(beliefs, episode, arrays, start.limits, renders.errors), attempt=f'{episode.seed}:{episode.name}')
+                renders.ask(slots.index(place), start.folder, look)
         began = time.perf_counter()
         fresh = [(slots[number], sample) for number, sample in renders.ready(patience)]  # Workers return copies, so keys are plain numbers.
         if fresh and not rendered:

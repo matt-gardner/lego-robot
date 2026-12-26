@@ -12,6 +12,8 @@ from so101.wrist_renderer import SAMPLES
 from .dense_render_request import Admission, digest, file_digest, stamp, topology
 from .dense_wrist_provider import DenseProvider
 from .live_amodal import LiveAmodal
+from .seen_command import Errors
+from .seen_scene import jaws_of
 
 
 def off_path_window(scene, trajectory, frame, seed):
@@ -113,6 +115,11 @@ class Owner:
         if reuse:
             self.label_window = {(r['source_frame'],r['tick'],tuple(r['command_roles'])):deepcopy(r) for r in rows}
         self.label_key = scope if reuse else None
+        spot = None
+        if request.get('seen') is not None:  # The scene shows the arm where the picture does, shifted or not.
+            command = p.describe(rows, 0, 50, jaws_of(trajectory), float(trajectory.joint_limits[5, 0]), seed=request['seen']['attempt'], errors=Errors(**request['seen']['errors']))
+            if request.get('target_mask') and (shown := command.spot(rows[0]['source_frame'])) is not None:
+                spot = np.packbits(shown).tobytes()
         p.last['sample_index'] = request['offset']
         rgb_begin = time.monotonic()
         rgb = p(source,rows[0])
@@ -122,7 +129,7 @@ class Owner:
         accounting.update(label_window_hits=p.last['cached_label_frames'],label_window_misses=p.last['label_calls'])
         if accounting['label_window_hits']+accounting['label_window_misses'] != 51:
             raise RuntimeError('invalid label-window accounting')
-        return dict(rgb=rgb, **({'target_mask': mask} if mask is not None else {}), labels=rows, last=p.last, accounting=accounting, off_path=off_path,
+        return dict(rgb=rgb, **({'target_mask': mask} if mask is not None else {}), **({'goal_mask': spot} if spot is not None else {}), labels=rows, last=p.last, accounting=accounting, off_path=off_path,
                     telemetry=dict(pid=os.getpid(),begin=start,end=time.monotonic(),label_begin=label_begin,rgb_begin=rgb_begin,rgb_end=rgb_end,binding=op,bind_seconds=bind_s,
                                    pile_sha256=self.static[0], static_sha256=self.static[1],scene_generation=self.generation,
                                    command_sha256=self.binding[3],target=p.scene.target_index,part=p.scene.target_part,

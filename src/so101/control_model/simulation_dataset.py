@@ -37,6 +37,7 @@ class EntityTrajectoryDataset(Dataset):
         wrist_rgb_provider=None,
         current_rgb_only=False,
         box_sights=False,
+        seen_command=None,
     ):
         if horizon <= 0 or history_steps <= 0:
             raise ValueError("horizon and history_steps must be positive")
@@ -47,6 +48,9 @@ class EntityTrajectoryDataset(Dataset):
         if self.dense_live and (wrist_rgb_provider is None or storage_path is not None or not current_rgb_only):
             raise ValueError('SFT view samples require a live wrist provider and one current image, not stored images')
         self.box_sights = box_sights  # Commands as ``live_amodal.sight`` instead of boxes in the image plane.
+        self.seen_command = seen_command  # ``seen_command.Errors``: the policy is told a direction and a box in the picture, with these errors.
+        if seen_command is not None and (box_sights or not self.dense_live):
+            raise ValueError('seen_command takes the place of box_sights and needs an SFT view')
         if box_sights and not self.dense_live:
             raise ValueError('Only an SFT view has the geometry for box_sights')
         if not self.dense_live and report.get('kind') == KIND:
@@ -372,6 +376,15 @@ class EntityTrajectoryDataset(Dataset):
         current_depth_valid[:entity_count] = np.asarray(
             rows[index]["command_depth_valid"], dtype=np.float32
         )[entity_order]
+        seen = getattr(self, 'seen_command', None) is not None
+        if seen:
+            told, later, known = (np.asarray(rows[index][name], dtype=np.float32) for name in ('seen_now', 'seen_future', 'seen_known'))
+            current_box = np.zeros((self.max_entities, told.shape[-1]), dtype=np.float32)
+            current_box[:entity_count] = told[entity_order]
+            future_boxes = np.concatenate([pad(later[:, entity_order]), future_boxes[..., -1:]], -1)
+            future_known = pad(known[:, entity_order, None])[..., 0]
+            future_center_valid[:, :entity_count] = 1
+            current_visibility.fill(0)  # Whether something covers the piece is not told; no box is.
         if self.dense_live:
             # Current optical depth is not a public measured input in these tapes. Future optical depths are labels only.
             current_depth.fill(0); current_depth_valid.fill(0)
@@ -414,6 +427,7 @@ class EntityTrajectoryDataset(Dataset):
             "entity_mask": torch.arange(self.max_entities) < entity_count,
             "future_box": torch.from_numpy(future_boxes[..., :-1]),
             "future_visibility": torch.from_numpy(future_boxes[..., -1]),
+            **({'future_box_known': torch.from_numpy(future_known)} if seen else {}),
             "future_depth_m": torch.from_numpy(future_depth),
             "future_depth_valid": torch.from_numpy(future_depth_valid),
             "future_center_valid": torch.from_numpy(future_center_valid),

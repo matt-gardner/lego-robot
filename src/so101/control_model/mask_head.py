@@ -24,7 +24,7 @@ def scaled(value, share):
 
 
 class MaskHead(nn.Module):
-    def __init__(self, patch, token, action, width=128, heads=4):
+    def __init__(self, patch, token, action, width=128, heads=4, goal=False):
         super().__init__()
         self.question = nn.Parameter(torch.randn(1, 1, width) * .02)
         self.of_action = nn.Sequential(nn.LayerNorm(action), nn.Linear(action, width))
@@ -41,12 +41,14 @@ class MaskHead(nn.Module):
         )
         self.mark = nn.Linear(width, width // 4)
         self.level = nn.Parameter(torch.tensor(-4.))  # At first nearly every pixel is "not the piece", as in the pictures.
+        if goal:
+            self.goal_question = nn.Parameter(torch.randn(1, 1, width) * .02)
 
-    def forward(self, patches, tokens, action):
-        """``[batch, 96, 128]`` logits from the encoder's patches, the connector's tokens and the action part's features."""
+    def forward(self, patches, tokens, action, goal=False):
+        """``[batch, 96, 128]`` logits from the encoder's patches, the connector's tokens and the action part's features. ``goal`` asks for the marked spot instead of the piece."""
         batch = len(patches)
         known = self.of_action(action.float())
-        told = self.question.expand(batch, -1, -1)
+        told = (self.goal_question if goal else self.question).expand(batch, -1, -1)
         told = self.answer(told + self.ask(told, known, known, need_weights=False)[0])[:, 0]
         side = round(tokens.shape[1] ** .5)
         if patches.shape[1] != PATCHES ** 2 or side ** 2 != tokens.shape[1] or PATCHES % side:
@@ -60,14 +62,14 @@ class MaskHead(nn.Module):
         return torch.einsum('bchw,bc->bhw', seen, self.mark(told)) / seen.shape[1] ** .5 + self.level
 
 
-def attach_mask_head(policy, weights=None):
-    """Give the model the head, new or with saved ``weights``. ``mask_to_base`` is the share of its gradient that reaches the action part and the open image parts."""
+def attach_mask_head(policy, weights=None, goal=False):
+    """Give the model the head, new or with saved ``weights``; ``goal``: it also marks the goal's spot. ``mask_to_base`` is the share of its gradient that reaches the action part and the open image parts."""
     model = policy.model
     if hasattr(model, 'mask_head'):
         raise ValueError('the model has a mask head already')
     expert = model.vlm_with_expert
     vlm = expert.get_vlm_model()
-    head = MaskHead(vlm.vision_model.config.hidden_size, vlm.text_model.config.hidden_size, expert.expert_hidden_size)
+    head = MaskHead(vlm.vision_model.config.hidden_size, vlm.text_model.config.hidden_size, expert.expert_hidden_size, goal=goal or 'goal_question' in (weights or {}))
     if weights is not None:
         head.load_state_dict(weights)
     model.mask_head = head.to(next(model.action_out_proj.parameters()).device)
@@ -79,16 +81,52 @@ def attach_mask_head(policy, weights=None):
     return model.mask_head
 
 
-def predicted_mask(model, action):
-    """The head's logits for the picture that has just gone through the model."""
+def predicted_masks(model, action):
+    """The head's logits for the picture that has just gone through the model: of the piece and, if it was made for that, of the goal's spot."""
     (patches, tokens), model.picture_features = model.picture_features, None
     share, seen = model.mask_to_base, getattr(model, 'mask_to_images', None)
     seen = share if seen is None else seen
-    return model.mask_head(scaled(patches, seen), scaled(tokens, seen), scaled(action, share))
+    known = scaled(patches, seen), scaled(tokens, seen), scaled(action, share)
+    return (model.mask_head(*known), *((model.mask_head(*known, goal=True),) if hasattr(model.mask_head, 'goal_question') else ()))
+
+
+def predicted_mask(model, action):
+    """The piece's alone."""
+    return predicted_masks(model, action)[0]
+
+
+def filled_boxes(masks):
+    """``[batch, 240, 320]``: the smallest upright box around each mask, all filled. What someone who only knows the box would mark."""
+    rows, columns = masks.any(2), masks.any(1)
+    within = lambda line: (line.cumsum(1) > 0) & (line.flip(1).cumsum(1).flip(1) > 0)
+    return within(rows)[:, :, None] & within(columns)[:, None, :]
+
+
+def overlap(one, two):
+    """Shared area over joined area of each pair of masks; 1 for two empty ones."""
+    both, either = (one & two).flatten(1).sum(1).float(), (one | two).flatten(1).sum(1).float()
+    return torch.where(either > 0, both / either.clamp_min(1), 1.)
+
+
+def better_than_the_box(marked, masks, others=None):
+    """How much a predicted mask says beyond the box the policy is told, picture by picture: its overlap with the true mask minus that of the filled box.
+
+    0 is no better than filling the box. The other rows say where that is worth looking at: ``loose``, the piece fills less than
+    0.6 of its box; ``neighbour``, with ``others`` (all pieces but the told one), another piece covers at least a tenth of the box.
+    """
+    box = filled_boxes(masks)
+    size, there = box.flatten(1).sum(1).clamp_min(1), masks.flatten(1).any(1)
+    found = dict(gain=overlap(marked, masks) - overlap(box, masks), overlap=overlap(marked, masks), box=overlap(box, masks), there=there, loose=there & (masks.flatten(1).sum(1) < .6 * size))
+    return found if others is None else dict(found, neighbour=there & ((others & box).flatten(1).sum(1) >= .1 * size))
 
 
 def picture_weights(masks, far=1.):
-    """How much each picture's mask counts: ``far`` where the piece is in view but nowhere near the fingers, else 1. There "mark what is at the fingers" is wrong, and only knowing which piece is meant helps."""
+    """How much each picture's mask counts: ``far`` where the piece is in view but nowhere near the fingers, else 1. There "mark what is at the fingers" is wrong, and only knowing which piece is meant helps.
+
+    ``far`` 0 is for a policy that is told the piece's box: then a picture counts more the worse filling that box would do, from .25 to 1.25.
+    """
+    if not far:
+        return 1.25 - overlap(filled_boxes(masks), masks)
     rows, columns = torch.meshgrid(torch.arange(masks.shape[1], device=masks.device), torch.arange(masks.shape[2], device=masks.device), indexing='ij')
     near = (columns - FINGERS[0]) ** 2 + (rows - FINGERS[1]) ** 2 <= AWAY ** 2
     return torch.where(masks.flatten(1).any(1) & ~(masks & near).flatten(1).any(1), float(far), 1.)
@@ -117,11 +155,27 @@ def mask_losses(logits, target):
     return wrong.sum((1, 2)) / (area + SMOOTH) + overlap
 
 
+def with_goal_question(saved, names, question):
+    """A saved head's state with the goal's question added: the piece's own to begin with, moved a little by ``question``, without momentum. ``names``: the new head's parameters in order."""
+    before, model, optimizer = list(saved['model']), dict(saved['model']), saved['optimizer']
+    group, = optimizer['param_groups']
+    if sorted([*before, 'goal_question']) != sorted(names) or group['params'] != list(range(len(before))):
+        raise ValueError('the saved mask head is of another kind')
+    model['goal_question'] = model['question'] + question.detach().to(model['question'])
+    slots = {names.index(name): optimizer['state'][i] for i, name in enumerate(before)}
+    kin = slots[names.index('question')]  # Its usual gradient size; zero would make the first steps oversized.
+    slots[names.index('goal_question')] = dict(step=kin['step'].clone(), exp_avg=torch.zeros_like(kin['exp_avg']), exp_avg_sq=kin['exp_avg_sq'].clone())
+    return dict(saved, model=model, optimizer=dict(state=dict(sorted(slots.items())), param_groups=[dict(group, params=list(range(len(names))))]))
+
+
 class MaskTraining:
     """The head's own optimizer: it starts at step 0, and the old one's saved entries stay as they are."""
 
-    def __init__(self, policy, rate, saved=None, warmup=RAMP):
-        self.head = getattr(policy.model, 'mask_head', None) or attach_mask_head(policy)
+    def __init__(self, policy, rate, saved=None, warmup=RAMP, goal=False):
+        """``saved`` may be of a head without the goal's question: then that starts new, at the same step as the rest."""
+        self.head = getattr(policy.model, 'mask_head', None) or attach_mask_head(policy, goal=goal)
+        if goal and saved is not None and 'goal_question' not in saved['model']:
+            saved = with_goal_question(saved, [name for name, _ in self.head.named_parameters()], self.head.goal_question)
         self.own = {f'model.mask_head.{name}': p for name, p in self.head.named_parameters()}
         self.rate, self.warmup, self.taken = rate, warmup, 0
         self.optimizer = torch.optim.AdamW(list(self.own.values()), lr=rate, weight_decay=0.)

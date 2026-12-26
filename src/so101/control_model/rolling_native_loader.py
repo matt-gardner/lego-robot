@@ -1,6 +1,7 @@
 """Join stable, checkpointed pile leases to the four-lane renderer and authentic entity tensors."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 import hashlib
 import itertools
 import json
@@ -22,6 +23,7 @@ VERSION = 'rolling-native-resident-v1'
 TASKS = ('view', 'grasp', 'place', 'push')
 LABELS = ('amodal_valid', 'amodal_features', 'amodal_sights', 'command_visibility', 'command_depth_m', 'command_depth_valid',
           'command_center_valid')
+SEEN = 'seen_now', 'seen_future', 'seen_known'  # In a window's first row, where the policy is told what ``seen_command`` says.
 
 
 def quotas(tasks):
@@ -73,7 +75,7 @@ class SamplePayload:
         assert source == self.src and index == self.offset and end == index + 50 and len(self.data['labels']) == 51
         for row, label in zip(rows[index:end+1], self.data['labels'], strict=True):
             assert all(row[k] == label[k] for k in ('tick', 'source_frame', 'command_roles'))
-            row.update({k: label[k] for k in LABELS})
+            row.update({k: label[k] for k in LABELS}, **{k: label[k] for k in SEEN if k in label})
 
     def __call__(self, source, row):
         assert self.reads == 0 and source == self.src and row['tick'] == self.req['ticks'][0]
@@ -97,13 +99,16 @@ class DatasetBridge:
     def __init__(self, ds, pool):
         self.ds, self.pool, self.jobs, self.catalog = ds, pool, {}, None
 
-    def submit(self, slot, ordinal, index, pile_id, seed, off_path_seed=None):
+    def submit(self, slot, ordinal, index, pile_id, seed, off_path_seed=None, attempt=None):
+        """``attempt`` names what the fixed errors of a seen command belong to: windows with the same name get the same ones. The recording without it."""
         ei, f = self.ds.samples[index]
         src, ep, rows = self.ds.episodes[ei]
         w = rows[f:f+51]
         req = dict(source=str(src), episode={k: ep[k] for k in ('recording_id', 'recording_sha256', 'target', 'task', 'dense_recording', 'frames_sha256')},
                    pile_sha256=pile_id, offset=f, frames=[r['source_frame'] for r in w], ticks=[r['tick'] for r in w],
                    roles=w[0]['command_roles'], catalog=self.catalog, off_path_seed=off_path_seed, **({'target_mask': True} if getattr(self.ds, 'target_mask', False) else {}))
+        if (errors := getattr(self.ds, 'seen_command', None)) is not None:
+            req['seen'] = dict(attempt=str(attempt or ep['recording_sha256']), errors=asdict(errors))
         self.pool.submit(slot, ordinal, req)
         self.jobs[slot] = (ordinal, index, pile_id, seed, req)
 
@@ -131,6 +136,10 @@ class DatasetBridge:
             assert payload.reads == 1
             if 'target_mask' in req:
                 sample['target_mask'] = torch.from_numpy(np.unpackbits(np.frombuffer(data['target_mask'], np.uint8)).reshape(240, 320).astype(bool))
+                if 'seen' in req:  # Every window has the same entries, or they would not form a batch.
+                    shown = data.get('goal_mask')
+                    sample['goal_mask'] = torch.from_numpy(np.unpackbits(np.frombuffer(shown, np.uint8)).reshape(240, 320).astype(bool)) if shown else torch.zeros(240, 320, dtype=torch.bool)
+                    sample['has_goal'] = torch.tensor(shown is not None)
         finally:
             rows[begin:f+51] = original
             self.ds.wrist_rgb_provider = saved
@@ -188,7 +197,7 @@ class NativeRolling:
         token = next(self.tokens)
         begin = time.monotonic()
         chance = keyed(61000, 'off-path', self.q.epoch, k)  # Repeatable, and another one in every pass.
-        self.bridge.submit(slot, token, i, pile, seed, chance if chance / 2 ** 64 < self.off_path else None)
+        self.bridge.submit(slot, token, i, pile, seed, chance if chance / 2 ** 64 < self.off_path else None, f"{self.q.epoch}:{k.split(':')[0]}")
         while not self.pool.poll_ready(slot):
             if time.monotonic() > begin + 360:
                 raise TimeoutError((slot, k))
