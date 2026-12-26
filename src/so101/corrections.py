@@ -183,18 +183,19 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
     return ''
 
 
-def publish_corrections(root, main, evaluation=False, newest=()):
+def publish_corrections(root, main, evaluation=False, newest=(), set_weights=None):
     """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
 
     ``newest`` names the recordings, ``pile/trajectory``, that training may draw apart from the older ones. As a dict it
-    also names the set of each; the sets that have the drawn command then count the same, whatever their size.
+    also names the set of each; the sets that have the drawn command then count the same, whatever their size, or as
+    ``set_weights`` says: ``{name: weight}``, 1 for those it does not name.
     Returns the view and the reason for each recording left out; ``jumping_windows`` in its report counts the windows
     left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
     """
     root, skipped, names, states, scenes = Path(root), {}, set(), {}, {}
     report = dict(segments={}, train_segments=[], validation_segments=[], recordings={}, reserved_entries=[] if evaluation else main.report['reserved_entries'], prefix_audit=[],
-                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, jumping_windows={}, **({'use': EVALUATION} if evaluation else {}))
+                  normalization=main.report['normalization'], validation_closed=True, made_for=main.revision, corrections={}, jumping_windows={}, **({'set_weights': dict(set_weights)} if set_weights else {}), **({'use': EVALUATION} if evaluation else {}))
     waiting = upcoming_piles(main.root.parents[1]).values()
     for trajectory in iter_trajectories(root / 'trajectories'):
         doc = trajectory.doc
@@ -251,6 +252,7 @@ class CorrectionWindows:
     """
 
     def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0.):
+        self.set_weights = snapshot.view.report.get('set_weights') or {}  # How much a named newest set counts among those that have the drawn command; 1 for the others.
         self.newest = newest  # Share of the draws from the recordings the view calls its newest; the others then come from the older ones.
         self.turned = turned  # Scenes per batch that come with several turns of their target, in place of single windows of their command.
         self.closing = closing  # Share of 'close and lift' among single windows; states with several targets rarely have that moment.
@@ -265,6 +267,8 @@ class CorrectionWindows:
             raise ValueError('this set has no turned scenes')
         if newest and not any(entry.get('newest') for entry in entries.values()):
             raise ValueError('this set names no newest recordings')
+        if wrong := {name: weight for name, weight in self.set_weights.items() if not 0 < weight < 1000 or name not in {entry.get('newest') for entry in entries.values()}}:
+            raise ValueError(f'weights of unknown sets, or not positive: {wrong}')
         fresh = {}  # Windows of the newest recordings, while they are drawn apart, and the pool of their set.
         for key, (_, command, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
@@ -302,7 +306,8 @@ class CorrectionWindows:
                 chosen = names[self.rng.choice(len(names), p=weights / weights.sum())]
                 sets = sorted(name for name, own in fresh.items() if chosen in own)
                 if sets and (chosen not in pool or self.rng.random() < self.newest):
-                    name = sets[self.rng.integers(len(sets))] if len(sets) > 1 else sets[0]
+                    own = np.array([self.set_weights.get(name.partition(' newest ')[2], 1.) for name in sets])
+                    name = sets[0] if len(sets) == 1 else sets[self.rng.integers(len(sets))] if (own == own[0]).all() else sets[self.rng.choice(len(sets), p=own / own.sum())]
                     pool = fresh[name]
                 pool, name = pool[chosen], f'{name}/{chosen}'
                 continue
