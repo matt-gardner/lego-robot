@@ -152,6 +152,39 @@ def test_named_newest_sets_count_by_their_weight_whatever_their_size(lego_data, 
         CorrectionWindows(snapshot, newest=.5)
 
 
+@pytest.mark.parametrize('marked', [True, False])
+def test_of_a_marked_scene_come_one_lie_to_stay_at_and_one_to_turn_for(lego_data, monkeypatch, marked):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    monkeypatch.setattr('so101.corrections.turned_difference', lambda first, other: '')  # The recordings of this test only carry the mark of a scene.
+    for i in range(6):
+        correct(lego_data, f'o{i}', f'o{i}', 2)
+    stays = {}
+    for scene in 'ab':
+        for lie in range(4):  # One to stay at, three to turn for.
+            folder = correct(lego_data, f'{scene}{lie}', f'{scene}{lie}', 2, entry=dict(turned=dict(id=scene)))
+            stays[f'{folder.parent.name}/{folder.name}'] = lie == 0
+    publish_corrections(lego_data.root / 'corrections/first', main_view(lego_data), stays=stays if marked else None)
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    entries = snapshot.view.report['corrections']
+    assert sum('stay' in entry for entry in entries.values()) == (8 if marked else 0)
+    windows, scenes, lone = CorrectionWindows(snapshot, seed=3, turned=1), [], Counter()
+    for _ in range(300):
+        rids = [snapshot.segments[snapshot.data[key][2]][0]['recording_id'] for key in windows.draw(8) if windows.state_of.get(key, '').startswith('turned')]
+        by = Counter(entries[rid]['turned'] for rid in rids)
+        scenes.append(max(by.values()))
+        whole = by.most_common(1)[0][0]
+        if marked:
+            assert {entries[rid]['stay'] for rid in rids if entries[rid]['turned'] == whole} == {True, False}
+    assert min(scenes) >= (2 if marked else 4)
+    single = CorrectionWindows(snapshot, seed=3)
+    for _ in range(600):
+        for key in single.draw(1):
+            rid = snapshot.segments[snapshot.data[key][2]][0]['recording_id']
+            if 'turned' in entries[rid]:
+                lone[rid.endswith('0')] += 1
+    assert abs(lone[True] / lone.total() - (.5 if marked else .25)) < .12
+
+
 def test_without_a_share_nothing_changes(lego_data, monkeypatch):  # noqa: F811
     monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
     snapshot, windows = newest(lego_data, 0.)

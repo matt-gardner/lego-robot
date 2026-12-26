@@ -183,12 +183,14 @@ def refusal(trajectory, main, waiting=(), evaluation=False):
     return ''
 
 
-def publish_corrections(root, main, evaluation=False, newest=(), set_weights=None):
+def publish_corrections(root, main, evaluation=False, newest=(), set_weights=None, stays=None):
     """Make the view of all corrections in ``root/trajectories``, with the scaling and the held-out piles of the view ``main``.
 
     ``newest`` names the recordings, ``pile/trajectory``, that training may draw apart from the older ones. As a dict it
     also names the set of each; the sets that have the drawn command then count the same, whatever their size, or as
     ``set_weights`` says: ``{name: weight}``, 1 for those it does not name.
+    ``stays``, ``{name: True or False}``, marks lies of turned scenes at which the hand is right already, or not; training then
+    draws one of each from a scene.
     Returns the view and the reason for each recording left out; ``jumping_windows`` in its report counts the windows
     left out of recordings that are used. ``evaluation`` makes a view of states on validation
     piles instead, which no trainer opens.
@@ -231,7 +233,7 @@ def publish_corrections(root, main, evaluation=False, newest=(), set_weights=Non
         report['recordings'][rid] = dict(command=trajectory.command['phrase'], group=f"seed_{doc['seed']}", trajectory=name, pile_sha256=doc['pile_sha256'],
                                          recording_sha256=doc['recording_sha256'], original_grade=None)
         report['corrections'][rid] = dict({key: doc['correction'][key] for key in NEEDED}, decision_frame=frame, moment=moment_near_goal(trajectory) or moment(doc['correction']), weights=doc['correction'].get('weights'), same_state=(doc['correction'].get('same_state') or {}).get('id'),
-                                          **({'turned': turned} if turned else {}), **({'newest': newest[name] if isinstance(newest, dict) else True} if name in newest else {}))
+                                          **({'turned': turned} if turned else {}), **({'stay': bool(stays[name])} if turned and name in (stays or ()) else {}), **({'newest': newest[name] if isinstance(newest, dict) else True} if name in newest else {}))
     if not report['recordings']:
         raise ValueError(f'no usable correction in {root}: {dict(Counter(skipped.values()))}')
     report['summary'] = dict(train_segments=len(report['train_segments']), validation_segments=0, recordings=len(report['recordings']), excluded=dict(Counter(skipped.values())))
@@ -270,6 +272,8 @@ class CorrectionWindows:
         if wrong := {name: weight for name, weight in self.set_weights.items() if not 0 < weight < 1000 or name not in {entry.get('newest') for entry in entries.values()}}:
             raise ValueError(f'weights of unknown sets, or not positive: {wrong}')
         fresh = {}  # Windows of the newest recordings, while they are drawn apart, and the pool of their set.
+        self.stays = {rid: entry['stay'] for rid, entry in entries.items() if 'stay' in entry}  # Marked lies of turned scenes: whether the hand is right already.
+        self.stay = {}  # The same by the window of the decision.
         for key, (_, command, segment, _, _) in snapshot.data.items():
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
@@ -281,6 +285,8 @@ class CorrectionWindows:
             first, later = pool[f"turned {entry['turned']}" if entry.get('turned') else entry['attempt']].setdefault(rid, ([], []))
             if entry.get('turned') and frame == entry['decision_frame']:
                 self.scenes[entry['turned']].append(key)
+                if 'stay' in entry:
+                    self.stay[key] = entry['stay']
                 self.state_of[key] = f"turned {entry['turned']}"
             if entry.get('same_state') and frame == entry['decision_frame']:
                 self.states[entry['same_state']].append(key)
@@ -339,12 +345,21 @@ class CorrectionWindows:
                     chosen += [keys[i] for i in self.rng.permutation(len(keys))][:min(TARGETS, room)]
         while len(chosen) < count:
             own = self._next('single')
-            first, later = own[sorted(own)[self.rng.integers(len(own))]]
+            names = sorted(own)
+            sides = [[rid for rid in names if self.stays.get(rid) is side] for side in (True, False)]
+            if all(sides):  # A turned scene with marked lies: staying and turning come equally often, however many lies of each it has.
+                names = sides[self.rng.integers(2)]
+            first, later = own[names[self.rng.integers(len(names))]]
             wanted, other = (first, later) if self.rng.random() < self.at_decision else (later, first)
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
                 chosen.append(left[self.rng.integers(len(left))])
         return self._with_turned(chosen) if self.turned else chosen
+
+    def _one_of_each(self, keys):
+        """Of a turned scene whose lies are marked: one at which the hand stays and one for which it turns. Without marks, or with one kind only, all of ``keys``."""
+        sides = [next((key for key in keys if self.stay.get(key) is side), None) for side in (True, False)]
+        return keys if None in sides else sides
 
     def _with_turned(self, chosen):
         """``chosen`` with whole turned scenes in place of as many single windows, those of the same command first, so that the commands keep their shares."""
@@ -356,7 +371,7 @@ class CorrectionWindows:
                 break
             keys = self._next('turned')
             scene = self.state_of[keys[0]]
-            keys = [keys[i] for i in self.rng.permutation(len(keys))][:TARGETS]
+            keys = self._one_of_each([keys[i] for i in self.rng.permutation(len(keys))])[:TARGETS]
             room = len(single) - sum(map(len, scenes.values()))
             if scene not in scenes and room > 1:
                 scenes[scene] = keys[:room]
