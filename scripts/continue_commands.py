@@ -60,7 +60,7 @@ STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, .6, (5., 20.)
 HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
 # Moments to close the jaws or let the piece down at once: millimetres off, degrees turned, seconds before the recording does it, share that first stands still, and for how long.
 NOW_MM, NOW_TURN_DEG, NOW_S, STILL, STILL_S = (0., 4.), 4., .2, .5, (.5, 3.)
-HANG_UP_MM, HANG_OFF_MM, HANG_S = (5., 40.), (0., 10.), (.2, 3.)  # With --hanging: a held piece's height above the table, how far it is off its goal, and how long the hand stands there.
+HANG_UP_MM, HANG_OFF_MM, HANG_S, HANG_HIGH_MM = (5., 40.), (0., 10.), (.2, 3.), 30.  # With --hanging: a held piece's height above the table, how far it is off its goal, how long the hand stands there; and above what every fourth one is.
 LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --lowering: how far a piece is off its goal; its height above the table, at least, so much more for each millimetre off, and at most; metres a second that the hand sinks.
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
@@ -298,6 +298,8 @@ def hanging(arm, recording, number, rng):
     height = np.array([(cloud @ planner.rotation(pose[3:])[2]).min() + pose[2] for pose in recording['body_poses_xyz_wxyz'][:, piece].astype(float)]) - planner.TABLE_Z
     low, high = HANG_UP_MM
     wanted, angle, shift = low + (high - low) * evenly(number) / (2 * math.pi), rng.uniform(0, 2 * math.pi), rng.uniform(*HANG_OFF_MM)
+    if number % 4 == 0:  # More from high up, where policies were seen to hang for ever.
+        wanted = rng.uniform(HANG_HIGH_MM, high)
     usable = ticks[(ticks > begins + BLEND // 2) & (phases[np.minimum(ticks, len(phases) - 1)] == 'place') & (np.abs(height[:len(ticks)] * 1e3 - wanted) < 3)]
     if not len(usable):
         raise ValueError('the piece is never this high over its goal')
