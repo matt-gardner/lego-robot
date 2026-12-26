@@ -21,12 +21,12 @@ import time
 import traceback
 import zlib
 
-from planner_takeover import PATIENT_S, TRY_S, Moment, at_frames, keep_correction  # First: sets thread counts before numpy.
+from planner_takeover import PATIENT_S, TRY_S, Moment, advance, at_frames, keep_correction  # First: sets thread counts before numpy.
 import numpy as np
 from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
-from other_targets import evaluation_piles, judged
+from other_targets import evaluation_piles, in_reach, judged
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as continuation
@@ -72,10 +72,10 @@ def lies_free(scene, target):
     return scene.clouds[target][:, 2].min() < planner.TABLE_Z + .001 and cKDTree(scene.others(target)).query(scene.clouds[target])[0].min() > ROOM
 
 
-def episode(args, arm, recording, late, angle=0.):
-    """The recording up to ``late`` with its piece turned. Returns the recording as changed and the running trial."""
-    trajectory = load_trajectory(args.data / 'trajectories' / recording)
-    trajectory.command = dict(phrase='grasp', target_index=trajectory.command['target_index'], goal_xy=None)
+def episode(args, arm, job, angle=0.):
+    """The job's recording up to ``late`` with its piece, or the job's ``target``, turned; then an attempt's own ``motion`` up to ``tick``. Returns the recording as changed and the running trial."""
+    trajectory, late = load_trajectory(args.data / 'trajectories' / job['recording']), job['late']
+    trajectory.command = dict(phrase='grasp', target_index=job.get('target', trajectory.command['target_index']), goal_xy=None)
     trajectory.doc = dict(trajectory.doc, command=trajectory.command)  # What is saved takes its command from here; the source may be a place.
     if angle:
         poses, target = np.array(trajectory['body_poses_xyz_wxyz']), trajectory.command['target_index']
@@ -86,7 +86,13 @@ def episode(args, arm, recording, late, angle=0.):
         trajectory._decoded['body_poses_xyz_wxyz'] = poses  # Only the first row is used: where the episode begins.
     policy_trial.PolicyTrial._pieces_as_recorded = (lambda *_: True) if angle else AS_RECORDED  # The arm is still compared.
     start = PreparedStart(arm, trajectory, late, build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS), prove=False)
-    return trajectory, Slot().begin(start)
+    trial = Slot().begin(start)
+    if job.get('motion'):
+        with np.load(job['motion'], allow_pickle=False) as file:
+            off = advance(trial, {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad')}, job['tick'])
+        if off and not angle:
+            raise RuntimeError(f'the attempt does not repeat: {off} rad')
+    return trajectory, trial
 
 
 def grasp(arm, slot, moment, hand, make):
@@ -127,7 +133,7 @@ def answer(args, arm, trial, trajectory, job, name, more):
         return dict(row, result='both ways round are nearly equal')
     policy = at_frames(recorder.requested, tick - 1, 50)
     moment, slot = Moment(trial), Slot()
-    if row['speed_mm_s'] >= 20:  # For comparison: the usual, soft start.
+    if row['speed_mm_s'] >= 20 and job['what'] != 'W':  # For comparison: the usual, soft start.
         tries, going = grasp(arm, slot, moment, hand, continuation.Continuation)
         course, _ = course_of(arm, going)
         row['soft'] = dict(success=bool(tries[-1]['success']), turns_deg=round(math.degrees(course[-1]), 1), after_half_s=round(math.degrees(course[min(15, len(course) - 1)]), 1), closes_after_s=round(len(course) / 30, 2))
@@ -145,12 +151,13 @@ def answer(args, arm, trial, trajectory, job, name, more):
     chosen, left = choose([facts])
     if not chosen:
         return dict(row, result='left out: ' + next(why for why, n in left.items() if n))
-    extra = dict(moment=facts['moment'], state_repeats=True, policy_plan_rad=None, attempt=name, source_state='recording')
+    extra = dict(moment=facts['moment'], state_repeats=True, policy_plan_rad=None, attempt=name, source_state='attempt' if job.get('motion') else 'recording')
     if job['turned']:
         extra['turned'] = job['turned']
     if args.evaluation:
         extra['use'] = 'evaluation only'
-    saved = keep_correction(args, dict(name=name, recording=job['recording'], late=job['late']), trajectory, dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going, policy, tick, None, extra)
+    saved = keep_correction(args, dict(name=name, recording=job['recording'], late=job['late'], weights=job.get('weights')), trajectory, dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going, policy,
+                            job.get('first', tick), job.get('target'), extra)
     return dict(row, result='works', saved=saved)
 
 
@@ -169,7 +176,7 @@ def group(args, arm, job):
     rows, first = [], None
     for number in range(5):
         angle = wanted[number - 1] - needed if number else 0.
-        trajectory, trial = episode(args, arm, job['recording'], job['late'], math.radians(angle))
+        trajectory, trial = episode(args, arm, job, math.radians(angle))
         if trial is None:
             rows.append(dict(angle=round(angle, 1), result='no room to turn'))
             continue
@@ -190,6 +197,8 @@ def group(args, arm, job):
             needed = math.degrees(min(ways, key=abs))
             both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)  # It can be gripped across and along.
             wanted = WANTED['both' if both else 'one']
+            if job['what'] == 'W':  # Not always the same four angles.
+                wanted = [degrees + shift for degrees, shift in zip(wanted, np.random.default_rng(zlib.crc32(job['name'].encode())).uniform(*((-3, 3) if both else (-8, 8)), 4))]
             continue
         others = [i for i in range(len(poses)) if i != target]
         begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
@@ -206,7 +215,7 @@ def group(args, arm, job):
 
 
 def hand(args, arm, job):
-    trajectory, trial = episode(args, arm, job['recording'], job['late'])
+    trajectory, trial = episode(args, arm, job)
     recorder = trial.demo.recorder
     begin = recorder.request.copy()
     ticks = round(abs(job['roll']) / ROLL_SPEED / DT)
@@ -233,13 +242,83 @@ def hand(args, arm, job):
     return [answer(args, arm, trial, trajectory, dict(job, turned=None), job['name'], dict(roll=round(math.degrees(job['roll']), 1), moving=job['moving']))]
 
 
+def any_piece(args, arm, job):
+    """The job with a moment and a piece to turn, 25 to 150 mm from the hand: any that lies free and is seen, whatever the hand was sent for, before anything has moved."""
+    rng, trajectory = np.random.default_rng(zlib.crc32(job['name'].encode())), load_trajectory(args.data / 'trajectories' / job['recording'])
+    if job.get('motion'):
+        with np.load(job['motion'], allow_pickle=False) as file:
+            joints, poses, time_s = file['joint_positions_rad'], file['body_poses_xyz_wxyz'].astype(float), file['time_s']
+        begins = first = start_tick(trajectory, **{key: job['late'][key] for key in ('phase', 'offset_s', 'occurrence')})
+    else:
+        joints, poses, time_s = trajectory['joint_positions_rad'], trajectory['body_poses_xyz_wxyz'].astype(float), trajectory['time_s']
+        begins, first = start_tick(trajectory, 'approach') + 300, None
+    ticks, moved = np.rint(time_s / DT).astype(int), np.abs(poses - poses[:1]).max((1, 2)) > 2e-4
+    last = int(np.argmax(moved)) if moved.any() else len(ticks)
+    frames, scene = np.flatnonzero((ticks > begins) & (np.arange(len(ticks)) < last - 2)), planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes)
+    pile, used = job['recording'].split('/')[0], set(map(tuple, json.loads(args.used.read_text()))) if args.used else set()
+    centres = np.array([scene.centre(i) for i in range(len(scene.clouds))])
+    free = [i for i in range(len(centres)) if (pile, i) not in used and in_reach(centres[i]) and lies_free(scene, i)]
+    if not free or not len(frames):
+        return dict(job, none=True)
+    frames = np.sort(rng.choice(frames, min(len(frames), 16), replace=False))
+    hands = np.array([arm.site(joints[k]) for k in frames])
+    own = [i for i in free if i % args.moments == job['nth']]  # So that other states of this pile ask for other pieces, as far as there are.
+    square = [i for i in own if is_square(scene.clouds[i])]
+    for some in ([square] if square and rng.random() < args.square else []) + [own, [i for i in free if i not in own]]:
+        if not some:
+            continue
+        away = np.linalg.norm(hands[:, None, :3] - centres[None, some], axis=-1)
+        away[(away < .025) | (away > .15)] = np.inf
+        for _ in range(8):
+            k, n = np.unravel_index(np.abs(away - rng.uniform(.025, .15)).argmin(), away.shape)  # Every distance as often.
+            if not np.isfinite(away[k, n]):
+                break
+            target, frame, distance = some[n], int(frames[k]), float(away[k, n])
+            away[k, n] = np.inf
+            if planner.WristViewAside(arm, scene).seen(np.asarray(joints[frame], float), poses[0])[target] >= SEEN and fitting(arm, scene, target, hands[k], np.asarray(joints[frame], float)):
+                found = dict(job, target=int(target), from_piece_mm=round(distance * 1e3, 1), kind='standing' if zlib.crc32(job['name'].encode()) % 2 else 'moving')
+                found['hold'] = int(rng.integers(6, 45)) if found['kind'] == 'standing' else 0
+                if job.get('motion'):
+                    return dict(found, tick=int(ticks[frame]), first=int(first))
+                return dict(found, late=dict(phase='approach', offset_s=round(float((ticks[frame] - begins + 300) * DT), 4), occurrence=0))
+    return dict(job, none=True)
+
+
+def wide_jobs(args):
+    """One moment of each attempt in ``--attempts``, then of recordings of every command in random order, up to ``--moments`` from one pile and each with other pieces."""
+    names, hashes = reserved_piles(args.data)
+    rng, used, attempts, recordings = np.random.default_rng(args.seed), {}, [], []
+    kept = lambda doc: doc['pile_id'] not in names and doc['pile_sha256'] not in hashes and not doc['sft_exclusion'] and doc['success'] and 'engine' in doc
+    read = lambda name: json.loads((args.data / 'trajectories' / name / 'trajectory.json').read_bytes())
+    for folder in args.attempts:
+        rows = [row for row in map(json.loads, (folder / 'attempts.jsonl').read_text().splitlines()) if row['motion']]
+        attempts += [dict(name=f"{folder.name.removeprefix('attempts-')}-{row['attempt']}", recording=row['trajectory'], late=row['late'], motion=str(folder / 'motion' / f"{row['attempt']}.npz"), weights=row['weights'])
+                     for row in rows if kept(read(row['trajectory']))]
+    for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
+        if kept(json.loads(path.read_bytes())):
+            recordings.append(dict(name=path.parent.name[5:17], recording=f'{path.parent.parent.name}/{path.parent.name}', late=None))
+    jobs = []
+    for job in attempts + [recordings[k] for k in rng.permutation(len(recordings))]:
+        pile = job['recording'].split('/')[0]
+        if len(jobs) < args.wide and used.get(pile, 0) < args.moments:
+            jobs.append(dict(job, what='W', nth=used.get(pile, 0), name=f"{pile}-turnW{args.seed}-{job['name']}"))
+            used[pile] = used.get(pile, 0) + 1
+    print(len(attempts), 'attempts,', len(recordings), 'recordings,', len(jobs), 'jobs on', len(used), 'piles', flush=True)
+    order = {}
+    for job in jobs:
+        order.setdefault(job['nth'], []).append(job)
+    return [job for nth in sorted(order) for job in order[nth]]  # Every pile once before any comes again.
+
+
 def check(job):
     args, job = job
     began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
-        rows = (group if job['what'] == 'A' else hand)(args, planner.Arm(str(args.data / 'robot' / ROBOT)), job)
+        arm = planner.Arm(str(args.data / 'robot' / ROBOT))
+        job = job if job['what'] != 'W' else any_piece(args, arm, job)
+        rows = [dict(result='no piece to turn')] if job.get('none') else (hand if job['what'] == 'B' else group)(args, arm, job)
     except Exception as error:
         rows = [dict(result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc())]
     path.write_text(json.dumps(dict(job, rows=rows, seconds=round(time.time() - began, 1)), default=float, indent=1))
@@ -314,11 +393,16 @@ def main():
     parser.add_argument('--square', type=float, default=1 / 3, help='share of near-square pieces in A, as far as there are any')
     parser.add_argument('--moments', type=int, default=2, help='scenes from one pile, where near-square or for evaluation')
     parser.add_argument('--evaluation', action='store_true')
+    parser.add_argument('--wide', type=int, default=0, help='instead: this many scenes of A for variety, with any freely lying piece 25 to 150 mm from the hand, from recordings of every command and --attempts')
+    parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
+    parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
     args = parser.parse_args()
+    if args.wide and args.evaluation:
+        parser.error('--wide is for training piles')
     args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     demo_recorder.engine(wheels=args.data / 'engine')
-    todo = [job for job in jobs(args, planner.Arm(str(args.data / 'robot' / ROBOT))) if not (args.out / 'states' / f"{job['name']}.json").exists()]
+    todo = [job for job in (wide_jobs(args) if args.wide else jobs(args, planner.Arm(str(args.data / 'robot' / ROBOT)))) if not (args.out / 'states' / f"{job['name']}.json").exists()]
     print(len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for name, words, seconds in pool.imap_unordered(check, [(args, job) for job in todo], chunksize=1):
