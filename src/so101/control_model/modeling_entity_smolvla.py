@@ -30,6 +30,7 @@ from so101.control_model.flow_rl import (
     transition_distribution,
     to_device,
 )
+from so101.control_model.mask_head import FILE as MASK_FILE, predicted_mask
 
 
 @dataclass
@@ -697,6 +698,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             predicted_log_depth,
             visibility_logits,
             predicted_velocity,
+            *((predicted_mask(self, suffix_out),) if hasattr(self, "mask_head") else ()),
         )
 
     @torch.no_grad()
@@ -832,7 +834,9 @@ def save_entity_checkpoint(
         raise ValueError("Current-grasp configuration and model weights disagree")
     path.mkdir(parents=True, exist_ok=exist_ok)
     temporary = path / "model.pt.tmp"
-    torch.save(policy.state_dict(), temporary)
+    if hasattr(policy.model, "mask_head"):  # For training only: beside the model, whose own file stays as any reader knows it.
+        torch.save(policy.model.mask_head.state_dict(), path / MASK_FILE)
+    torch.save({name: value for name, value in policy.state_dict().items() if not name.startswith("model.mask_head.")}, temporary)
     temporary.replace(path / "model.pt")
     config_data = asdict(entity_config)
     if not entity_config.current_grasp_prediction:

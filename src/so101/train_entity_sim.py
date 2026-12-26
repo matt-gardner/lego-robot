@@ -30,6 +30,7 @@ from so101.control_model.modeling_entity_smolvla import (
     prepare_history_images,
     save_entity_checkpoint,
 )
+from so101.control_model.mask_head import MaskTraining, mask_losses, mask_target
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
 from so101.collection_sources import collection_sources, split_sources
@@ -130,13 +131,7 @@ def forward_supervised_batch(
         outputs.append(checkpoint(model.forward_entity, *chunk, use_reentrant=False, **hidden))
     # Reduce the concatenated outputs once: padding/entity weights stay identical
     # to a full batch, and clipping/Adam still happen once per optimizer update.
-    return (
-        torch.cat([output[0] for output in outputs], dim=0),
-        torch.cat([output[1] for output in outputs], dim=0),
-        torch.cat([output[2] for output in outputs], dim=0),
-        torch.cat([output[3] for output in outputs], dim=0),
-        torch.cat([output[4] for output in outputs], dim=0),
-    )
+    return tuple(torch.cat(parts, dim=0) for parts in zip(*outputs, strict=True))
 
 
 def resume_training_log(saved: dict, requested_config: dict, step: int,
@@ -151,7 +146,8 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "depth_beta": DEPTH[0], "depth_weight": DEPTH[1], "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
-                          "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0}
+                          "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
+                          "mask_weight": 0., "mask_to_base": 0., "mask_rate": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
     if (previous_config.get('batch_size')==8 and requested_config.get('batch_size')==32 and requested_config.get('micro_batch_size')==32 and requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('ready_shuffle_contract')=='ready-pile-shuffle-v1' and saved.get('pile_consumed_cursor')==sum(r['batch_size'] for r in saved['steps'])):
@@ -204,6 +200,7 @@ def save_training_state(
     log: dict | None = None,
     average=None,
     images=None,
+    masks=None,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
@@ -212,7 +209,7 @@ def save_training_state(
         "model": {
             name: parameter.detach().cpu()
             for name, parameter in policy.named_parameters()
-            if parameter.requires_grad and (images is None or name not in images.own)
+            if parameter.requires_grad and not any(part is not None and name in part.own for part in (images, masks))
         },
         "optimizer": optimizer.state_dict(),
     }
@@ -231,6 +228,8 @@ def save_training_state(
         state["average"] = average.state()
     if images is not None:
         state["image_parts"] = dict(images.state(), layers=policy.model.open_image_layers)
+    if masks is not None:
+        state["mask_head"] = masks.state()
     torch.save(state, temporary)
     temporary.replace(path)
 
@@ -274,6 +273,7 @@ def restore_training_state(
 
 
 DEPTH = 1., 1.  # Where the depth loss turns from quadratic to linear, in log depth (.02 is 2%), and its weight. Scoring always uses these, so that runs compare.
+# A third value, if given, is the weight of the told piece's mask; without it the mask is not part of the loss.
 
 
 def supervised_batch_losses(
@@ -452,6 +452,7 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
         "shape": (weights[None, :, None] * shape_known).sum().clamp_min(1),
         "depth": (tracking & (batch["future_depth_valid"].to(device) > .5)).sum().clamp_min(1),
         "visibility": tracking.sum(),
+        "pictures": len(valid),
     }
 
 
@@ -459,7 +460,7 @@ def supervised_loss_terms(
     outputs, batch, input_entity_mask, device, action_coefficient,
     box_coefficient, offscreen_center_coefficient, normalizers=None, depth=DEPTH,
 ):
-    action_losses, predicted_box, predicted_log_depth, visibility_logits, _ = outputs
+    action_losses, predicted_box, predicted_log_depth, visibility_logits, _, *mask_logits = outputs
     valid_steps = ~batch["action_is_pad"].to(device)
     action_mask = valid_steps[:, :, None]
     action_denominator = ((action_mask.sum() * 6).clamp_min(1)
@@ -528,9 +529,14 @@ def supervised_loss_terms(
         visibility_loss = visibility_logits.sum() * 0
     loss = (action_coefficient * (action_loss + padding_loss) + box_coefficient * box_loss
             + depth[1] * depth_loss + .1 * visibility_loss)
+    parts = {}
+    if len(depth) > 2:
+        errors = mask_losses(mask_logits[0].float(), mask_target(batch["target_mask"].to(device)))
+        parts["mask_loss"] = errors.sum() / (len(errors) if normalizers is None else normalizers["pictures"])
+        loss = loss + depth[2] * parts["mask_loss"]
     return {
         "loss": loss, "action_loss": action_loss, "padding_loss": padding_loss, "box_loss": box_loss,
-        "depth_loss": depth_loss, "visibility_loss": visibility_loss,
+        "depth_loss": depth_loss, "visibility_loss": visibility_loss, **parts,
     }
 
 
@@ -629,6 +635,9 @@ def train(
     image_layers: int | None = None,
     image_rate: float = 1e-5,
     image_warmup: int = 0,
+    mask_weight: float = 0.,
+    mask_to_base: float = 0.,
+    mask_rate: float = 5e-4,
     stop_if_worse: float | None = None,
     stop_if_grasps_worse: float | None = None,
     stop_if_unsteady: float | None = None,
@@ -646,6 +655,8 @@ def train(
         raise ValueError("The past cannot be hidden in micro-batches")
     if not (depth_beta > 0 and depth_weight >= 0):
         raise ValueError("depth_beta is above 0, depth_weight at least 0")
+    if mask_weight < 0 or mask_to_base < 0 or mask_rate <= 0 or mask_to_base and not mask_weight:
+        raise ValueError("mask_weight and mask_to_base are at least 0, and mask_to_base needs a weight")
     if not (0 <= box_to_base and 0 <= hide_past < 1 and corrections_weight >= 0 and corrections_batch >= 0 and corrections_batch % 2 == 0):
         raise ValueError("box_to_base and corrections_weight are at least 0, hide_past is a chance, corrections come in even numbers")
     if not 0 <= corrections_at_decision <= 1:
@@ -765,6 +776,10 @@ def train(
         raise ValueError("The checkpoint has other motion inputs; stage_rolling_continuation.py --add-motion-inputs can add them")
     if not 0 <= off_path <= 1 or off_path and view is None:
         raise ValueError("off_path is a chance, and only recordings of an SFT view can be shifted")
+    if resume_state is not None and resume_state.get("mask_head") is not None and not mask_weight:
+        raise ValueError("The checkpoint has a mask head; continue with a --mask-weight")
+    if mask_weight and view is None:
+        raise ValueError("Only an SFT view is rendered with masks")
     if (box_to_base or hide_past or corrections or same_state) and view is None:
         raise ValueError("box_to_base, hide_past and corrections are for training from an SFT view")
     parts = {name: True for name, used in (("role_only_tracking", box_to_base), ("hideable_past", hide_past)) if used}
@@ -826,8 +841,11 @@ def train(
     if image_layers is not None:  # Before the main optimizer, which must not know them: its saved entries follow the other weights.
         from so101.control_model.image_parts import ImageTraining
         images = ImageTraining(policy, image_layers, image_rate, (resume_state or {}).get("image_parts"), image_warmup)
-    image_names = set(images.own) if images is not None else set()
-    parameters = [parameter for name, parameter in policy.named_parameters() if parameter.requires_grad and name not in image_names]
+    masks = MaskTraining(policy, mask_rate, (resume_state or {}).get("mask_head")) if mask_weight else None
+    dataset.target_mask = masks is not None  # The renderer then sends the told piece's pixels with every picture.
+    apart = {name for part in (images, masks) if part is not None for name in part.own}
+    losses_wanted = (depth_beta, depth_weight, *((mask_weight,) if masks is not None else ()))
+    parameters = [parameter for name, parameter in policy.named_parameters() if parameter.requires_grad and name not in apart]
     optimizer = torch.optim.AdamW(parameters, lr=learning_rate, weight_decay=1e-10)
     start_step = 1
     log = {
@@ -859,6 +877,7 @@ def train(
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
             "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
+            "mask_weight": mask_weight, "mask_to_base": mask_to_base, "mask_rate": mask_rate if mask_weight else None,
             "same_state": str(same_state) if same_state is not None else None,
         },
         "dataset": {
@@ -1013,7 +1032,11 @@ def train(
     corrected = None
     if corrections is not None:
         from so101.corrections import CorrectionBatches, Prefetched
-        corrected = Prefetched(CorrectionBatches(corrections, make_ds, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, newest=corrections_newest, restart_bytes=round(renderer_restart_gb * 1e9) if renderer_restart_gb else None, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
+        def make_corrected(root):
+            made = make_ds(root)
+            made.target_mask = masks is not None
+            return made
+        corrected = Prefetched(CorrectionBatches(corrections, make_corrected, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, newest=corrections_newest, restart_bytes=round(renderer_restart_gb * 1e9) if renderer_restart_gb else None, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
         atexit.register(corrected.close)
     targets_panel = None
     if same_state is not None:
@@ -1123,13 +1146,15 @@ def train(
             batch['hide_past'] = torch.from_numpy(rng.random(batch_size) < hide_past)
         if box_to_base:  # The predictor first learns to do without the box itself; until then its gradient is mostly noise.
             policy.model.box_to_base = box_to_base * min(1., (step - box_ramp_start) / BOX_RAMP)
+        if masks is not None:  # The head learns to read the features first, for the same reason.
+            policy.model.mask_to_base = mask_to_base * masks.share()
         if accumulate:
             optimizer.zero_grad(set_to_none=True)
         losses, input_entity_mask, obstacle_slots = supervised_batch_losses(
             policy, batch, entity_config, device, depth_mode, matched_step,
             obstacle_input_probability, action_coefficient, box_coefficient,
             offscreen_center_coefficient, micro_batch_size=micro_batch_size,
-            accumulate_gradients=accumulate, depth=(depth_beta, depth_weight),
+            accumulate_gradients=accumulate, depth=losses_wanted,
         )
         loss = losses["loss"]
         if not accumulate:
@@ -1147,7 +1172,7 @@ def train(
             in_parts = accumulate and micro_batch_size < corrections_batch
             extra_losses, _, _ = supervised_batch_losses(policy, extra, entity_config, device, depth_mode, False, 1., action_coefficient, box_coefficient,
                                                          offscreen_center_coefficient, micro_batch_size=micro_batch_size if in_parts else corrections_batch,
-                                                         accumulate_gradients=in_parts, loss_scale=corrections_weight if in_parts else 1., depth=(depth_beta, depth_weight))
+                                                         accumulate_gradients=in_parts, loss_scale=corrections_weight if in_parts else 1., depth=losses_wanted)
             if not torch.isfinite(extra_losses['loss']):
                 raise FloatingPointError('Non-finite loss of the corrections; previous checkpoint preserved')
             if not in_parts:
@@ -1160,6 +1185,9 @@ def train(
         if images is not None:
             image_gradient = images.step(current_lr / learning_rate_fall[0] if learning_rate_fall is not None else 1.)
             images.zero_grad()
+        if masks is not None:
+            mask_gradient = masks.step(current_lr / learning_rate_fall[0] if learning_rate_fall is not None else 1.)
+            masks.zero_grad()
         if average is not None:
             average.update()
         if dense_provider is not None:
@@ -1179,6 +1207,8 @@ def train(
             row['image_gradient_norm'] = image_gradient
             if step == start_step or step % 25 == 0:
                 row['image_change'] = images.change()
+        if masks is not None:
+            row.update(mask_gradient_norm=mask_gradient, mask_to_base=policy.model.mask_to_base)
         if box_to_base:
             row['box_to_base'] = policy.model.box_to_base
         if hide_past:
@@ -1257,11 +1287,12 @@ def train(
                 log,
                 average,
                 images,
+                masks,
             )
             last_save = time.monotonic()
             row['checkpoint_save_seconds'] = last_save - save_started
         if step in keep_states:  # The timed save is overwritten; these stay.
-            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log, average, images)
+            save_training_state(output / 'kept' / f'{step:06d}' / 'training_state.pt', policy, optimizer, step, rng, log, average, images, masks)
             if average is not None:
                 with average.in_place():
                     save_entity_checkpoint(output / 'kept' / f'{step:06d}' / 'averaged', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
@@ -1285,7 +1316,7 @@ def train(
         atexit.unregister(corrected.close);corrected.close()
     log["status"] = "stopped" if completed_step < steps else "completed"
     atomic_json(output / "sft_training.json", log)
-    save_training_state(training_state, policy, optimizer, completed_step, rng, log, average, images)
+    save_training_state(training_state, policy, optimizer, completed_step, rng, log, average, images, masks)
     if average is not None:
         with average.in_place():
             save_entity_checkpoint(output / 'averaged', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
@@ -1354,6 +1385,9 @@ def main() -> None:
     parser.add_argument("--image-layers", type=int, help="Train the image connector (0) and the last N layers of the image encoder as well; frozen without it")
     parser.add_argument("--rate-hold", type=float, default=0., help="Share of the round in which --learning-rate-fall stays at its first value")
     parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
+    parser.add_argument("--mask-weight", type=float, default=0., help="Also predict which pixels of the picture show the told piece, with this weight in the loss; for training only")
+    parser.add_argument("--mask-to-base", type=float, default=0., help="Share of the mask's gradient that trains the action part and the open image parts")
+    parser.add_argument("--mask-rate", type=float, default=5e-4, help="Learning rate of the part that predicts the mask")
     parser.add_argument("--stop-if-grasps-worse", type=float, metavar="DEGREES", help="The same for the ordinary windows of grasps alone")
     parser.add_argument("--stop-if-unsteady", type=float, metavar="TIMES", help="The same once the turn of hands that are turned well already spreads this many times as much as at first; needs a panel of steady turns")
     parser.add_argument("--stop-on-average", action="store_true", help="The three stop lines judge the average of --average-last instead of the weights themselves; it is scored as well at every validation")
@@ -1488,7 +1522,7 @@ def main() -> None:
         box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
-        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, stop_if_worse=args.stop_if_worse,
+        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, mask_weight=args.mask_weight, mask_to_base=args.mask_to_base, mask_rate=args.mask_rate, stop_if_worse=args.stop_if_worse,
         stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady, stop_on_average=args.stop_on_average,
     )
 
