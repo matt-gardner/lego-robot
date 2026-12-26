@@ -4,12 +4,12 @@ usage: in_picture.py DATA AUDIT_DIR OUT.jsonl [--each 120] [--ordinary 300] [--p
 
 Looks every 0.2 s from the decision (recordings: the beginning of the approach) until the piece is IN, at the longest until the jaws begin to close. 640x480 picture, a ray every 4 pixels from the collision shapes; other
 pieces and the fingers hide what is behind them.
-SEEN   at least 80 pixels of the piece are visible (20 in the 320x240 picture that the policy gets)
+50, 150, 400   at least so many pixels of the piece are visible in the 320x240 picture that the policy gets (four times as many here), so that a box round them can be given
 IN     at least 90% of its outline is inside the picture and at least half of that is visible
 turn   how far the wrist roll joint turns until the jaws close: panning the arm towards a piece is known from its direction alone, the wrist's own turn is what the lie asks for.
        A share is given only where the whole turn is at least 15 degrees.
 Sizes by the longest side of the outline from above: small under 20 mm, medium to 40, large.
-Fixed before looking: an answer counts as "turned blind" if over half of a turn of at least 15 degrees is done before SEEN (or before IN).
+Fixed before looking: an answer counts as "turned blind" if over half of a turn of at least 15 degrees is done before that moment.
 """
 import argparse
 from collections import defaultdict
@@ -28,6 +28,8 @@ from so101.trajectory_data import load_trajectory
 
 STEP, TARGET, SOME = 100, 5, [1, 1, 1, 0, 0, 1]  # Ticks between looks; the geom group of the told piece; the groups that rays meet.
 LEAST, INSIDE, OPEN = 80, .9, .5
+BOXES = {'50': 50, '150': 150, '400': 400}  # Visible pixels of the policy's 320x240 picture from which a box is given.
+KEYS = (*BOXES, 'in')
 
 
 class View(planner.WristView):
@@ -94,12 +96,13 @@ def study(job):
         view, found = View(place_error.ARM, scene, target), {}
         for tick, k in zip(ticks, frames):
             at = dict(view.look(measured[k], poses[k]), tick=tick)
-            if 'seen' not in found and at['visible'] >= LEAST:
-                found['seen'] = at
-            if is_in(at):
-                found['in'] = at
+            for name, enough in BOXES.items():
+                if name not in found and at['visible'] >= 4 * enough:
+                    found[name] = dict(at)
+            if 'in' not in found and is_in(at):
+                found['in'] = dict(at)
+            if len(found) == len(KEYS):
                 break
-            found['last'] = at
         return json.dumps(found)
     planner_view = planner.WristView
     try:
@@ -110,7 +113,7 @@ def study(job):
     cloud = scene.clouds[target]
     spans = [np.ptp(cloud[:, :2] @ [math.cos(a), math.sin(a)]) for a in np.arange(0, math.pi, math.pi / 36)]
     row = dict(set=job['set'], folder=Path(job['folder']).name, pile=recording.doc['pile_id'], long=float(max(spans) * 1e3), total=float(turned[-1]), closes_s=(close - begin) * .002, crowd=len(scene.clouds))
-    for name in ('seen', 'in'):
+    for name in KEYS:
         if name in found:
             at, tick = found[name], found[name].pop('tick')
             k = frames[ticks.index(tick)]
@@ -136,13 +139,13 @@ def table(rows):
     def line(name, some):
         turning = [row for row in some if abs(row['total']) >= 15]
         out = f'{name:<50} {len(some):>5} {len(turning):>5}'
-        for key in ('seen', 'in'):
+        for key in KEYS:
             at_once = np.mean([key in row and row[key]['after_s'] == 0 for row in some])
             share = [100. if key not in row else 100 * float(np.clip(1 - (row['total'] - row[key]['turned']) / row['total'], 0, 1)) for row in turning]
             out += f" | {at_once:4.0%} {np.mean([key not in row for row in some]):4.0%}  {np.median(share) if share else 0:4.0f}%  {np.mean([s > 50 for s in share]) if share else 0:4.0%}  {np.mean([abs(row['total']) >= 15 and (key not in row or row['total'] * row[key]['turned'] > .5 * row['total'] ** 2) for row in some]):4.0%}"
         print(out)
     head = 'at once never  done  blind  of all'
-    print(f"\n{'':<50}     n  turn | SEEN: {head} | IN: {head}\n   (at once: at the decision; never: not before the jaws close; done: middle share of the turn done before; blind: over half done before, of those that turn; the same of all answers)")
+    print(f"\n{'':<50}     n  turn | " + ' | '.join(f'{key}: {head}' for key in KEYS) + f"\n   (at once: at the decision; never: not before the jaws close; done: middle share of the turn done before; blind: over half done before, of those that turn; the same of all answers)")
     groups, families = defaultdict(list), defaultdict(list)
     for row in rows:
         groups[row['set']].append(row)
@@ -152,9 +155,9 @@ def table(rows):
             if len(chosen) >= 20:
                 line(name, chosen)
         print()
-    print('AT THE FIRST LOOK WITH THE PIECE IN, only answers that begin without it: visible pixels of 640x480 (a quarter of that in 320x240), hidden shares of the outline inside, hand')
+    print('AT THAT MOMENT, only answers that begin before it: visible pixels of 640x480 (a quarter of that in 320x240), hidden shares of the outline inside, hand')
     for name, chosen in [('ordinary recordings', families['ordinary recordings']), ('corrections', [row for row in rows if not row['set'].startswith('ordinary')])]:
-        for key in ('seen', 'in'):
+        for key in KEYS:
             for kind in ('small', 'medium', 'large'):
                 some = [row for row in chosen if key in row and row[key]['after_s'] > 0 and size(row) == kind]
                 if len(some) >= 10:
