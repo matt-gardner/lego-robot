@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en" data-base-path=""><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Training plan</title><link rel="stylesheet" href="/dashboard.css"><link rel="stylesheet" href="/plan.css"></head>
+<body><!-- dashboard-header -->
+<main class="plan-page">
+<section class="plan-now">
+  <p id="plan-updated" class="plan-muted" role="status">Loading…</p>
+  <p id="plan-summary" class="plan-summary"></p>
+  <div id="plan-running" class="plan-running"></div>
+</section>
+<section>
+  <h2>Next 24 hours</h2>
+  <p class="plan-muted">Pacific time. Future times are estimates.</p>
+  <div class="plan-scroll"><div id="plan-chart" class="plan-chart"></div></div>
+  <ol id="plan-next" class="plan-list"></ol>
+</section>
+<section id="plan-later-section" hidden><h2>After that</h2><ol id="plan-later" class="plan-list plan-later"></ol></section>
+<section><h2>What was done</h2><div id="plan-history"></div></section>
+</main>
+<script src="/plan.js"></script></body></html>

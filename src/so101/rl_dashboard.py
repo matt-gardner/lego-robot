@@ -538,12 +538,13 @@ def dashboard_header(path: str) -> str:
         "/design/training": ("DESIGN", "Arm training design"),
         "/review": ("REVIEW", "Data review"),
         "/status": ("STATUS", "Project status"),
+        "/plan": ("PLAN", "Training plan"),
     }
     section, title = pages[path]
     active = "/design" if path.startswith("/design/") else path
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == active else "") + f'>{label}</a>'
-        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/design", "Design docs"))
+        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/plan", "Plan"), ("/design", "Design docs"))
     )
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
@@ -607,6 +608,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/status": ("status.html", "text/html; charset=utf-8"),
         "/status.js": ("status.js", "text/javascript; charset=utf-8"),
         "/status.css": ("status.css", "text/css; charset=utf-8"),
+        "/plan": ("plan.html", "text/html; charset=utf-8"),
+        "/plan.js": ("plan.js", "text/javascript; charset=utf-8"),
+        "/plan.css": ("plan.css", "text/css; charset=utf-8"),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -721,6 +725,15 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                         self.respond(500, {"error": f"Cannot read status: {error}"})
                 else:
                     self.respond(404, {"error": "No status has been published yet"})
+            elif path == "/api/plan":
+                plan_path = status_path.parent / "training-plan.json"
+                if plan_path.is_file():
+                    try:
+                        self.respond(200, json.loads(plan_path.read_text()))
+                    except (OSError, ValueError) as error:
+                        self.respond(500, {"error": f"Cannot read the training plan: {error}"})
+                else:
+                    self.respond(404, {"error": "No training plan has been published yet"})
             elif path == "/api/review":
                 index = review / "index.json"
                 geometry = review / "geometry" / "manifest.json"

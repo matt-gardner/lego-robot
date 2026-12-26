@@ -38,6 +38,11 @@ rm -rf /tmp/lego-studio && mkdir /tmp/lego-studio \
 # studio_app_deploy(slug="lego-robot", source_path="/tmp/lego-studio")
 ```
 
+The Plan tab shows `status/training-plan.json` from the data folder, read on every
+request, so changing the plan needs no deployment. The format is described at the
+top of `src/so101/dashboard/plan.js`. A planned event whose start has passed shows
+"Not confirmed yet" until its state is changed.
+
 New expert recordings use `initial.expert_acceptance_version=1`: one grasp
 attempt and one push pass, with final task success still required. Failed
 attempts are rejected as complete episodes, never trimmed or relabeled as clean
