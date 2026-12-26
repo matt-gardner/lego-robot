@@ -197,8 +197,10 @@ def group(args, arm, job):
             needed = math.degrees(min(ways, key=abs))
             both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)  # It can be gripped across and along.
             wanted = WANTED['both' if both else 'one']
-            if job['what'] == 'W':  # Not always the same four angles.
-                wanted = [degrees + shift for degrees, shift in zip(wanted, np.random.default_rng(zlib.crc32(job['name'].encode())).uniform(*((-3, 3) if both else (-8, 8)), 4))]
+            if job['what'] == 'W':  # Not always the same four angles, and one that asks for (nearly) no turn, so that staying is taught as well as turning.
+                draw = np.random.default_rng(zlib.crc32(job['name'].encode()))
+                wanted = [degrees + shift for degrees, shift in zip(wanted, draw.uniform(*((-3, 3) if both else (-8, 8)), 4))]
+                wanted[draw.integers(4)] = draw.uniform(-4, 4)
             continue
         others = [i for i in range(len(poses)) if i != target]
         begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
