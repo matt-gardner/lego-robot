@@ -115,6 +115,7 @@ def main():
     parser.add_argument('--off-path', type=float, metavar='CHANCE',
                         help='chance from here on that a free-space window is shown with the arm beside its path; without it the run keeps what it had')
     parser.add_argument('--box-to-base', type=float, metavar='SHARE', help="train the base model with this share of the box loss's gradient from here on")
+    parser.add_argument('--open-prefix', action='store_true', help='from here on all inputs see each other both ways: the picture also looks at the boxes and the arm')
     parser.add_argument('--hide-past', type=float, metavar='CHANCE', help='chance from here on that a window hides the older frames of the arm history')
     parser.add_argument('--corrections', nargs=5, metavar=('VIEW', 'PER_STEP', 'WEIGHT', 'GROUPS', 'WORKERS'), help='planner corrections beside the main batch from here on')
     parser.add_argument('--corrections-closing', type=float, help="share of 'close and lift' among the single correction windows from here on; 0.15 without it")
@@ -153,7 +154,7 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_past:
+    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_past and not args.open_prefix:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
@@ -169,6 +170,8 @@ def main():
         if args.box_sights:
             use_box_sights(state)
             receipt['box_sights_from'] = receipt['changed_from']
+        if args.open_prefix:
+            state['log'].setdefault('model_parts', {})['open_prefix'] = True  # Another mask, no new weights; optimizer and weights stay.
         if args.box_to_base or args.hide_past:
             add_model_parts(state, bool(args.box_to_base), bool(args.hide_past))
             receipt['model_parts'] = state['log']['model_parts']
