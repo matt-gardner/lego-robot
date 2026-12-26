@@ -20,8 +20,12 @@ import zlib
 
 from planner_takeover import PATIENT_S, read_attempts  # First: sets thread counts before numpy.
 import numpy as np
+from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
+from from_rest import Judge
+from other_targets import evaluation_piles, in_reach
+import place_error
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as continuation
@@ -33,14 +37,52 @@ import turn_data
 from turn_data import SEEN, STILL, answer, closing_way, episode, fitting, is_square, lies_free, signed
 
 LIES = ('as it was', 'right', 'opposite')
+CROWDED, TIGHT = .010, .0003  # Metres to the nearest other piece or wall that count as crowded, and that a turned piece must keep there.
+
+
+def lies_to_try(needed, number, draw):
+    """Angles in degrees for the lie, the wanted one first. In a crowd there may only be room for a neighbouring one, or for the piece the other way round, which the jaws grip alike."""
+    if number == 1:
+        near_by = [-needed + d for d in (draw, 0., 4., -4., 7., -7.)]
+    else:
+        near_by = [-share * needed + (draw if share == 2. else 0.) for share in (2., 1.7, 2.3, 1.45, 2.6)]
+    return near_by + [angle + 180. for angle in near_by]
+
+
+def crowded_piece(args, arm, job):
+    """The job with a crowded piece as target at its moment, one from which the hand stands 20 to 80 mm (or 100 to 250) away and off in turn and place; or None."""
+    trajectory = load_trajectory(args.data / 'trajectories' / job['recording'])
+    with np.load(job['motion'], allow_pickle=False) as file:
+        k = int(np.argmin(np.abs(np.rint(file['time_s'] / DT) - job['tick'])))
+        joints, poses = file['joint_positions_rad'][k].astype(float), file['body_poses_xyz_wxyz'][k].astype(float)
+        if np.abs(poses - file['body_poses_xyz_wxyz'][0]).max() > 2e-4:
+            return None  # Something has been moved.
+    scene, hand = planner.Scene(trajectory.pile.part_bytes, poses, trajectory.static_boxes), arm.site(joints)
+    found = []
+    for i, cloud in enumerate(scene.clouds):
+        centre = scene.centre(i)
+        if not .015 < np.linalg.norm(centre - hand[:3]) < .26 or not in_reach(centre) or cKDTree(scene.others(i)).query(cloud)[0].min() > CROWDED:
+            continue
+        at = Judge(trajectory, i)(poses, joints)
+        if at and abs(at['turn']) > 15 and at['level'] > 10 and (band := 'near' if 20 <= at['away'] < 80 else 'far' if 100 <= at['away'] < 250 else None):
+            found.append(dict(job, target=int(i), band=band, gap_mm=round(float(cKDTree(scene.others(i)).query(cloud)[0].min()) * 1e3, 2), name=f"{job['name']}-c{i}"))
+    if not found:
+        return None
+    draw = np.random.default_rng(zlib.crc32(job['name'].encode()))
+    wanted = [row for row in found if row['band'] == ('far' if draw.random() < 1 / 3 else 'near')] or found
+    tight = [row for row in wanted if row['gap_mm'] < 1.5]
+    wanted = tight if tight and draw.random() < .7 else wanted
+    return wanted[draw.integers(len(wanted))]
 
 
 def scene_of(args, arm, job):
     rows, first = [], None
     draw = np.random.default_rng(zlib.crc32(job['name'].encode())).uniform(-4, 4, 3)
     for number, lie in enumerate(LIES):
-        angle = 0. if not number else -number * needed + draw[number]
-        trajectory, trial = episode(args, arm, job, math.radians(angle))
+        for angle in lies_to_try(needed, number, draw[number]) if number and args.crowded else [-number * needed + draw[number] if number else 0.]:
+            trajectory, trial = episode(args, arm, job, math.radians(angle))
+            if trial is not None:
+                break
         if trial is None:
             rows.append(dict(lie=lie, angle=round(angle, 1), result='no room to turn'))
             continue
@@ -50,8 +92,8 @@ def scene_of(args, arm, job):
         about = dict(lie=lie, angle=round(angle, 1), band=job['band'])
         if not number:
             first = np.array(recorder.q), np.array(recorder.requested), poses
-            if not lies_free(scene, target):
-                return [dict(about, result='piece does not lie free')]
+            if scene.clouds[target][:, 2].min() > planner.TABLE_Z + .001 if args.crowded else not lies_free(scene, target):
+                return [dict(about, result='piece does not lie on the table' if args.crowded else 'piece does not lie free')]
             now = closing_way(planner.rotation(arm.site(recorder.q[-1])[3:]))
             ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, arm.site(recorder.q[-1]), np.asarray(recorder.q[-1], float))]
             if not ways:
@@ -76,12 +118,20 @@ def scene_of(args, arm, job):
 
 def check(job):
     args, job = job
-    turn_data.SEEN = SEEN if job['band'] == 'near' else 0  # Far away the piece is not in the picture in ordinary recordings either; its direction and size are given.
     began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
-        rows = scene_of(args, planner.Arm(str(args.data / 'robot' / ROBOT)), job)
+        arm = planner.Arm(str(args.data / 'robot' / ROBOT))
+        if args.crowded:
+            turn_data.ROOM = TIGHT
+            place_error.ARM, asked = arm, job
+            job = crowded_piece(args, arm, job)
+            if job is None:
+                path.write_text(json.dumps(dict(job=asked, rows=[dict(lie='as it was', result='no crowded piece near')], seconds=time.time() - began), default=str))
+                return asked['name'], 'no crowded piece near'
+        turn_data.SEEN = SEEN if job['band'] == 'near' else 0  # Far away the piece is not in the picture in ordinary recordings either; its direction and size are given.
+        rows = scene_of(args, arm, job)
         path.write_text(json.dumps(dict(job=job, rows=rows, seconds=time.time() - began), default=str))
         return job['name'], ' | '.join(row['result'] for row in rows)
     except Exception as error:
@@ -91,32 +141,35 @@ def check(job):
 
 def jobs_of(args):
     names, hashes = reserved_piles(args.data)
+    present = evaluation_piles(args.data) if args.evaluation else set()
     looks = {(row['group'], row['name']): row['looks'] for row in json.loads(args.looks.read_text()) if 'looks' in row}
     arm, jobs = None, []
     demo_recorder.engine(wheels=args.data / 'engine')
     arm = planner.Arm(str(args.data / 'robot' / ROBOT))
     for folder in args.attempts:
-        assert folder.name.startswith('attempts-'), 'only attempts on training piles'
+        assert folder.name.startswith('EVALUATION-ONLY-' if args.evaluation else 'attempts-'), 'training and evaluation are mixed up'
         for row in read_attempts(folder):
             seen = looks.get((folder.name, row['name']))
             doc = json.loads((args.data / 'trajectories' / row['recording'] / 'trajectory.json').read_bytes())
-            if not seen or doc['pile_id'] in names or doc['pile_sha256'] in hashes or doc['command']['phrase'] != 'grasp':
+            if not seen or (doc['pile_id'] not in present if args.evaluation else doc['pile_id'] in names or doc['pile_sha256'] in hashes) or doc['command']['phrase'] != 'grasp':
                 continue
             with np.load(row['plans'], allow_pickle=False) as plans:
                 ticks = [round(float(t) / DT) for t in plans['time_s']]
             with np.load(row['motion'], allow_pickle=False) as file:
                 joints = file['tick_joint_positions_rad']
-            begins = start_tick(load_trajectory(args.data / 'trajectories' / row['recording']), **{key: row['late'][key] for key in ('phase', 'offset_s', 'occurrence')}) if row['late'] else 0
+            begins = start_tick(load_trajectory(args.data / 'trajectories' / row['recording']), **{key: row['late'][key] for key in ('phase', 'offset_s', 'occurrence') if key in row['late']}) if row['late'] else 0
             off = lambda at: at and abs(at['turn']) > 15 and at['level'] > 10
             wanted = [('near', look) for look in seen if look['hand'] and 20 <= look['hand']['away'] < 80 and off(look['hand'])]
-            far = [('far', look) for look in seen if look['hand'] and 100 <= look['hand']['away'] < 250 and off(look['aim'])]
+            far = [('far', look) for look in seen if look['hand'] and 100 <= look['hand']['away'] < 250 and (args.evaluation or off(look['aim']))]  # In an evaluation, choosing by one policy's plans would make every other look better.
             rng, kept = np.random.default_rng(zlib.crc32(row['name'].encode())), []
+            if args.crowded:  # Up to four clearly different moments; which piece follows later.
+                wanted, far = [('any', look) for look in seen if look['hand'] and look['hand']['away'] < 300], []
             for band, look in [*(far[k] for k in rng.permutation(len(far))[:1]), *(wanted[k] for k in rng.permutation(len(wanted)))]:
                 hand = arm.site(joints[ticks[look['n']]])
-                if sum(b == band for b, _, _ in kept) < 3 and not any(near(hand, other, SAME_HAND) for _, _, other in kept):
+                if sum(b == band for b, _, _ in kept) < (4 if args.crowded else 3) and not any(near(hand, other, SAME_HAND) for _, _, other in kept):
                     kept.append((band, look, hand))
             for band, look, _ in kept:
-                jobs.append(dict(name=f"{doc['pile_id']}-rest-{row['name']}-{look['n']}", recording=row['recording'], late=row['late'], motion=row['motion'], weights=row['weights'], tick=ticks[look['n']], first=int(begins), what='W', band=band))
+                jobs.append(dict(name=f"{doc['pile_id']}-rest-{row['name']}-{look['n']}", source=folder.name, recording=row['recording'], late=row['late'], motion=row['motion'], weights=row['weights'], tick=ticks[look['n']], first=int(begins), what='W', band=band))
     print(len(jobs), 'moments:', sum(job['band'] == 'far' for job in jobs), 'far; of', len({job['name'].rsplit('-', 1)[0] for job in jobs}), 'attempts,', len({job['name'].split('-')[0] for job in jobs}), 'piles', flush=True)
     order = np.random.default_rng(3).permutation(len(jobs))
     return [jobs[k] for k in order]
@@ -130,8 +183,10 @@ def main():
     parser.add_argument('--attempts', type=Path, nargs='+')
     parser.add_argument('--processes', type=int, default=5)
     parser.add_argument('--first', type=int)
+    parser.add_argument('--evaluation', action='store_true', help='attempts on validation piles; each answer says "evaluation only", and far moments are taken whatever the plan')
+    parser.add_argument('--crowded', action='store_true', help='the told piece is one with another within 10 mm, mostly nearly touching it, whatever the hand was sent for; a turned one needs 0.3 mm of room')
     args = parser.parse_args()
-    args.corrections, args.evaluation = args.out / 'all', False
+    args.corrections = args.out / 'all'
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     jobs = [job for job in jobs_of(args)[:args.first] if not any((args.out / 'states' / (job['name'] + end)).exists() for end in ('.json', '.failed'))]
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:

@@ -65,7 +65,7 @@ def attempt(row):
             break
         row_ = continuation.shut(plan)
         looks.append(dict(n=n, s=float(start - starts[0]), hand=judge(poses[k], joints[k]), aim=judge(poses[k], plan[-1 if row_ is None else row_]), closes=row_ is not None))
-    return dict(group=row['group'], name=row['name'], pile=row['recording'].split('/')[0], kind=row['start_kind'], success=bool(row['success']), furthest=row['furthest'], closed_s=None if until == math.inf else until - float(starts[0]), looks=looks)
+    return dict(group=row['group'], name=row['name'], pile=next(part for part in row['recording'].split('/') if part.startswith('pile_')), kind=row['start_kind'], success=bool(row['success']), furthest=row['furthest'], closed_s=None if until == math.inf else until - float(starts[0]), looks=looks)
 
 
 def ordinary(row):
@@ -100,7 +100,7 @@ def main():
     for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')) if args.ordinary else []:
         if path.parent.parent.name not in held and (doc := json.loads(path.read_bytes()))['command']['phrase'] == 'grasp' and doc['success'] and not doc['sft_exclusion'] and doc['robot_sha256'] == ROBOT[6:70]:
             paths.append(str(path.parent))
-    jobs = [dict(row, group=folder.name) for folder in args.attempts for row in read_attempts(folder) if 'whole' in row['start_kind']]
+    jobs = [dict(row, group=folder.name) for folder in args.attempts for row in read_attempts(folder) if 'whole' in row['start_kind'] or 'from rest' in row['start_kind']]
     jobs += [dict(group='ordinary recordings', folder=paths[k]) for k in np.random.default_rng(6).permutation(len(paths))[:args.ordinary]]
     jobs = jobs[:args.most]
     print(len(jobs), 'jobs', flush=True)
