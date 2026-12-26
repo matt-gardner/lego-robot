@@ -1299,6 +1299,7 @@ def train(
             save_entity_checkpoint(output / 'kept' / f'{step:06d}', policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True)
         if dense_panel is not None and ((step - validation_from) % validation_interval==0 or step in (steps, stop_at)):
             evaluate_view(step, row['samples_seen'])
+            torch.mps.empty_cache()  # Scoring's working memory, several GB, which training never uses again.
             own = [m for m in log['validation'] if m['step'] >= validation_from]
             judged = own[-1]
             if stop_on_average:

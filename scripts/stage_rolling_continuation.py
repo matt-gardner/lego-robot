@@ -103,6 +103,18 @@ def change_evaluation(state, view):
     log.setdefault('evaluation_changes', []).append(dict(step=state['step'], before=before, after=view.revision))
 
 
+def change_recordings(state, view):
+    """Let a saved training state continue on a view that differs only in its training recordings: the sampler starts a new pass, and the scores go on as one series.
+
+    The held-out recordings and the scaling must be the very same ones, so old and new scores measure the same thing.
+    """
+    if state['log']['run_config']['dense_data_identity'] != identity(view):
+        raise ValueError('the held-out recordings or the scaling differ too: that is a new evaluation')
+    change_evaluation(state, view)
+    state['log']['evaluation_changes'].pop()
+    state['log'].setdefault('recording_changes', []).append(dict(step=state['step'], after=view.revision))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('parent', type=Path)
@@ -149,6 +161,7 @@ def main():
     parser.add_argument('--home', type=Path, help='root of the data now, in place of the one the parent ran with')
     parser.add_argument('--new-evaluation', action='store_true',
                         help='the view was corrected: continue the weights and optimizer with a new sampling plan and a fresh validation history')
+    parser.add_argument('--new-recordings', action='store_true', help='only training recordings changed: a new sampling plan, everything else goes on, the scores too')
     args = parser.parse_args()
     src, dst = args.parent, args.dest
     assert read(src / 'sync_status.json')['state'] != 'running'
@@ -162,13 +175,15 @@ def main():
     prepared = json.loads((src / 'prepared.json').read_text())
     out = dst / 'training'
     out.mkdir(parents=True)
-    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.box_sights and not args.box_to_base and not args.hide_past and not args.open_prefix:
+    if args.add_motion_inputs == 'off' and not args.new_evaluation and not args.new_recordings and not args.box_sights and not args.box_to_base and not args.hide_past and not args.open_prefix:
         os.link(blob, out / 'training_state.pt')
     else:
         import torch
 
         state = torch.load(blob, map_location='cpu', weights_only=False)
         receipt = dict(receipt, changed_from=receipt['training_state_sha256'])
+        if args.new_recordings:
+            change_recordings(state, SftView(root))
         if args.new_evaluation:
             change_evaluation(state, SftView(root))
             receipt['dense_data_identity'] = state['log']['run_config']['dense_data_identity']

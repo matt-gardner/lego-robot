@@ -1,4 +1,5 @@
 """The publisher's own judgement of each command, from saved motion, and removing recordings from the view."""
+import copy
 import json
 import os
 from pathlib import Path
@@ -160,6 +161,15 @@ def test_a_stopped_run_continues_on_a_corrected_view(lego_data):
         assert sampler.commit(2)['step'] == 2
     finally:
         sampler.close()
+    # The same held-out recordings and scaling, only others to train on: the series of scores goes on.
+    from stage_rolling_continuation import change_recordings
+    change_recordings(state, new.view)
+    assert state['log']['recording_changes'][-1]['after'] == new.view.revision and len(state['log']['evaluation_changes']) == 1
+    assert state['log']['ready_checkpoint_plan']['epoch'] == 2
+    other = copy.deepcopy(state)
+    other['log']['run_config']['dense_data_identity'] = dict(identity(new.view), held_sha256='0' * 64)
+    with pytest.raises(ValueError, match='new evaluation'):
+        change_recordings(other, new.view)
     state['log']['dataset']['normalization'] = {}
     with pytest.raises(ValueError, match='another normalization'):
         change_evaluation(state, new.view)
