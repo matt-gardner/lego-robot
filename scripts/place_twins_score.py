@@ -59,11 +59,12 @@ def share(rows, rng):
 def two_sided(whole, plans):
     """As for grasps (21f1f7ff's sets), so that the commands compare: opens by ``REOPENS`` within half a second where it should, plus keeps within ``KEEPS`` where it should, minus 1.
 
-    0 for whoever always opens or never does; the planner need not have 1, as it opens slowly on a long way back to the piece.
+    0 for whoever always opens or never does; the planner need not have 1, as it opens slowly on a long way back to the piece: read a policy's number against
+    the planner's (--check). The window of 1.5 s tells a policy that opens late from one that never does.
     """
     out = {}
-    for name, one, other in (('lost or held', ('missed', 'dropped'), 'holds'), ('at or beside the goal', ('at',), 'beside')):
-        rises = {side: [float(np.max(np.asarray(plans[pair[kind][0]], float)[:15]) - pair[kind][1]) for _, pair in whole for kind in pair if kind in kinds] for side, kinds in (('opens', one), ('keeps', (other,)))}
+    for name, one, other, seconds in (('lost or held', ('missed', 'dropped'), 'holds', .5), ('lost or held, within 1.5 s', ('missed', 'dropped'), 'holds', 1.5), ('at or beside the goal', ('at',), 'beside', .5)):  # Beside the goal the planner may have arrived after 1.5 s.
+        rises = {side: [float(np.max(np.asarray(plans[pair[kind][0]], float)[:round(seconds * 30)]) - pair[kind][1]) for _, pair in whole for kind in pair if kind in kinds] for side, kinds in (('opens', one), ('keeps', (other,)))}
         if rises['opens']:
             opens_share, keeps_share = np.mean(np.array(rises['opens']) >= REOPENS), np.mean(np.array(rises['keeps']) < KEEPS)
             out[name] = dict(score=round(float(opens_share + keeps_share - 1), 2), opens=round(float(opens_share), 2), keeps=round(float(keeps_share), 2), pairs=len(rises['opens']))
