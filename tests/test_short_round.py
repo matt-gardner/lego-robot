@@ -189,6 +189,25 @@ def test_of_a_marked_scene_come_one_lie_to_stay_at_and_one_to_turn_for(lego_data
     assert abs(lone[True] / lone.total() - (.5 if marked else .25)) < .12
 
 
+def test_twins_of_closing_come_together_and_a_twin_without_both_sides_does_not(lego_data, monkeypatch):  # noqa: F811
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    for i in range(6):
+        correct(lego_data, f'o{i}', f'o{i}', 2)
+    for twin, states in dict(a=('in place', 'open beside', 'shut beside', 'holds'), b=('in place', 'open beside'), c=('open beside', 'open beside', 'shut beside'), d=(None,)).items():
+        for i, state in enumerate(states):
+            correct(lego_data, f'{twin}{i}', f'{twin}{i}', 2, entry=dict(closing=dict(state=state or 'in place', twin=twin if state else None)))
+    _, skipped = publish_corrections(lego_data.root / 'corrections/first', main_view(lego_data))
+    assert not skipped
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    entries = snapshot.view.report['corrections']
+    assert {rid for rid, entry in entries.items() if 'stay' in entry} == {'a0', 'a1', 'b0', 'b1', 'c0', 'c1'}
+    windows = CorrectionWindows(snapshot, seed=3, turned=1)
+    assert {scene for pool in windows.pools['turned'].values() for moments in pool.values() for scene in moments} == {'closing a', 'closing b'}
+    for _ in range(200):
+        rids = {snapshot.segments[snapshot.data[key][2]][0]['recording_id'] for key in windows.draw(8)}
+        assert {'a0', 'a1'} <= rids or {'b0', 'b1'} <= rids
+
+
 def test_without_a_share_nothing_changes(lego_data, monkeypatch):  # noqa: F811
     monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
     snapshot, windows = newest(lego_data, 0.)
