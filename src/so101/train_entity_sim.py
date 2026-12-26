@@ -1033,7 +1033,15 @@ def train(
     if mps_limit_gb is not None:  # Before the first scoring, or its cache grows unchecked. An allocation above it fails, and the run ends with its last save.
         torch.mps.set_per_process_memory_fraction(mps_limit_gb * 1e9 / torch.mps.recommended_max_memory())
     if dense_panel is not None and completed_step == validation_from > 0:
-        evaluate_view(completed_step, log['pile_consumed_cursor'])  # The starting point, by the same measures.
+        if (given := output / 'start_scores.json').exists():  # The same weights were scored already, in a run that ended before its first steps.
+            metrics = json.loads(given.read_text())
+            if metrics['step'] != completed_step:
+                raise ValueError('start_scores.json belongs to another step')
+            log['validation'].append(metrics)
+            save_best_weights(output / 'best', metrics, lambda path: save_entity_checkpoint(
+                path, policy, entity_config, source_checkpoint, dataset.normalization(), exist_ok=True))
+        else:
+            evaluate_view(completed_step, log['pile_consumed_cursor'])  # The starting point, by the same measures.
     accumulate = gradient_accumulation or view is not None and micro_batch_size < batch_size  # Each part has its own backward pass, so only one is held at a time.
     average = None
     if average_last:
