@@ -13,7 +13,8 @@ missed       the first one at least half a second after a closing that did not h
 wandering    the first one, 1 s from the others, jaws not shut: the hand has stayed within 20 mm of where it is for 1.5 s, is 15 to 60 mm beside the piece and 10 to 70 mm over it
 blocked      the first one, 1 s from the others, at which the hand is held up
 hover        only without wandering: the last one with the hand still 25 mm or more over where it first closed, at least half a second before the closing
-Left out and counted: a moment (other than wandering and missed) that shows under 150 pixels of the piece (320x240); a hand that has the piece between its jaws. Where the piece is not in view, training must leave out the wrist
+elsewhere    only if there is none of these and the piece was never lifted: the one with the hand nearest to the piece, however far
+Left out and counted: a moment (other than wandering, missed and elsewhere) with the hand within 40 mm beside the piece that shows under 150 pixels of it (320x240); a hand that has the piece between its jaws. Where the piece is not in view, training must leave out the wrist
 roll until it is (frames.json of next_set_handover.py).
 A hand that is held up (order 4 mm or more under it, still for 0.1 s, touching something) goes straight up first, then over, down and closes (displaced_hands.UpFirst). All others get the usual smallest move and never close where
 they stand: the policy has just failed from there.
@@ -104,8 +105,10 @@ def moments(arm, motion, ticks, first, target, command, part):
         over = [k for k in known if k < end and hands[k][2] - low >= OVER and ticks[end] - ticks[k] >= GAP and beside[k] < 3 * BESIDE and k not in chosen]
         if over:
             chosen[over[-1]] = 'hover'
+    if not chosen and lifted is None:
+        chosen[min(known, key=lambda k: np.linalg.norm(hands[k] - pieces[k]))] = 'elsewhere'
     # The closing always; the others take turns from attempt to attempt, so that few moments an attempt still give all kinds.
-    others = sorted((k for k in chosen if chosen[k] != 'closing'), key=lambda k: ('missed', 'wandering', 'hover', 'blocked').index(chosen[k]))
+    others = sorted((k for k in chosen if chosen[k] != 'closing'), key=lambda k: ('missed', 'wandering', 'hover', 'blocked', 'elsewhere').index(chosen[k]))
     turn = int(hashlib.sha256(motion['requested_joint_targets_rad'].tobytes()).hexdigest()[:8], 16) % max(1, len(others))
     kept = [k for k in chosen if chosen[k] == 'closing'] + others[turn:] + others[:turn]
     return {k: chosen[k] for k in kept[:MOST]}
@@ -172,8 +175,9 @@ def state_of(args, arm, name, seed, rng):
         scene = planner.Scene(recording.pile.part_bytes, poses, recording.static_boxes)
         pixels, touched = int(planner.WristViewAside(arm, scene).seen(joints[tick], poses)[target]), set(grasping.arm_touches(world))
         up = bool(touched) and held_up(arm, told, joints, tick) and moment != 'missed'
-        note = dict(moment=moment, command=command, pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
-        why = 'too little in view' if pixels < PIXELS and moment not in ('wandering', 'missed') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else None
+        beside = float(np.linalg.norm(arm.site(joints[tick])[:2] - scene.centre(target)[:2]))
+        note = dict(moment=moment, command=command, beside_mm=round(beside * 1e3), pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
+        why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else None
         if why:
             args.lost.append(dict(note, why=why))
             continue
