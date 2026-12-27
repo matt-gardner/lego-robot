@@ -46,7 +46,8 @@ from so101.policy_trial import PolicyTrial
 OVER, BESIDE, PIXELS, GAP, APART, MOST, LIFTED = .025, .04, 600, 250, 500, int(os.environ.get('MOMENTS', 3)), .005
 UNDER, STILL = .004, .0005
 HELD = os.environ.get('HELD') == '1'  # Whether held-up hands are corrected at all; training does not use them for now, because they do not close where all other hands would.
-LIMITS = dict(grasp=(90., 180.), place=(110., 220.))  # Processor's seconds for one way tried, and for all ways of a moment.
+SLOW = float(os.environ.get('SLOW', 1))  # Processors at low priority (nice 10 and more) do about a third of the work in the same processor time; 3 makes up for it.
+LIMITS = dict(grasp=(90. * SLOW, 180. * SLOW), place=(110. * SLOW, 220. * SLOW))  # Processor's seconds for one way tried, and for all ways of a moment.
 FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
 
 
