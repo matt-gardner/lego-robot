@@ -976,7 +976,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
         for choice in choices:
             if args.far and (touched or grasping.low_beside(hand, scene.clouds[choice[1]])):
                 continue
-            if wanted and room and time.time() - began < STATE_S:
+            if wanted and room and time.time() - began < STATE_S * args.patience:
                 row = answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice)
                 state['rows'].append(row)
                 wanted -= bool(row.get('saved'))
@@ -995,17 +995,17 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     if args.close_goals or args.lowering or args.endings:
         row['from_goal_mm'] = from_goal(scene.clouds[target], goal)
     toward, going = aim(arm, ahead) if differs == 'own' and phrase in ('grasp', 'place') else None, None
-    demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase]
+    demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase] * args.patience
     try:
         ends = rest_of_recording(lambda: continuation.start_command(begin_at(), phrase, target, goal, True), recording, state['tick']) if state.get('made') == 'moving' or state.get('made') == 'after a stroke' and differs == 'own' else None
         for report, going in ends or continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted,
                                                  closing=mine and state.get('made') not in ('missed', 'dropped') and (state.get('now') == 'close' or shut(ahead[:16]) is not None), toward=toward):
             row['tries'].append(report)
-            if time.time() - began > ANSWER_S[phrase]:
+            if time.time() - began > ANSWER_S[phrase] * args.patience:
                 break
     except demo_recorder.Failed as error:  # Even taking the order back can jam.
         row['tries'].append(dict(success=False, kind=None, why=str(error)))
-    demo_recorder.ATTEMPT_LIMIT = PATIENT_S
+    demo_recorder.ATTEMPT_LIMIT = PATIENT_S * args.patience
     last = row['tries'][-1] if row['tries'] else dict(success=False, no_plan=True, why='no plan: nothing to try', kind=None)
     row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - began)
     if row['success']:
@@ -1081,7 +1081,7 @@ def work(job):
     began, states, words = time.time(), begun_states(path) or [], ''
     finished = {state['id'] for state in states}  # The same states are found again, as ``seed`` draws them.
     try:
-        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S * args.patience
         demo_recorder.engine(wheels=args.data / 'engine')
         arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(seed)
         for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
@@ -1135,6 +1135,7 @@ def main():
     parser.add_argument('--states', type=int, default=100)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--patience', type=float, default=1., help='all limits in seconds times this: 3 for processes at nice 10 to 19, which the Mac runs at a third of the speed')
     parser.add_argument('--limit', type=Path, help='a file with the number of states to work on at once, up to --processes; read again before every state')
     parser.add_argument('--commands', nargs='+', choices=COMMANDS, default=list(COMMANDS))
     parser.add_argument('--from-commands', nargs='+', choices=COMMANDS, default=list(COMMANDS), help='recordings to take states from')

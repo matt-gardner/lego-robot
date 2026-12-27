@@ -71,7 +71,7 @@ def test_a_killed_process_is_tried_again_and_then_counted_apart(tmp_path):
 
 def test_an_attempt_cut_off_in_the_middle_goes_on_with_what_is_missing(tmp_path, monkeypatch):
     (tmp_path / 'states').mkdir()
-    args = SimpleNamespace(out=tmp_path, data=tmp_path, validation=False, remake=None, early=None, attempts=tmp_path, live=tmp_path / 'CLOSED')
+    args = SimpleNamespace(out=tmp_path, data=tmp_path, validation=False, patience=3., remake=None, early=None, attempts=tmp_path, live=tmp_path / 'CLOSED')
     job, explored = (args, 'attempts/a', 7), []
     path = driver.state_file(*job)
     driver.write_result(path, dict(states=[dict(id='a-1', rows=[dict(saved='kept')])], part=True, validation=False))
