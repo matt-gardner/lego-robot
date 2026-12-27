@@ -66,7 +66,7 @@ HANG_UP_MM, HANG_OFF_MM, HANG_S, HANG_HIGH_MM = (5., 40.), (0., 10.), (.2, 3.), 
 LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --lowering: how far a piece is off its goal; its height above the table, at least, so much more for each millimetre off, and at most; metres a second that the hand sinks.
 # With --endings: a held piece's height above the table; how far aside half of the hands are carried; goals this near count as right below, the others are this far off;
 # millimetres off its goal that a piece may end at most; metres from the recording's own goal within which moments are taken.
-END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5., 50.), (3., 15.), 3., (5., 35.), 4., .06
+END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5., 50.), (3., 15.), 3., (5., 16.5, 35.), 4., .06
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -541,13 +541,13 @@ def ending(arm, recording, number, rng):
 
 
 def end_goals(scene, piece, number, rng):
-    """Goals for a held piece in three lists: right below it, then ``END_OFF_MM`` away on one side, and on the other. All have the room that recordings leave at a goal; ``number`` spreads the directions evenly."""
+    """Goals for a held piece in three lists: right below it, then a little off on one side, and farther off on the other (``END_OFF_MM``). All have the room that recordings leave at a goal; ``number`` spreads the directions evenly."""
     centre, others = planner.box_centre(scene.clouds[piece])[:2], scene.others(piece)
     reach = np.linalg.norm(scene.clouds[piece] - planner.box_centre(scene.clouds[piece]), axis=1).max()
     tree = cKDTree(others[others[:, 2] < planner.TABLE_Z + .05][:, :2])
     inside = continuation.walled_in(scene, centre)
     first, lists = 2 * math.pi * (number * math.sqrt(2) % 1.), []  # Not ``evenly``, which spreads the heights: each height gets all directions.
-    for turn, spread, (near, far), count in ((0., math.pi, (0., END_RIGHT_MM), 2), (0., .5, END_OFF_MM, 3), (math.pi, .5, END_OFF_MM, 3)):
+    for turn, spread, (near, far), count in ((0., math.pi, (0., END_RIGHT_MM), 2), (0., .5, END_OFF_MM[:2], 3), (math.pi, .5, END_OFF_MM[1:], 3)):
         goals = []
         for _ in range(12):
             angle, off = first + turn + rng.uniform(-spread, spread), rng.uniform(near, far) / 1e3
