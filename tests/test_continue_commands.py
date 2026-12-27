@@ -104,6 +104,17 @@ def test_goals_all_round_a_piece_lie_on_opposite_sides():
     assert found[2] + found[3] > 10 and not found[1]
 
 
+def test_goals_for_the_end_of_a_place_are_below_the_piece_and_on_both_sides():
+    pile, rng, found = scene(), np.random.default_rng(1), 0
+    for number in range(100):
+        centre, lists = planner.box_centre(pile.clouds[3])[:2], driver.end_goals(pile, 3, number, rng)
+        ways = [[(np.array(goal) - centre) * 1e3 for goal in goals] for goals in lists]
+        assert all(np.linalg.norm(way) <= 3 for way in ways[0]) and all(5 <= np.linalg.norm(way) <= 35 for side in ways[1:] for way in side)
+        assert all(one @ other < 0 for one in ways[1] for other in ways[2])
+        found += all(ways)
+    assert found
+
+
 def test_one_state_is_asked_about_other_goals_pieces_and_commands():
     groups = asked()
     assert groups[0] == (1, [('push', 0, [.2, -.03], 'own')])
