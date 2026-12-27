@@ -6,8 +6,8 @@ usage: displaced_hands.py jobs DATA HEAPS.json JOBS.json --part A|B|C --pieces L
 
 The arm goes from home to above the piece and down to a place beside or over a right grasp, the one that recordings would choose. Then the planner answers from there.
 Drawn independently, so that none tells the answer: the offset; how the hand came (standing 60%, order run ahead 20%, arriving at 20 to 40 mm/s 20%); how long it stands (0.3 to 2 s); jaws up to 15 degrees wider.
-A   side 20% (5 to 20 mm sideways, 0 to 2 mm high), high 20% (4 to 10 mm high, 0 to 2 mm sideways), both 40%, right 20% (0 to 1.5 mm, 0 to 1 mm, 0 to 2 degrees: only closing is missing);
-    40% of the first three are turned 15 to 40 degrees, the others 0 to 5
+A   side 20% (5 to 20 mm sideways, 0 to 2 mm high), high 34% (4 to 10 mm high, 0 to 2 mm sideways, turned at most 5 degrees), both 26%, right 20% (0 to 1.5 mm, 0 to 1 mm, 0 to 2 degrees: only closing is missing);
+    half of side and both are turned 15 to 40 degrees, the others 0 to 5
 B   high 75%, right 25%, never turned
 C   the hand 3 to 6 mm off along the way the jaws close, lowered until it stands on the told piece (70%) or a neighbour (30%) with its order 4 to 8 mm deeper. The answer goes straight up until nothing is touched,
     then over the grasp, down, and closes.
@@ -38,9 +38,9 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.policy_trial import PolicyTrial, next_frame_tick
 
-KINDS = dict(A=(('side', .2), ('high', .2), ('both', .4), ('right', .2)), B=(('high', .75), ('right', .25)), C=(('on the piece', .7), ('on a neighbour', .3)))
+KINDS = dict(A=(('side', .2), ('high', .34), ('both', .26), ('right', .2)), B=(('high', .75), ('right', .25)), C=(('on the piece', .7), ('on a neighbour', .3)))
 COMES = ('standing', .6), ('order run ahead', .2), ('arriving', .2)
-TURNED, JAW, PIXELS, REACH = .4, 15., 600, (.10, .33)
+TURNED, JAW, PIXELS, REACH = .5, 15., 600, (.10, .33)
 OVER, TRIES, PIECES, MOVED = .04, 16, 30, .0015
 RISES, CLEAR, SLIDES = (.007, .010, .014, .020), .003, .0015  # The hand stays 2 mm lower than ordered.
 
@@ -354,7 +354,7 @@ def make_jobs(argv):
             pile = order[i]
             kind = draw(rng, KINDS[args.part])
             recording = piles[pile]['recordings'][int(rng.integers(len(piles[pile]['recordings'])))][0]
-            jobs.append(dict(name=f'{pile}-displaced-{args.part}{args.seed}-{turn}', pile=pile, recording=f'{pile}/{recording}', part=args.part, kind=kind, turned=bool(args.part == 'A' and kind != 'right' and rng.random() < TURNED), how=draw(rng, COMES), turn=turn, of=args.per_pile))
+            jobs.append(dict(name=f'{pile}-displaced-{args.part}{args.seed}-{turn}', pile=pile, recording=f'{pile}/{recording}', part=args.part, kind=kind, turned=bool(args.part == 'A' and kind in ('side', 'both') and rng.random() < TURNED), how=draw(rng, COMES), turn=turn, of=args.per_pile))
     jobs = jobs[:args.count]
     args.out.write_text(json.dumps(jobs, indent=0))
     print(len(jobs), 'jobs on', len({job['pile'] for job in jobs}), 'of', len(piles), 'piles;', Counter((job['kind'], job['turned']) for job in jobs).most_common())
