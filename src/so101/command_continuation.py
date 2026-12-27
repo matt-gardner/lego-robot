@@ -600,12 +600,17 @@ class Push(Going):
         if far <= .008:  # As near as the recorder's check asks for.
             raise planner.NoPlan('the piece is at its goal already')
         if not self.touches and not self.low(points):
-            return self.strokes_from_above(points, centre, start, goal, far)
-        here = self.go_on()
+            try:
+                return self.strokes_from_above(points, centre, start, goal, far)
+            except planner.NoPlan:  # Not as recordings begin; perhaps from here.
+                pass
+        here, last = self.go_on(), []
         if start[5] < CLOSED + .05 and attitude(arm, start)[2] < UPRIGHT:
             stroke, shift = demo.again(goal)
             if stroke is not None and shift is not None:
                 on_table.append((hand_way(arm, [start, *shift]) + far, 'along the table', stroke, shift))
+            elif stroke is not None:  # As between two strokes of a recording: straight up and down again behind the piece. For when nothing smaller works.
+                last = [(far, 'up and down', stroke, None)]
         site_now, tight = arm.site(start)[:3], arm.hits(start, self.pieces, touch=True)  # As behind a piece it has just pushed.
 
         def free_to(end):
@@ -627,7 +632,7 @@ class Push(Going):
         if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.
             on_table, above = ([row for row in rows if not slanted(row)] for rows in (on_table, above))
         here = here or next((begun for row in sorted(on_table + above, key=lambda row: row[0]) if (begun := self.go_on(row[2])) is not None), None)
-        groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above))]
+        groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above)), last]
         if not any(groups):
             raise planner.NoPlan('no free way to a stroke')
         return [rows for rows in groups if rows]
@@ -650,6 +655,11 @@ class Push(Going):
             elif kind == 'go on':
                 if self.ahead.any():
                     self.play(np.repeat(recorder.request[None], round(LET_UP_QUICK_S / DT), 0))
+            elif kind == 'up and down':
+                demo.leave()
+                demo.phase('approach').move([stroke['above']], 1.5)
+                demo.phase('descend').move(stroke['path'][:1], 1.5)
+                recorder.hold(.2)
             else:
                 recorder.phase = 'approach'
                 first_part = stroke.get('first_part', len(way))

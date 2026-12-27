@@ -545,11 +545,14 @@ class Demonstration:
                 self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
         for attempt in range(PUSH_STROKES):
             if reach and not attempt:
+                planned = self.centre()
                 reach()
-                if np.linalg.norm(goal - self.centre()[:2]) > .008 and self.arm.site(stroke['path'][0])[2] - planner.stroke_height(self.points()) > FALLEN:  # It leaned on the hand or on another piece and fell when the hand came; the stroke would pass over it.
-                    lower, way = self.again(goal)
-                    if lower is not None:
-                        stroke, shift = lower, way
+                centre = self.centre()
+                lower = self.arm.site(stroke['path'][0])[2] - planner.stroke_height(self.points()) > FALLEN  # It leaned on the hand or on another piece and fell when the hand came; the stroke would pass over it.
+                if np.linalg.norm(goal - centre[:2]) > .008 and (lower or np.linalg.norm(centre[:2] - planned[:2]) > SLID_OFF):  # Or it was dragged along, and lies no longer before the jaws.
+                    anew, way = self.again(goal)
+                    if anew is not None:
+                        stroke, shift = anew, way
                         if shift is None:
                             self.leave()
                         to_begin()
