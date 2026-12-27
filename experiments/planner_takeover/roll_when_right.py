@@ -70,7 +70,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
     parser.add_argument('out', type=Path)
-    parser.add_argument('lists', nargs='+')
+    parser.add_argument('lists', nargs='*')
     parser.add_argument('--old', type=Path)
     parser.add_argument('--each', type=int, default=300)
     parser.add_argument('--processes', type=int, default=2)
@@ -89,10 +89,14 @@ def main():
             row = report['recordings'][key]
             if row['command'] in ('grasp', 'place'):
                 groups.setdefault(f"old {row['command']}, {entry['moment']}", []).append(str(args.old / 'trajectories' / row['trajectory']))
-        for name, some in sorted(groups.items()):
-            jobs += [dict(group='old', kind=name, folder=some[i]) for i in rng.permutation(len(some))[:args.each]]
-    with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool:
-        rows = pool.map(one, jobs, chunksize=4)
+        rng.shuffle(old := [dict(group='old', kind=name, folder=some[i]) for name, some in sorted(groups.items()) for i in rng.permutation(len(some))[:args.each]])
+        jobs += old  # In a drawn order, so that a run that is stopped has some of every kind.
+    with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool, args.out.with_suffix('.jsonl').open('w') as file:
+        rows = []
+        for row in pool.imap(one, jobs, chunksize=2):
+            rows.append(row)
+            file.write(json.dumps(row) + '\n')
+            file.flush()
     args.out.write_text(json.dumps(rows))
     for name in dict.fromkeys(row['group'] for row in rows):
         some = [row for row in rows if row['group'] == name]
