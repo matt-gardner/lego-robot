@@ -12,6 +12,7 @@ larger turn      the wrist rolls over 20 degrees more than it would to the same 
 waits            part E only: after its first 0.3 s the hand is nearly still (under 5 mm/s and 5 degrees/s) for over 0.5 s before the jaws close. Recordings stop for 0.2 to 0.3 s over the piece
 reserved         a pile kept for validation or evaluation
 stays            a hand put beside or over the grasp on purpose (A, B, E) that closes within 0.3 s where it stands: another place on the piece happened to fit, but this is the mistake to unlearn
+turns though right   own attempts begun with the hand right already ("right already"): the wrist turns over 10 degrees to its closing
 RESULTS_DIR gets rows.jsonl (grows), use.txt and drop.txt (recording ids), use.json {id: {set, trajectory, made, side_mm, high_mm, turn_deg, pieces, size_mm, closes_s}}, sha256.txt
 """
 import argparse
@@ -84,6 +85,8 @@ def main():
     for row in rows:  # Not one of its measurements, but what the start was made for.
         if 'error' not in row and row['note'].get('part') in ('A', 'B', 'E') and not row['made'].endswith('right') and row['closes_s'] < .3 and 'stays' not in row['named']:
             row['named'].append('stays')
+        if 'error' not in row and 'right already' in row['made'] and row['start_turn'] > 10 and 'turns though right' not in row['named']:
+            row['named'].append('turns though right')
     wrong, rows = [row for row in rows if 'error' in row], [row for row in rows if 'error' not in row]
     good = [row for row in rows if not row['named']]
     (args.results / 'use.txt').write_text(''.join(row['id'] + '\n' for row in good))

@@ -35,7 +35,9 @@ import numpy as np
 
 from collect_trajectories import ROBOT, reserved_piles
 import displaced_hands
+from from_rest import Judge
 from look_first_replan import of_machine, patient, with_engine
+import place_error
 from planner_takeover import advance, at_decision
 from so101 import arm_planner as planner
 from so101 import command_continuation, demo_recorder
@@ -50,6 +52,33 @@ SLOW = float(os.environ.get('SLOW', 1))  # Processors at low priority (nice 10 a
 LIMITS = dict(grasp=(90. * SLOW, 180. * SLOW), place=(110. * SLOW, 220. * SLOW))  # Processor's seconds for one way tried, and for all ways of a moment.
 FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
 EXTRA = os.environ.get('EXTRA') == '1'  # Its "last free" besides the others, for a held-up closing, if no other attempt waits.
+RIGHT = int(os.environ.get('RIGHT', 0))  # So many moments of ``right_already`` besides the others; with ONLY_RIGHT=1 nothing else.
+ONLY_RIGHT = os.environ.get('ONLY_RIGHT') == '1'
+
+
+def right_already(arm, recording, motion, ticks, first, not_these, most):
+    """Up to ``most`` decisions at which the hand is right already and the jaws are open: at most 15 mm beside and above the nearest fitting grasp and 5 degrees off. Before the piece is first lifted, also after a closing
+    that missed; 1 s apart, drawn by the attempt's own digest. Training needs them beside the many that turn far; the planner may close where such a hand stands."""
+    place_error.ARM = arm
+    target, part = recording.command['target_index'], recording.pile.part_bytes[recording.command['target_index']]
+    told, joints, poses = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), motion['body_poses_xyz_wxyz'].astype(float)
+    lifted, judge, cloud = lift_tick(motion, part, target), Judge(recording, target), planner.surface_points(part)
+    known = [k for k, tick in enumerate(ticks) if first <= tick < (len(told) if lifted is None else lifted) and k not in not_these and told[max(0, tick - 1), 5] > grasping.SHUT and not held_up(arm, told, joints, tick)]
+    seed = int(hashlib.sha256(motion['requested_joint_targets_rad'].tobytes()).hexdigest()[8:16], 16)
+    found = []
+    for k in np.random.default_rng(seed).permutation(known):
+        k = int(k)
+        if len(found) == most:
+            break
+        if any(abs(ticks[k] - ticks[j]) < APART for j in found):
+            continue
+        now = poses[min(len(poses) - 1, int(np.searchsorted(motion['time_s'], ticks[k] * DT - 1e-6)))]
+        if np.linalg.norm(cloud @ planner.rotation(now[target, 3:]).T + now[target, :3] - arm.site(joints[ticks[k]])[:3], axis=1).min() > .07:
+            continue
+        at = judge(now, joints[ticks[k]])
+        if at and at['level'] <= 15 and at['high'] <= 15 and abs(at['turn']) <= 5:
+            found.append(k)
+    return found
 
 
 def before_held(line, ticks, closing):
@@ -176,6 +205,11 @@ def state_of(args, arm, name, seed, rng):
         if sum(commands.state_file(args, f"{folder.name}/{row['attempt']}", seed).name not in done for row in failed(folder)) <= args.processes:  # Nothing waits but what is under way.
             free = [k for k, name in before_held(line, ticks, held).items() if name == 'last free']
             chosen.update({k: 'last free' for k in free if all(abs(ticks[k] - ticks[j]) >= APART for j in chosen if j != held)})
+    if RIGHT:
+        if ONLY_RIGHT:  # What has a correction already is left alone.
+            kept = [state['decision'] for path in folder.parent.glob(f'before-*/states/attempts*-{attempt}-*.json') for state in json.loads(path.read_text())['states'] if any(row.get('saved') for row in state['rows'])]
+            chosen = {}
+        chosen.update({k: 'right already' for k in right_already(arm, recording, motion, ticks, first, kept if ONLY_RIGHT else chosen, RIGHT)})
     if not chosen:  # Asked before the episode is made again, which can take minutes.
         args.lost.append(dict(moment='none', why='no moment'))
         return
@@ -211,17 +245,21 @@ def state_of(args, arm, name, seed, rng):
         if why:
             args.lost.append(dict(note, why=why))
             continue
-        GOES['up'] = up
+        GOES['up'], GOES['right'] = up, arm.site(joints[tick]) if moment == 'right already' else None
         state = dict(id=f"{folder.parent.name}-{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=0., seed=seed, weights=line['weights'], moment=moment,
                      decision=int(k), policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), success=False, start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                      made=f'own {command}, {moment}' + (', held up' if up else ''), miss=note)
         yield recording, trial, state, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]), lambda again: advance(again, motion, min(tick + 100, len(told))) == 0
 
 
-GOES = dict(up=False)
+GOES = dict(up=False, right=None)
 
 
 def goings(command, begin, **state):
+    if GOES['right'] is not None:  # To the grasp nearest to the hand, not to where the policy was heading; it may close where it stands.
+        make = command_continuation.Place if command == 'place' else grasping.Early
+        return ((report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going)
+                for report, going in grasping.corrections(begin, GOES['right'], 2, False, False, 3, make=make))
     displaced_hands.OFF['now'] = True
     return displaced_hands.up_first(command, begin) if GOES['up'] else displaced_hands.at_once(command, begin, tries=2, most=3, **state)
 
