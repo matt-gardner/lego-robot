@@ -10,6 +10,8 @@ A   side 20% (5 to 20 mm sideways, 0 to 2 mm high), high 34% (4 to 10 mm high, 0
     half of side and both are turned 15 to 40 degrees, the others 0 to 3
 B   high 75%, right 25%, never turned
 D   25 to 70 mm over the grasp, 0 to 15 mm sideways, the wrist right already (0 to 3 degrees): in view, but nothing to turn. Only made if asked for
+E   20 to 50 mm beside the grasp and 15 to 50 mm over it, the hand leaning up to 6 degrees more or less; half turned 5 to 40 degrees, half 0 to 3; jaws shut 35%; the middle of the piece in view 50%, at the picture's edge 30%, just outside 20%;
+    30% only on pieces with another one within 8 mm beside them. Where the piece is not in view, training must leave out the wrist roll until it is (frames.json of next_set_handover.py says from when)
 C   the hand 3 to 6 mm off along the way the jaws close, lowered until it stands on the told piece (70%) or a neighbour (30%) with its order 4 to 8 mm deeper. The answer goes straight up until nothing is touched,
     then over the grasp, down, and closes.
 Left out and counted: a start where the hand touched anything before (A, B), stands on the wrong thing (C), moved a piece by over 1.5 mm, or shows under 150 pixels of the piece (320x240); an answer of C that slides,
@@ -39,8 +41,9 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.policy_trial import PolicyTrial, next_frame_tick
 
-KINDS = dict(A=(('side', .2), ('high', .34), ('both', .26), ('right', .2)), B=(('high', .75), ('right', .25)), D=(('above', 1.),), C=(('on the piece', .48), ('on a neighbour', .52)))  # Tries: half of the first and a fifth of the second find a start, so recordings come out about 70 to 30.
+KINDS = dict(A=(('side', .2), ('high', .34), ('both', .26), ('right', .2)), B=(('high', .75), ('right', .25)), D=(('above', 1.),), E=(('far', 1.),), C=(('on the piece', .48), ('on a neighbour', .52)))  # Tries: half of the first and a fifth of the second find a start, so recordings come out about 70 to 30.
 COMES = ('standing', .6), ('order run ahead', .2), ('arriving', .2)
+VIEWS, JAWS, CLOSE, SEEN = (('in view', .5), ('at the edge', .3), ('just outside', .2)), (('open', .65), ('shut', .35)), .3, {'in view': (600, 1e9), 'at the edge': (160, 1e9), 'just outside': (0, 160)}  # SEEN: pixels of 640x480.
 TURNED, JAW, PIXELS, REACH = .5, 15., 600, (.10, .33)
 OVER, TRIES, PIECES, MOVED = .04, 16, 30, .0015
 RISES, CLEAR, SLIDES = (.007, .010, .014, .020), .003, .0015  # The hand stays 2 mm lower than ordered.
@@ -68,6 +71,20 @@ def right_grasp(arm, scene, target, home, limits):
     return None
 
 
+def view_of(arm, joints, middle):
+    """Where the middle of the piece lies in the wrist picture: ``in view``, ``at the edge``, ``just outside``, or None if farther out."""
+    at = planner.image_position(arm.site(joints, 'wrist_cam'), middle, planner.camera_fovy(arm))
+    out = math.inf if at is None else max(-at[0], at[0] - 1, -at[1], at[1] - 1)  # Of the picture's width or height; negative inside.
+    return 'in view' if out < -.15 else 'at the edge' if out < .1 else 'just outside' if out < .6 else None
+
+
+def close_neighbour(scene, target):
+    """Whether another piece lies within 8 mm of this one, beside it and not only under or over it."""
+    own, others = scene.clouds[target], scene.others(target)
+    others = others[(others[:, 2] > own[:, 2].min() + .003) & (others[:, 2] < own[:, 2].max() + .02)]
+    return bool(len(others) and cKDTree(others).query(own)[0].min() < .008)
+
+
 class Start:
     """Finds a place for the hand and brings it there."""
 
@@ -86,13 +103,15 @@ class Start:
         angle = rng.uniform(0, 2 * math.pi)
         if kind == 'above':
             far, up = rng.uniform(0, 15), rng.uniform(25, 70)
-        turn = rng.uniform(15, 40) if self.job['turned'] else rng.uniform(0, 2 if kind == 'right' else 3)
+        if kind == 'far':
+            far, up = rng.uniform(20, 50), rng.uniform(15, 50)
+        turn = rng.uniform(5 if kind == 'far' else 15, 40) if self.job['turned'] else rng.uniform(0, 2 if kind == 'right' else 3)
         return np.array([far * math.cos(angle), far * math.sin(angle), up]) / 1e3, math.radians(turn * rng.choice((-1, 1)))
 
     def place(self, grasp, obstacles):
         """``(joints there, joints above, offset, turn)`` with room for the hand, or None."""
         arm, rng, at = self.arm, self.rng, np.r_[grasp['at'], grasp['opened']]
-        for _ in range(TRIES * (4 if self.job['part'] == 'C' else 1)):
+        for _ in range(TRIES * (4 if self.job['part'] in 'CE' else 1)):
             shift, turn = self.offset(grasp)
             there = grasping.move_hand(arm, at, shift)
             above = None if there is None else grasping.move_hand(arm, np.r_[there, at[5]], (0., 0., OVER))
@@ -100,6 +119,15 @@ class Start:
                 continue
             jaw = min(at[5] + math.radians(rng.uniform(*((0, JAW) if self.job['part'] != 'C' else (-8, 3) if self.job['kind'] == 'on the piece' else (0, 12)))), arm.opened)
             there, above = np.r_[there[:4], there[4] + turn, jaw], np.r_[above[:4], above[4] + turn, jaw]
+            if self.job['part'] == 'E':
+                if self.job['jaws'] == 'shut':
+                    there[5] = above[5] = planner.CLOSED
+                leaning = there + np.r_[0., 0., 0., math.radians(rng.uniform(-6, 6)), 0., 0.]
+                leaning = grasping.move_hand(arm, leaning, arm.site(there)[:3] - arm.site(leaning)[:3])
+                higher = None if leaning is None else grasping.move_hand(arm, np.r_[leaning, jaw], (0., 0., OVER))
+                if higher is None or view_of(arm, np.r_[leaning, jaw], self.middle) != self.job['view']:
+                    continue
+                there, above = np.r_[leaning[:5], there[5]], np.r_[higher[:5], above[5]]
             way = [above + (there - above) * u for u in np.linspace(0, 1, 9)]
             if not arm.passes_itself([above, there]) or not arm.camera_clear(way, obstacles.others):
                 continue
@@ -270,7 +298,7 @@ def at_once(command, begin, pressed=False, closing=False, toward=None, **_):
     """The usual smallest move, and a hand that still moves gets going without a soft start."""
     trial = begin()
     toward = trial.demo.arm.site(trial.demo.recorder.request) if toward is None else toward
-    for report, going in grasping.corrections(begin, toward, 4, pressed, closing, make=ComesDown if OFF['now'] else grasping.Early):
+    for report, going in grasping.corrections(begin, toward, 4, pressed, closing and not OFF['now'], make=ComesDown if OFF['now'] else grasping.Early):
         yield command_continuation.Going.judged(going, report) if not report.get('no_plan') else report, going
 
 
@@ -291,20 +319,24 @@ def state_of(args, arm, name, seed, rng):
         looked += 1
         if looked > PIECES:
             break
+        if job.get('close') and not close_neighbour(scene, int(target)):
+            why['no close neighbour'] += 1
+            continue
         home = np.r_[arm.home[:5], arm.opened]
         found = right_grasp(arm, scene, int(target), home, limits)
         if not found:
             why['no grasp from home'] += 1
             continue
         probe = Start.__new__(Start)
-        probe.arm, probe.job, probe.rng = arm, job, rng
+        probe.arm, probe.job, probe.rng, probe.middle = arm, job, rng, scene.centre(int(target))
         spot = probe.place(*found)
         if spot is None:
             why['no room for the displaced hand'] += 1
             continue
         pixels = int(planner.WristViewAside(arm, scene).seen(spot[0], poses)[target])
-        if pixels < PIXELS:
-            why['too little in view'] += 1
+        least, most = SEEN[job['view']] if job['part'] == 'E' else (PIXELS, math.inf)
+        if not least <= pixels <= most:
+            why['too little in view' if pixels < least else 'in view, but should not be'] += 1
             continue
         recording.command = dict(phrase='grasp', target_index=int(target), goal_xy=None)
         trial = PolicyTrial(arm, recording, None, None, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
@@ -325,7 +357,7 @@ def state_of(args, arm, name, seed, rng):
     turned = grasping.turn_between(here[3:], right[3:])
     miss = dict(part=job['part'], kind=job['kind'], how=job['how'] if job['part'] != 'C' else 'blocked', turned=job['turned'], side_mm=round(float(np.linalg.norm(here[:2] - right[:2]) * 1e3), 1), high_mm=round(float((here[2] - right[2]) * 1e3), 1),
                 turn_deg=round(math.degrees(min(turned, math.pi - turned)), 1), order_under_mm=round(float((here[2] - arm.site(recorder.request)[2]) * 1e3), 1), pieces=len(poses), pixels=pixels // 4, looked_at=looked, lost=dict(why),
-                size_mm=[round(float(v) * 1e3) for v in np.ptp(scene.clouds[target], axis=0)])
+                size_mm=[round(float(v) * 1e3) for v in np.ptp(scene.clouds[target], axis=0)], close=close_neighbour(scene, int(target)), **{key: job[key] for key in ('view', 'jaws') if key in job})
     state = dict(id=f"{job['name']}", recording=job['recording'], late=None, tick=tick, policy_from_tick=tick, shift_mm=miss['side_mm'], seed=seed, weights=dict(name='recording'), source_state='recording', from_rest=False,
                  made=f"displaced, {job['kind']}" + (', turned' if job['turned'] else ''), miss=miss)
 
@@ -371,7 +403,8 @@ def make_jobs(argv):
             pile = order[i]
             kind = draw(rng, KINDS[args.part])
             recording = piles[pile]['recordings'][int(rng.integers(len(piles[pile]['recordings'])))][0]
-            jobs.append(dict(name=f'{pile}-displaced-{args.part}{args.seed}-{turn}', pile=pile, recording=f'{pile}/{recording}', part=args.part, kind=kind, turned=bool(args.part == 'A' and kind in ('side', 'both') and rng.random() < TURNED), how=draw(rng, COMES), turn=turn, of=args.per_pile))
+            jobs.append(dict(name=f'{pile}-displaced-{args.part}{args.seed}-{turn}', pile=pile, recording=f'{pile}/{recording}', part=args.part, kind=kind, turned=bool((args.part == 'A' and kind in ('side', 'both') or args.part == 'E') and rng.random() < TURNED), how=draw(rng, COMES), turn=turn, of=args.per_pile,
+                             **(dict(view=draw(rng, VIEWS), jaws=draw(rng, JAWS), close=bool(rng.random() < CLOSE)) if args.part == 'E' else {})))
     jobs = jobs[:args.count]
     args.out.write_text(json.dumps(jobs, indent=0))
     print(len(jobs), 'jobs on', len({job['pile'] for job in jobs}), 'of', len(piles), 'piles;', Counter((job['kind'], job['turned']) for job in jobs).most_common())

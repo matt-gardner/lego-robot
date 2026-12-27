@@ -9,6 +9,7 @@ behind           a joint over 20 degrees behind its order
 not up first     a held-up hand (C, and own attempts that stand on something) goes over 1.5 mm level before it has risen 3 mm
 long way round   the hand's way is over 1.4 times the straight one, where that is over 15 mm; not for held-up hands, which must go up first (the coordinator's rule of 27 Dec, for every set from here on)
 larger turn      the wrist rolls over 20 degrees more than it would to the same grasp with the jaws the other way round, although that lies within its limits: the one rule for the side is the smaller turn from where the hand is
+waits            part E only: after its first 0.3 s the hand is nearly still (under 5 mm/s and 5 degrees/s) for over 0.5 s before the jaws close. Recordings stop for 0.2 to 0.3 s over the piece
 reserved         a pile kept for validation or evaluation
 RESULTS_DIR gets rows.jsonl (grows), use.txt and drop.txt (recording ids), use.json {id: {set, trajectory, made, side_mm, high_mm, turn_deg, pieces, size_mm, closes_s}}, sha256.txt
 """
@@ -30,7 +31,7 @@ from from_rest import Judge
 from side_rule import EVEN, verdict
 from so101.trajectory_data import load_trajectory
 
-RULES = 'out of place', 'early', 'moves another', 'through itself', 'behind', 'not up first', 'long way round', 'larger turn', 'reserved'
+RULES = 'out of place', 'early', 'moves another', 'through itself', 'behind', 'not up first', 'long way round', 'larger turn', 'waits', 'reserved'
 
 
 def study(job):
@@ -50,7 +51,7 @@ def study(job):
     names, hashes = other_targets.reserved_piles(place_error.DATA)
     named = [rule for rule, test in zip(RULES, (
         way['off_level'] is not None and (np.hypot(way['off_level'], way['off_high']) > 4 or way['off_turn'] > 10), down['start_up'] >= 10 and (down['turn_3'] > 10 or down['level_3'] > 8) or down['piece'] > 3, down['others'] > 3,
-        not arm.passes_itself(recording['requested_joint_targets_rad'][begin::25].astype(float)), report.get('behind_deg', 0) > 20, bool(held) and not up, not held and (way['detour'] or 0) > 1.4, other is not None and abs(turn) - abs(other) >= EVEN, doc['pile_id'] in names or doc['pile_sha256'] in hashes)) if test]
+        not arm.passes_itself(recording['requested_joint_targets_rad'][begin::25].astype(float)), report.get('behind_deg', 0) > 20, bool(held) and not up, not held and (way['detour'] or 0) > 1.4, other is not None and abs(turn) - abs(other) >= EVEN, note.get('part') == 'E' and way['pause'] > .5, doc['pile_id'] in names or doc['pile_sha256'] in hashes)) if test]
     return dict(job, id=doc['recording_id'], sha256=doc['recording_sha256'], named=named, made=entry['made'], kind=entry['kind'], note=note, no_grasp_known=way['off_level'] is None, closes_s=way['closes_s'], detour=way['detour'], pause=way['pause'],
                 start_side=down['start_level'], start_high=down['start_up'], start_turn=abs(turn), others=down['others'], pieces=len(recording.pile.part_bytes), pile=doc['pile_id'], target=target, start=[doc['correction']['recording'], begin, target])
 

@@ -49,7 +49,7 @@ def main():
     stay = [key for key, row in frames.items() if key not in unseen and abs(row['turn'] or 0) <= STAYS]
     turns = np.array([abs(row['turn'] or 0) for row in frames.values()])
     (results / 'stay.txt').write_text(''.join(key + '\n' for key in stay))
-    part = {key: next(word for word in row['set'].split('-') if word in ('A', 'B', 'C', 'C2', 'D', 'own')) for key, row in use.items()}
+    part = {key: next(word for word in row['set'].split('-') if word in ('A', 'B', 'C', 'C2', 'D', 'E', 'own')) for key, row in use.items()}
     (results / 'kinds.json').write_text(json.dumps(part, indent=0))  # So that training can draw the parts evenly.
     print('parts', dict(Counter(part.values())))
     (results / 'leave-out.txt').write_text(''.join(key + '\n' for key in wrong))
