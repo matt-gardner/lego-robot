@@ -260,6 +260,26 @@ def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(le
             again = CorrectionWindows(snapshot, instead=portions, **{**settings, 'seed': 5})
             again.restore(state)
             assert [again.draw(10) for _ in range(5)] == follows
+    # Swapped sets: the batch is the one drawn without them, but for single windows of the same command and kind.
+    file = lego_data.root / 'kinds.json'
+    middle = int(np.median([int(key.rsplit(':', 1)[1]) for key in snapshot.data]))
+    file.write_text(json.dumps({rid: [[0, 'far'], [middle, 'near']] for rid in entries if entries[rid].get('newest') != 'places'}))
+    swap = dict(swap=dict(sets=['heap-A', 'heap-D'], count=2, limit=6, at_decision=.4, kinds=str(file)))
+    old, new, used = CorrectionWindows(before, **settings), CorrectionWindows(snapshot, instead=swap, **settings), Counter()
+    kind = lambda key: (new.command[key], new.kind_of(key))
+    for step in range(60):
+        was, now = old.draw(10), new.draw(10)
+        pairs = [(a, b) for a, b in zip(was, now) if a != b]
+        assert len(pairs) <= 2 and len(set(now)) == 10 and all(kind(a) == kind(b) and from_set(b).startswith('heap') and old.command[a] == 'grasp' and a not in old.state_of for a, b in pairs)
+        used.update(new.recording[b] for _, b in pairs)
+        if step == 5:
+            state, follows = json.loads(json.dumps(new.state())), CorrectionWindows(snapshot, instead=swap, **{**settings, 'seed': 5})
+            follows.restore(state)
+        elif 5 < step < 12:
+            assert follows.draw(10) == now
+    assert len(used) == 8 and max(used.values()) == 6
+    with pytest.raises(ValueError, match='swap stands alone'):
+        CorrectionWindows(snapshot, instead=dict(swap, home={}), **settings)
     whole = lego_data.root / 'closes.json'  # One older grasp from home stays, whenever the batch has one.
     one = min(rid for rid, row in entries.items() if row.get('newest') is None and not row.get('same_state'))
     whole.write_text(json.dumps({rid: dict(closes=10 ** 6 if rid == one else None) for rid in entries}))

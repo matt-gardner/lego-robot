@@ -325,6 +325,15 @@ class CorrectionWindows:
             names = [name for portion in self.portions for name in portion['sets']]
             if set(instead) - {'portions', 'of', 'least_other', 'home'} or not self.portions or any(set(p) - {'sets', 'count', 'at_decision'} or type(p['count']) is not int or p['count'] < 1 or not p['sets'] for p in self.portions) or len(set(names)) < len(names) or set(names) & {reserved, *self.of} or turned:
                 raise ValueError('portions need sets and counts, no name twice, and no turned scenes')
+        # ``swap``: dict(sets, count, limit, at_decision, kinds). The batch is drawn as if these sets did not exist; then up to ``count`` of its single
+        # windows give way to windows of these sets of the same command and kind, so every kind keeps its share. See ``_swapped``.
+        self.swap = instead['swap'] if isinstance(instead, dict) and 'swap' in instead else None
+        self.used, self.kinds = Counter(), {}
+        if self.swap is not None:
+            if set(instead) != {'swap'} or set(self.swap) != {'sets', 'count', 'limit', 'at_decision', 'kinds'} or not self.swap['sets'] or min(self.swap['count'], self.swap['limit']) < 1 or reserved in self.swap['sets'] or turned:
+                raise ValueError('swap stands alone and needs sets, count, limit, at_decision and kinds, without turned scenes')
+            self.kinds = json.loads(Path(self.swap['kinds']).read_text())
+        self.apart = bool(self.portions or self.swap)  # Sets that are no rule for one command.
         # ``home``: dict(file, frames, count). So many grasps that begin ``frames`` or more before the jaws close stay in the batch, if it has them.
         home = (instead or {}).get('home') if self.portions else None
         self.home, self.home_count = set(), 0 if home is None else home['count']
@@ -333,9 +342,9 @@ class CorrectionWindows:
             for key, (_, command, segment, _, _) in snapshot.data.items():
                 if command == 'grasp' and closes.get(snapshot.segments[segment][0]['recording_id'], -1) - int(key.rsplit(':', 1)[1]) >= home['frames']:
                     self.home.add(key)
-        self.rules = [] if instead is None or self.portions else [instead] if isinstance(instead, dict) else list(instead)
-        self.rule_of = {name: portion for portion in self.portions for name in portion['sets']}  # The rule of every set that comes in no other way.
-        if instead is not None and not self.portions:
+        self.rules = [] if instead is None or self.apart else [instead] if isinstance(instead, dict) else list(instead)
+        self.rule_of = {name: portion for portion in (self.portions or [self.swap] * bool(self.swap)) for name in portion['sets']}  # The rule of every set that comes in no other way.
+        if instead is not None and not self.apart:
             if turned:
                 raise ValueError('instead does not go with turned scenes')
             given_up = {name for rule in self.rules for name in rule.get('of', ())}
@@ -385,9 +394,9 @@ class CorrectionWindows:
             if instead is not None:
                 self.from_set[key] = entry.get('newest')
                 if entry.get('newest') in self.rule_of:
-                    if not self.portions and command != (wanted := self.rule_of[entry['newest']].get('command', 'grasp')):
+                    if not self.apart and command != (wanted := self.rule_of[entry['newest']].get('command', 'grasp')):
                         raise ValueError(f'{rid} is no {wanted}, and only windows of the same command give way')
-                    first, later = self.stock.setdefault(entry['newest'], {}).setdefault(rid if self.portions else entry['attempt'], ([], []))
+                    first, later = self.stock.setdefault(entry['newest'], {}).setdefault(rid if self.apart else entry['attempt'], ([], []))
                     (first if frame == entry['decision_frame'] else later).append(key)
                     continue
             if newest and entry.get('newest'):
@@ -418,6 +427,42 @@ class CorrectionWindows:
                 raise ValueError(f'this set has no states with several targets named {reserved!r}')
         if missing := set(self.rule_of) - set(self.stock):
             raise ValueError(f'the view has no newest sets named {sorted(missing)}')
+        self.recording = {key: snapshot.segments[segment][0]['recording_id'] for key, (_, _, segment, _, _) in snapshot.data.items()} if self.swap else {}
+        self.of_kind = defaultdict(lambda: defaultdict(lambda: ([], [])))  # The windows of the swapped sets by command and kind, then recording: those of the decision, and later ones.
+        if self.swap:
+            for name in sorted(self.swap['sets']):
+                for rid, sides in self.stock[name].items():
+                    for side, keys in enumerate(sides):
+                        for key in keys:
+                            self.of_kind[self.command[key], self.kind_of(key)][rid][side].append(key)
+
+    def kind_of(self, key):
+        """What a window shows, by its own first frame: the last kind of its recording that has begun. ``kinds``: ``{recording id: [[first frame, name], ...]}``, in order."""
+        rows = self.kinds.get(self.recording[key])
+        if not rows:
+            return None
+        frame = int(key.rsplit(':', 1)[1])
+        return next((name for begins, name in reversed(rows) if begins <= frame), rows[0][1])
+
+    def _swapped(self, chosen, singles):
+        """``chosen`` with windows of the swapped sets in place of single windows of the same command and kind. The least used recording comes first, none more than ``limit`` times."""
+        chosen, left = list(chosen), self.swap['count']
+        for place in self.stock_rng.permutation(np.arange(singles, len(chosen))):
+            kind = self.kind_of(chosen[place])
+            own = {} if kind is None else self.of_kind.get((self.command[chosen[place]], kind), {})
+            able = [rid for rid in sorted(own) if self.used[rid] < self.swap['limit'] and any(key not in chosen for side in own[rid] for key in side)]
+            if not left or not able:
+                continue
+            least = min(self.used[rid] for rid in able)
+            able = [rid for rid in able if self.used[rid] == least]
+            rid = able[self.stock_rng.integers(len(able))]
+            first, later = own[rid]
+            wanted, other = (first, later) if self.stock_rng.random() < self.swap['at_decision'] else (later, first)
+            keys = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
+            chosen[place] = keys[self.stock_rng.integers(len(keys))]
+            self.used[rid] += 1
+            left -= 1
+        return chosen
 
     def _give_way(self, chosen, singles):
         """``chosen`` with windows of the ``instead`` sets in place of some of its single windows of the same command; ``singles``: where the single windows begin."""
@@ -550,6 +595,8 @@ class CorrectionWindows:
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
                 chosen.append(left[self.rng.integers(len(left))])
+        if self.swap:
+            return self._swapped(chosen, singles)
         if self.portions:
             return self._with_portions(chosen, singles)
         if self.instead is not None:
@@ -584,6 +631,8 @@ class CorrectionWindows:
         state = dict(pin=self.pin, rng=self.rng.bit_generator.state, queue={name: list(queue) for name, queue in self.queue.items()})
         if self.instead is not None:
             state['instead'] = dict(settings=self.instead, rng=self.stock_rng.bit_generator.state, rounds={name: list(left) for name, left in self.rounds.items()})
+            if self.swap:
+                state['instead']['used'] = dict(self.used)
         return state if self.reserved is None else dict(state, reserved=dict(name=self.reserved, rng=self.own_rng.bit_generator.state, order=list(self.order)))
 
     def restore(self, state):
@@ -595,6 +644,7 @@ class CorrectionWindows:
             raise ValueError('the state belongs to other sets that take the place of older grasps')
         if self.instead is not None:
             self.stock_rng.bit_generator.state, self.rounds = state['instead']['rng'], {name: list(left) for name, left in state['instead']['rounds'].items()}
+            self.used = Counter(state['instead'].get('used', {}))
         self.rng.bit_generator.state, self.queue = state['rng'], {name: list(queue) for name, queue in state['queue'].items()}
         if self.reserved is not None:
             self.own_rng.bit_generator.state, self.order = state['reserved']['rng'], list(state['reserved']['order'])
