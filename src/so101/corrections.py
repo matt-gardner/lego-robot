@@ -10,6 +10,7 @@ for any recording. The main view never takes a correction in. See docs/PLANNER_C
 """
 from collections import Counter, defaultdict
 import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -318,8 +319,16 @@ class CorrectionWindows:
             # Fixed portions of every batch, whatever their command, see ``_with_portions``.
             self.portions, self.of, self.least = instead['portions'], instead.get('of', ()), instead.get('least_other', 0)
             names = [name for portion in self.portions for name in portion['sets']]
-            if set(instead) - {'portions', 'of', 'least_other'} or not self.portions or any(set(p) - {'sets', 'count', 'at_decision'} or type(p['count']) is not int or p['count'] < 1 or not p['sets'] for p in self.portions) or len(set(names)) < len(names) or set(names) & {reserved, *self.of} or turned:
+            if set(instead) - {'portions', 'of', 'least_other', 'home'} or not self.portions or any(set(p) - {'sets', 'count', 'at_decision'} or type(p['count']) is not int or p['count'] < 1 or not p['sets'] for p in self.portions) or len(set(names)) < len(names) or set(names) & {reserved, *self.of} or turned:
                 raise ValueError('portions need sets and counts, no name twice, and no turned scenes')
+        # ``home``: dict(file, frames, count). So many grasps that begin ``frames`` or more before the jaws close stay in the batch, if it has them.
+        home = (instead or {}).get('home') if self.portions else None
+        self.home, self.home_count = set(), 0 if home is None else home['count']
+        if home is not None:
+            closes = {rid: row['closes'] for rid, row in json.loads(Path(home['file']).read_text()).items() if row['closes'] is not None}
+            for key, (_, command, segment, _, _) in snapshot.data.items():
+                if command == 'grasp' and closes.get(snapshot.segments[segment][0]['recording_id'], -1) - int(key.rsplit(':', 1)[1]) >= home['frames']:
+                    self.home.add(key)
         self.rules = [] if instead is None or self.portions else [instead] if isinstance(instead, dict) else list(instead)
         self.rule_of = {name: portion for portion in self.portions for name in portion['sets']}  # The rule of every set that comes in no other way.
         if instead is not None and not self.portions:
@@ -431,10 +440,10 @@ class CorrectionWindows:
         answers, and pushes and views as long as ``least_other`` of them stay; last places near the goal and 'close and lift'.
         Within a set each recording comes once per round."""
         chosen, count = list(chosen), sum(portion['count'] for portion in self.portions)
-        gone = []
+        gone, home = [], [i for i, key in enumerate(chosen) if key in self.home][:self.home_count]
 
-        def leave(places):
-            gone.extend(place for place in places if place not in gone and len(gone) < count)
+        def leave(places, last=False):
+            gone.extend(place for place in places if place not in gone and (last or place not in home) and len(gone) < count)
 
         def places(command, close=False, near=False, group=False, source=...):
             return [i for i, key in enumerate(chosen) if self.command[key] in command and (i < singles) == group and (self.where[key] == 'close and lift') == close and (self.where[key] in NEAR) == near and (source is ... or self.from_set.get(key) == source)]
@@ -447,7 +456,7 @@ class CorrectionWindows:
         other = [i for i, key in enumerate(chosen) if self.command[key] in ('push', 'view')]
         leave(other[::-1][:max(0, len(other) - self.least)])
         leave([i for near, close in ((True, False), (False, True)) for group in (False, True) for i in places(['grasp', 'place'], close, near, group)])
-        leave(range(len(chosen))[::-1])
+        leave(range(len(chosen))[::-1], last=True)
         chosen = [key for i, key in enumerate(chosen) if i not in gone]
         for portion in self.portions:
             names = sorted(portion['sets'])

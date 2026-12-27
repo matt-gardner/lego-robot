@@ -112,6 +112,14 @@ def test_every_episode_runs_once_and_does_not_depend_on_slots_or_batches():
     assert clock['decisions'] == sum(policy.batches) == len(one.acts) and max(policy.batches) <= 4 and max(policy.batches) > 1
 
 
+def test_an_episode_goes_only_to_a_server_that_has_its_start():
+    length = dict(good=3, bad=5)
+    first, second = Server(length, 2), Server(length, 4)
+    episodes, _, _ = run([first, second], fits=lambda client, episode: (client is first) == (episode.start == 'bad'))
+    names = {start: [e.name for e in episodes if e.start == start] for start in length}
+    assert sorted(first.begun) == sorted(names['bad']) and sorted(second.begun) == sorted(names['good']) and all(e.success is (e.start == 'good') for e in episodes)
+
+
 def test_the_wobble_of_the_commands_is_what_a_smoothing_takes_away():
     def commanded(path, extra=0.):
         """The path in radians, sent in chunks of which half a second is carried out, the last one for 6 rows."""

@@ -284,9 +284,10 @@ def known_by_now(beliefs, episode, arrays, limits, errors=None):
     return copy(believe(belief, arrays['since_piece'], arrays['since_arm'][:, rig['link']], rig, jaw, np.where(np.isfinite(told), told, jaw)))
 
 
-def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900., more=lambda: True):
+def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900., more=lambda: True, fits=lambda client, episode: True):
     """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
 
+    ``fits`` says whether a client's server has the start of an episode; the others wait for a slot of another one.
     A batch waits until ``share`` of the running episodes are ready for it, at most ``hold`` seconds.
     Once ``more()`` is false no further episode begins; the running ones end, the others keep no outcome.
     A decision's noise comes from the episode's seed and the decision's number, so slots and batches do not matter.
@@ -301,8 +302,8 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
         """The episode this slot goes on with. It keeps its place until the running one ends."""
         if not more():
             return None
-        if place not in reserved and waiting:
-            reserved[place] = waiting.pop()
+        if place not in reserved and (own := next((i for i in range(len(waiting) - 1, -1, -1) if fits(place[0], waiting[i])), None)) is not None:
+            reserved[place] = waiting.pop(own)
         episode = reserved.get(place)
         return episode and (episode.name, episode.start, episode.keep_motion)
 

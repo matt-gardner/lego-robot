@@ -249,6 +249,16 @@ def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(le
             again = CorrectionWindows(snapshot, instead=portions, **{**settings, 'seed': 5})
             again.restore(state)
             assert [again.draw(10) for _ in range(5)] == follows
+    whole = lego_data.root / 'closes.json'  # One older grasp from home stays, whenever the batch has one.
+    one = min(rid for rid, row in entries.items() if row.get('newest') is None and not row.get('same_state'))
+    whole.write_text(json.dumps({rid: dict(closes=10 ** 6 if rid == one else None) for rid in entries}))
+    tight = dict(portions, portions=[dict(sets=['heap-A'], count=5), dict(sets=['heap-D'], count=3)])  # Two of ten are left for the others.
+    kept = CorrectionWindows(snapshot, instead=dict(tight, home=dict(file=str(whole), frames=75, count=1)), **settings)
+    plain = CorrectionWindows(snapshot, instead=tight, **settings)
+    older = lambda batch: sum(key in kept.home for key in batch)
+    assert kept.home and not any(from_set(key) for key in kept.home)
+    pairs = [(older(plain.draw(10)), older(kept.draw(10))) for _ in range(100)]
+    assert all(b >= min(a, 1) for a, b in pairs) and sum(b > 0 for _, b in pairs) > sum(a > 0 for a, _ in pairs)
     for wrong in (dict(portions=[]), dict(portions, of=['heap-A']), dict(portions, portions=portions['portions'] * 2), dict(portions, portions=[dict(sets=['heap-A'], count=0)])):
         with pytest.raises(ValueError):
             CorrectionWindows(snapshot, instead=wrong, **settings)
