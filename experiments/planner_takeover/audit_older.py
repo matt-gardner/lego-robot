@@ -34,7 +34,8 @@ def study(job):
         way, down = manners(recording, begin, close, Judge(recording, recording.command['target_index']), len(phases) - 1), early(dict(folder=str(folder), set='', early=False))
         if way['off_level'] is not None and (np.hypot(way['off_level'], way['off_high']) > 4 or way['off_turn'] > 10):
             named.append('closes out of place')
-        if way.get('low_turn') is not None and (down['turn_3'] > 10 or down['level_3'] > 8) or down['piece'] > 3:
+        first_look = way.get('low_turn') is not None and (way['low_turn'] > 10 or way['low_level'] > 8)  # List A; list B then asks at 3 mm, or for a pushed piece.
+        if first_look and (down['turn_3'] > 10 or down['level_3'] > 8 or down['piece'] > 3):
             named.append('comes down early')
     if not place_error.ARM.passes_itself(orders[begin::25]):
         named.append('through the arm itself')
