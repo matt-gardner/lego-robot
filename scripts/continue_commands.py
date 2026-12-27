@@ -1089,7 +1089,7 @@ def arriving(args):
                 continue
             line = json.loads(text)
             name = f"{args.attempts}/{line['attempt']}"
-            if name in given or not line['motion'] or line['command'] not in args.from_commands or (args.near_goal or args.after_pick) and (line['command'] != 'place' or line['success']):
+            if name in given or not line['motion'] or line['command'] not in args.from_commands or (args.near_goal or args.after_pick) and line['command'] != 'place' or (args.near_goal or args.after_pick or args.failed_only) and line['success']:
                 continue
             try:
                 for kind in ('motion', 'decisions'):
@@ -1148,6 +1148,7 @@ def main():
     parser.add_argument('--up-mm', type=float, nargs=2, default=END_UP_MM, help='with --endings: lowest and highest that the piece is held')
     parser.add_argument('--after-pick', action='store_true', help='with --attempts: failed places, from what went wrong after the piece had been lifted, at most 3 decisions of each')
     parser.add_argument('--live', type=Path, help='with --attempts: take attempts as they are written, until this file is there')
+    parser.add_argument('--failed-only', action='store_true', help='with --live: nothing from attempts that succeeded')
     parser.add_argument('--whole', type=Path, help='a file with recordings (pile/trajectory): do their own tasks again from the very start; needs --own-only')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
