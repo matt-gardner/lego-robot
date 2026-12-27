@@ -84,6 +84,9 @@ def main():
     (args.results / 'sha256.txt').write_text(f'{digest}  of the lines "recording_id recording_sha256" of use.txt, sorted by id\n')
     print(f"{len(jobs)} recordings, not measured {len(wrong)}, {len(good)} to use from {len({row['pile'] for row in good})} piles with {len({(row['pile'], row['target']) for row in good})} different pieces; same start twice {len(rows) - len({row['folder'] for row in rows})}; no fitting grasp known {sum(row['no_grasp_known'] for row in rows)}", wrong[:1])
     print('named:', Counter(word for row in rows for word in row['named']).most_common(), 'sha256', digest)
+    for name in sorted({row['set'] for row in good}):  # Against the grasp that the answer really takes, not the one the start was drawn from.
+        turns = np.array([row['start_turn'] for row in good if row['set'] == name])
+        print(f"  {name}, to use {len(turns)}: wrist right already (up to 3 degrees) {np.mean(turns <= 3):.0%}, 3 to 15 {np.mean((turns > 3) & (turns < 15)):.0%}, 15 or more to turn {np.mean(turns >= 15):.0%}")
     q = lambda some, key: np.percentile([row[key] for row in some if row[key] is not None] or [0], [10, 50, 90]).round(1).tolist()
     for name in sorted({(row['set'], row['made']) for row in rows}):
         some = [row for row in rows if (row['set'], row['made']) == name]
