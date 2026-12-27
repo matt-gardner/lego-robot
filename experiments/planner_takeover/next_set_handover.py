@@ -45,7 +45,7 @@ def main():
         print('not ready, left for the next round:', len(missing))
         use, missing = {key: row for key, row in use.items() if key in rows}, []
         (results / 'use.txt').write_text(''.join(key + '\n' for key in use))
-    frames = {key: dict(seen=rows[key].get('seen150'), start=rows[key]['start'], closes=rows[key]['closes'], turn=rows[key].get('turn'), done150=rows[key].get('done150')) for key in use if key in rows}  # done150: degrees of roll from start to seen, signed like turn; up to the closing if never seen.
+    frames = {key: dict(seen=rows[key].get('seen150'), start=rows[key]['start'], closes=rows[key]['closes'], turn=rows[key].get('turn'), done150=rows[key].get('done150')) for key in use if key in rows}  # done150: degrees of roll from start to seen, signed like turn; null if never seen.
     (results / 'frames.json').write_text(json.dumps(frames, indent=0))
     docs = {key: json.loads((out / 'trajectories' / row['trajectory'] / 'trajectory.json').read_text()) for key, row in use.items()}
     names, hashes = other_targets.reserved_piles(DATA)
