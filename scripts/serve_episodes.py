@@ -34,6 +34,7 @@ from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episode_client import NAME
 from so101.episodes import ArmPickler, ArmUnpickler, PreparedStart, Slot
 from so101.exchange import load, receive, remove, send
+from so101.moments import Moments
 from so101.trajectory_data import load_trajectory
 
 POLL, HISTORY, MOST_RESTARTS = .003, 4, 10
@@ -81,12 +82,15 @@ def prepare(args, arm, store, info):
 class Place:
     """One slot: its world and the episode running in it."""
 
-    def __init__(self, number):
+    def __init__(self, number, arm=None):
+        """With ``arm`` the state at every decision is noted, see ``so101.moments``."""
         self.number, self.slot, self.trial, self.episode, self.busy = number, Slot(), None, None, 0.
+        self.arm, self.moments = arm, None
 
     def begin(self, wanted, find):
         start = find(wanted['start'])
         self.trial = self.slot.begin(start)
+        self.moments = None if self.arm is None or not wanted['keep_motion'] else Moments(self.arm, start)
         self.episode, self.start, self.keep = wanted['episode'], wanted['start'], wanted['keep_motion']
         self.tick, self.began, self.busy = start.late['tick'], time.time(), 0.
         self.best, self.best_tick = None, self.tick
@@ -128,6 +132,9 @@ def answer(place, info, targets, find, motion):
                 reply['ended'] = place.outcome()
                 arrays = {f'final_{key}': value[-1:] for key, value in place.trial.newest(1).items()}
                 if place.keep:
+                    if place.moments is not None and not reply['ended']['success']:  # First, so that whoever sees the motion finds the states too.
+                        (motion.parent / 'states').mkdir(exist_ok=True)
+                        place.moments.write(motion.parent / 'states' / f'{episode}.states')
                     motion.mkdir(exist_ok=True)
                     send(motion, episode, reply['ended'], **{key: np.asarray(value) for key, value in place.trial.demo.recorder.channels().items()})
                 place.trial = place.episode = None
@@ -151,12 +158,14 @@ def answer(place, info, targets, find, motion):
         if place.trial.sent < len(place.trial.demo.recorder.observations):  # Nothing new after a refused request.
             since = place.trial.observe()
             arrays.update(since_joints=since['joints'], since_applied=since['previous_applied'], since_arm=since['arm_poses'], since_piece=since['body_poses'][:, place.trial.demo.target])
+        if place.moments is not None:
+            place.moments.keep(place.trial)
     return reply, arrays
 
 
 def work(args, arm, store, numbers):
     """Runs in a process of its own: serve these slots until the parent is gone."""
-    parent, places, starts = os.getppid(), [Place(number) for number in numbers], OrderedDict()
+    parent, places, starts = os.getppid(), [Place(number, arm if args.states else None) for number in numbers], OrderedDict()
 
     def find(name):
         path = store / f'{name}.start'
@@ -222,6 +231,7 @@ def main():
     parser.add_argument('--preparers', type=int, default=1, help='starts prepared at the same time')
     parser.add_argument('--time-limit', type=float, default=600., help='physics seconds before an episode is given up, reported as an error')
     parser.add_argument('--idle-limit', type=float, default=7200., help='seconds without any message before the server ends')
+    parser.add_argument('--states', action='store_true', help='keep the state at every decision of failed attempts whose motion is kept, in EXCHANGE/states, see so101.moments; the motion stays the same')
     args = parser.parse_args()
     if list(args.exchange.glob('*')):
         raise SystemExit(f'{args.exchange} is not empty')
