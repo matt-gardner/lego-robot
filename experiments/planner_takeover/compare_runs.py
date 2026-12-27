@@ -61,12 +61,15 @@ def one(job):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
-    parser.add_argument('runs', type=Path, nargs='+')
+    parser.add_argument('runs', nargs='+', help='FOLDER or NAME=FOLDER')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--processes', type=int, default=2)
     parser.add_argument('--first', type=int)
+    parser.add_argument('--command', help='only attempts of this command')
     args = parser.parse_args()
-    jobs = [dict(run=run.name, folder=str(run), line=line) for run in args.runs for line in sorted(map(json.loads, (run / 'attempts.jsonl').read_text().splitlines()), key=lambda line: (line['start'], line['repeat']))[:args.first]]
+    lines = lambda run: [line for line in map(json.loads, (run / 'attempts.jsonl').read_text().rpartition('\n')[0].splitlines()) if args.command in (None, line['command']) and line.get('motion', True)]
+    named = [(name, Path(folder)) if folder else (Path(name).name, Path(name)) for name, _, folder in (run.partition('=') for run in args.runs)]
+    jobs = [dict(run=name, folder=str(run), line=line) for name, run in named for line in sorted(lines(run), key=lambda line: (line['start'], line['repeat']))[:args.first]]
     with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool:
         rows = pool.map(one, jobs, chunksize=2)
     args.out.write_text(json.dumps(rows))
