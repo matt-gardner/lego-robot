@@ -67,8 +67,8 @@ LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --l
 # With --endings: a held piece's height above the table; how far aside half of the hands are carried; goals this near count as right below, the others are this far off;
 # millimetres off its goal that a piece may end at most; metres from the recording's own goal within which moments are taken.
 END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5., 50.), (3., 15.), 3., (5., 16.5, 35.), 4., .06
-# With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; that it may shift in the hand; from its goal within which opened jaws mean to let it go there; moments of one attempt.
-PICKED, CAUGHT, IN_HAND, NEAR_GOAL, AFTER_PICK_MOST = .005, .012, .015, .05, 3
+# With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; how far that may be when it is out of the hand; from its goal within which opened jaws mean to let it go there; moments of one attempt.
+PICKED, CAUGHT, OUT_OF_HAND, NEAR_GOAL, AFTER_PICK_MOST = .005, .012, .02, .05, 3
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -775,25 +775,23 @@ def after_pick(arm, joints, bodies, recording, taken, shown):
     up = np.array([some[:, 2].min() for some in points]) - planner.TABLE_Z
     off = np.array([np.linalg.norm(planner.box_centre(some)[:2] - goal) for some in points])
     sites = [arm.site(q) for q in joints]
-    there = np.array([planner.rotation(site[3:]).T @ (pose[:3] - site[:3]) for site, pose in zip(sites, poses)])  # The piece in the hand's frame.
     near = np.array([np.linalg.norm(some - site[:3], axis=1).min() for some, site in zip(points, sites)])  # Between the jaws, not tipped up by them.
     rises = np.flatnonzero((up - up[0] > PICKED) & (near < CAUGHT))
     if not len(rises):
         return []
-    picked = int(rises[0])
-    kept = np.linalg.norm(there - there[picked], axis=1) < IN_HAND
-    gone = np.flatnonzero(~kept & (np.arange(len(kept)) > picked))
-    lost = int(gone[0]) if len(gone) else len(kept)
-    shut = joints[picked, 5]
+    picked, shut = int(rises[0]), joints[int(rises[0]), 5]
+    out_of_hand = (near > OUT_OF_HAND) | (joints[:, 5] > shut + LET_GO)  # A held piece may shift; it is out of the hand when it is no longer at the jaws, or they have opened.
+    gone = np.flatnonzero(out_of_hand & (np.arange(len(near)) > picked))
+    lost = int(gone[0]) if len(gone) else len(near)
     chosen = {name: [] for name in ('not let go', 'let go beside', 'lost', 'held')}
     for k, frame in enumerate(shown):
-        if frame <= picked or frame >= len(kept):
+        if frame <= picked or frame >= len(near):
             continue
         if frame < lost:
             if joints[frame, 5] < shut + LET_GO / 2:
                 chosen['not let go' if off[frame] <= .008 and up[frame] < SET_DOWN / 2 else 'held'].append(k)
-        elif frame > lost + 9 and off[frame] > .010 and np.linalg.norm(there[frame] - there[picked]) >= IN_HAND:  # 0.3 s later, and not caught again.
-            chosen['let go beside' if joints[lost:frame + 1, 5].max() > shut + LET_GO and off[lost] < NEAR_GOAL else 'lost'].append(k)
+        elif frame > lost + 9 and off[frame] > .010 and out_of_hand[frame]:  # 0.3 s later, and not caught again.
+            chosen['let go beside' if joints[lost, 5] > shut + LET_GO and off[lost] < NEAR_GOAL else 'lost'].append(k)
     carried = list(chosen['held'])
     chosen['held'].sort(key=lambda k: off[shown[k]] + up[shown[k]])
     if len(carried) > 2:  # Then one from the middle of the carrying: the nearest ones often lie side by side at the very end.
