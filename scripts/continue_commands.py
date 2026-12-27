@@ -1068,6 +1068,8 @@ def work(job):
         for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
             states.append(explore(args, arm, *found, rng))
             words += ' '.join(f"{row['command']}:{row['kind'] if row['success'] else '-' if row['tries'] and not row['tries'][-1].get('no_plan') else 'x'}" for row in states[-1]['rows']) + ' | '
+            if args.live:  # A round may be cut off at any time: what is done counts.
+                write_result(path, dict(states=states, part=True, validation=args.validation, seconds=time.time() - began))
         result = dict(states=states)
     except Exception as error:
         result = dict(states=states, name=name, seed=seed, error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
