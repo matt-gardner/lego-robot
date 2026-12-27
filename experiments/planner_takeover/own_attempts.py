@@ -49,6 +49,7 @@ HELD = os.environ.get('HELD') == '1'  # Whether held-up hands are corrected at a
 SLOW = float(os.environ.get('SLOW', 1))  # Processors at low priority (nice 10 and more) do about a third of the work in the same processor time; 3 makes up for it.
 LIMITS = dict(grasp=(90. * SLOW, 180. * SLOW), place=(110. * SLOW, 220. * SLOW))  # Processor's seconds for one way tried, and for all ways of a moment.
 FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
+EXTRA = os.environ.get('EXTRA') == '1'  # Its "last free" besides the others, for a held-up closing, if no other attempt waits.
 
 
 def before_held(line, ticks, closing):
@@ -170,6 +171,11 @@ def state_of(args, arm, name, seed, rng):
     if FREE:
         held = next((k for k, name in chosen.items() if name == 'closing' and held_up(arm, told, joints, ticks[k])), None)
         chosen = {} if held is None else before_held(line, ticks, held)
+    elif EXTRA and (held := next((k for k, name in chosen.items() if name == 'closing' and held_up(arm, told, joints, ticks[k])), None)) is not None:
+        done = {path.name for path in (args.out / 'states').glob('*.json')}
+        if sum(commands.state_file(args, f"{folder.name}/{row['attempt']}", seed).name not in done for row in failed(folder)) <= args.processes:  # Nothing waits but what is under way.
+            free = [k for k, name in before_held(line, ticks, held).items() if name == 'last free']
+            chosen.update({k: 'last free' for k in free if all(abs(ticks[k] - ticks[j]) >= APART for j in chosen if j != held)})
     if not chosen:  # Asked before the episode is made again, which can take minutes.
         args.lost.append(dict(moment='none', why='no moment'))
         return
