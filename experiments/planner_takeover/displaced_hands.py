@@ -265,15 +265,20 @@ class UpFirst(grasping.Continuation):
         return bool(len(away) and sites[:away[0] + 1, 2].max() - sites[0, 2] < CLEAR)
 
 
+class UpPlace(UpFirst, command_continuation.Place):
+    """The same, and then the piece is placed."""
+
+
 def up_first(command, begin, **_):
-    first = UpFirst(begin(), np.zeros(7))
+    make = UpPlace if command == 'place' else UpFirst
+    first = make(begin(), np.zeros(7))
     first.toward = first.arm.site(first.demo.world.joints())
     first.look()
     plans = first.plans()
     if not plans:
         yield dict(kind='up and over', success=False, no_plan=True, why=f'no plan: no free way up and over {dict(first.why)}'), first
     for plan in plans[:4]:
-        going = UpFirst(begin(), first.toward)
+        going = make(begin(), first.toward)
         going.stuck = going.stands = True  # The order comes back to the hand during the first moments.
         report = going.run('straight', plan=plan)
         report['kind'] = 'up and over'
@@ -294,12 +299,17 @@ class ComesDown(grasping.Early):
         return False
 
 
-def at_once(command, begin, pressed=False, closing=False, toward=None, **_):
+class ComesPlace(ComesDown, command_continuation.Place):
+    """The same for a place that has not picked up its piece yet."""
+
+
+def at_once(command, begin, pressed=False, closing=False, toward=None, tries=4, most=math.inf, **_):
     """The usual smallest move, and a hand that still moves gets going without a soft start."""
     trial = begin()
     toward = trial.demo.arm.site(trial.demo.recorder.request) if toward is None else toward
-    for report, going in grasping.corrections(begin, toward, 4, pressed, closing and not OFF['now'], make=ComesDown if OFF['now'] else grasping.Early):
-        yield command_continuation.Going.judged(going, report) if not report.get('no_plan') else report, going
+    make = ComesPlace if command == 'place' else ComesDown if OFF['now'] else grasping.Early
+    for report, going in grasping.corrections(begin, toward, tries, pressed, closing and not OFF['now'], most, make=make):
+        yield report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going
 
 
 def state_of(args, arm, name, seed, rng):
