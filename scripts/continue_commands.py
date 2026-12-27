@@ -846,7 +846,9 @@ def kept_states(args, arm, name, seed, rng):
         if 'first_targets' in old or 'now' in old or old.get('moment') == 'hovering' or old.get('still_s'):  # As when the state was made: the other hand held its order.
             ahead = np.repeat(request[None], 50, 0)
         elif 'policy' in old:
-            with np.load(args.data.parent / old['policy']['set'] / 'decisions' / f"{old['policy']['attempt']}.npz", allow_pickle=False) as file:
+            plans = f"{old['policy']['set']}/decisions/{old['policy']['attempt']}.npz"
+            plans = next((place for place in (args.data.parent / plans, args.data.parent / 'results/attempt-plans' / plans) if place.exists()), args.data.parent / plans)  # Of deleted attempts only the plans are kept.
+            with np.load(plans, allow_pickle=False) as file:
                 ahead = np.asarray(file['plan_rad'][old['policy']['decision']], float)
         else:
             ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(old['late'].get('joint_offset', np.zeros(6)))
