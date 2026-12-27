@@ -45,6 +45,7 @@ from so101.policy_trial import PolicyTrial
 
 OVER, BESIDE, PIXELS, GAP, APART, MOST, LIFTED = .025, .04, 600, 250, 500, int(os.environ.get('MOMENTS', 3)), .005
 UNDER, STILL = .004, .0005
+HELD = os.environ.get('HELD') == '1'  # Whether held-up hands are corrected at all; training does not use them for now, because they do not close where all other hands would.
 LIMITS = dict(grasp=(60., 120.), place=(110., 220.))  # Processor's seconds for one way tried, and for all ways of a moment.
 
 
@@ -98,7 +99,7 @@ def moments(arm, motion, ticks, first, target, command, part):
                     and max(np.linalg.norm(arm.site(joints[t])[:3] - hands[k]) for t in range(ticks[k] - 750, ticks[k], 50)) < .020), None)
     if lingers is not None:
         chosen[lingers] = 'wandering'
-    if (stuck := next((k for k in known if apart(k) and not closed[ticks[k] - 1] and held_up(arm, told, joints, ticks[k])), None)) is not None:
+    if HELD and (stuck := next((k for k in known if apart(k) and not closed[ticks[k] - 1] and held_up(arm, told, joints, ticks[k])), None)) is not None:
         chosen[stuck] = 'blocked'
     if lingers is None and end is not None:
         low = arm.site(joints[begins[0]])[2] if begins else hands[end][2]
@@ -177,7 +178,7 @@ def state_of(args, arm, name, seed, rng):
         up = bool(touched) and held_up(arm, told, joints, tick) and moment != 'missed'
         beside = float(np.linalg.norm(arm.site(joints[tick])[:2] - scene.centre(target)[:2]))
         note = dict(moment=moment, command=command, beside_mm=round(beside * 1e3), pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
-        why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else None
+        why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else 'held up, not used now' if up and not HELD else None
         if why:
             args.lost.append(dict(note, why=why))
             continue

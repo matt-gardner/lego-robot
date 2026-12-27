@@ -39,7 +39,7 @@ def one(job):
     until = begins[0] if begins else len(told) - 1
     piece = lambda tick: poses[frame(tick), target, :3]
     moved = lambda tick: float(np.linalg.norm(piece(tick) - piece(first)) * 1e3)
-    out = dict(run=job['run'], start=line['start'], repeat=line['repeat'], kind=line['kind'], pile=line['pile'], success=bool(line['success']), furthest=line['outcome']['furthest'], lift=line['outcome']['progress']['most_lift_mm'],
+    out = dict(run=job['run'], attempt=line['attempt'], start=line['start'], repeat=line['repeat'], kind=line['kind'], pile=line['pile'], success=bool(line['success']), furthest=line['outcome']['furthest'], lift=line['outcome']['progress']['most_lift_mm'],
                closings=len(begins), first_close=round((until - first) * DT, 2) if begins else None, at_close=short(judge(poses[frame(until)], joints[until])) if begins else None, pushed=round(moved(until), 1), length=round((len(told) - first) * DT, 1))
     looks = []
     for start, plan in zip(starts, ways):

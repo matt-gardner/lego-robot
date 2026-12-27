@@ -8,6 +8,7 @@ import argparse
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 
 import place_error
@@ -18,10 +19,13 @@ from so101 import grasp_continuation as grasping
 from turned_near_piece import between, closing_way
 
 ROW = 1 / 30 / .002
+HOST = '/Volumes/App Storage/lego-robot/planner/'
 
 
 def one(job):
     folder = Path(job['folder'])
+    if folder.is_symlink():  # Links are made on the host, whose folders have other names here.
+        folder = Path(os.readlink(folder).replace(HOST, str(place_error.DATA.parent) + '/'))
     doc = json.loads((folder / 'trajectory.json').read_text())
     with np.load(folder / 'motion.npz') as file:
         told, joints = file['requested_joint_targets_rad'].astype(float), file['tick_joint_positions_rad'].astype(float)
