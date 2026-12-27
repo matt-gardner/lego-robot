@@ -16,6 +16,7 @@ from pathlib import Path
 import place_error
 import numpy as np
 
+from first_approach import near
 from from_rest import Judge
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT
@@ -40,7 +41,7 @@ def one(job):
     piece = lambda tick: poses[frame(tick), target, :3]
     moved = lambda tick: float(np.linalg.norm(piece(tick) - piece(first)) * 1e3)
     out = dict(run=job['run'], attempt=line['attempt'], start=line['start'], repeat=line['repeat'], kind=line['kind'], pile=line['pile'], success=bool(line['success']), furthest=line['outcome']['furthest'], lift=line['outcome']['progress']['most_lift_mm'],
-               closings=len(begins), first_close=round((until - first) * DT, 2) if begins else None, at_close=short(judge(poses[frame(until)], joints[until])) if begins else None, pushed=round(moved(until), 1), length=round((len(told) - first) * DT, 1))
+               closings=len(begins), first_close=round((until - first) * DT, 2) if begins else None, at_close=short(judge(poses[frame(until)], joints[until])) if begins and not job['near_only'] else None, pushed=round(moved(until), 1), length=round((len(told) - first) * DT, 1))
     looks = []
     for start, plan in zip(starts, ways):
         tick = round(float(start) / DT)
@@ -48,9 +49,14 @@ def one(job):
             break
         row = grasping.shut(plan)
         now = poses[frame(tick)]
+        if job['near_only']:
+            looks.append(dict(s=round((tick - first) * DT, 2), shuts=row, hand=short(judge(now, joints[tick]))))
+            if near(dict(plans=looks[-1:])) is not None:
+                break
+            continue
         looks.append(dict(s=round((tick - first) * DT, 2), shuts=row, roll=round(float(np.degrees(joints[tick, 4])), 1), roll_to=round(float(np.degrees(plan[-1 if row is None else row, 4])), 1), hand=short(judge(now, joints[tick])), aim=short(judge(now, plan[-1 if row is None else row])), moved=round(moved(tick), 1)))
-    near = [look['hand'] for look in looks if look['hand']]
-    out.update(plans=looks, nearest=min(near, key=lambda at: at['away']) if near else None)
+    near_ = [look['hand'] for look in looks if look['hand']]
+    out.update(plans=looks, nearest=min(near_, key=lambda at: at['away']) if near_ else None)
     if not begins:
         hands = np.array([arm.site(q)[:3] for q in joints[-1500::50]]) * 1e3
         off = hands[-1] - piece(len(told) - 1) * 1e3
@@ -66,10 +72,11 @@ def main():
     parser.add_argument('--processes', type=int, default=2)
     parser.add_argument('--first', type=int)
     parser.add_argument('--command', help='only attempts of this command')
+    parser.add_argument('--near-only', action='store_true', help='only what first_approach.py needs: looks no further than the first approach')
     args = parser.parse_args()
     lines = lambda run: [line for line in map(json.loads, (run / 'attempts.jsonl').read_text().rpartition('\n')[0].splitlines()) if args.command in (None, line['command']) and line.get('motion', True)]
     named = [(name, Path(folder)) if folder else (Path(name).name, Path(name)) for name, _, folder in (run.partition('=') for run in args.runs)]
-    jobs = [dict(run=name, folder=str(run), line=line) for name, run in named for line in sorted(lines(run), key=lambda line: (line['start'], line['repeat']))[:args.first]]
+    jobs = [dict(run=name, folder=str(run), line=line, near_only=args.near_only) for name, run in named for line in sorted(lines(run), key=lambda line: (line['start'], line['repeat']))[:args.first]]
     with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool:
         rows = pool.map(one, jobs, chunksize=2)
     args.out.write_text(json.dumps(rows))
