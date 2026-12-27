@@ -25,6 +25,7 @@ is in the way, as that would tell of what was not seen. On 40 starts that were n
 THIRD TEST, written before it ran: ``turning_way``, as in long turns the hand swung past the piece and came back. 40 other starts, the limits of the second test. Tried out on starts that were used before.
 """
 import argparse
+import functools
 import hashlib
 import json
 import math
@@ -241,7 +242,8 @@ def own_work(job):
     demo_recorder.time = types.SimpleNamespace(perf_counter=time.process_time)
     commands.time = types.SimpleNamespace(time=time.process_time, strftime=time.strftime, sleep=time.sleep)
     commands.write_result = patient(commands.write_result)
-    commands.load_trajectory = with_engine(patient(commands.load_trajectory))
+    data = job[0].data
+    commands.load_trajectory = with_engine(patient(functools.partial(commands.load_trajectory, piles=data / 'piles', robots=data / 'robot')))  # Corrections have no piles beside them.
     name, eye = job[1], []
 
     def goings(command, begin, **_):
@@ -276,7 +278,7 @@ def check(data, out):
             why = str(result.get('error')) if not found else str(found[0].get('left_out') or found[0]['why'])
             rows.append(dict(name=name, why=why, tries=[t.get('why') for t in found[0]['tries']] if found else []))
             continue
-        new, old = load_trajectory(Path(found[0]['saved']), piles=data / 'piles', robots=data / 'robot'), load_trajectory(data / 'trajectories' / name)
+        new, old = load_trajectory(Path(found[0]['saved']), piles=data / 'piles', robots=data / 'robot'), load_trajectory(data / 'trajectories' / name, piles=data / 'piles', robots=data / 'robot')
         report = found[0]['tries'][-1]
         told, seen = new['requested_joint_targets_rad'].astype(float), report['look']['seen_tick']
         apart = []
