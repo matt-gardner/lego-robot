@@ -227,6 +227,25 @@ def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(le
     assert [again.draw(10) for _ in range(5)] == after and 'instead' not in CorrectionWindows(snapshot, **settings).state()
     with pytest.raises(ValueError, match='other sets that take the place'):
         CorrectionWindows(snapshot, **settings).restore(state)
+    listed = CorrectionWindows(snapshot, instead=[instead], **settings)  # A list with one rule draws the same.
+    same = CorrectionWindows(snapshot, instead=instead, **settings)
+    assert [listed.draw(10) for _ in range(20)] == [same.draw(10) for _ in range(20)]
+    rules = [dict(instead, sets=['heap-A'], count=2, keep=['close and lift']), dict(sets=['places'], count=1, of=[], command='place', keep=['near goal'])]
+    two, moved = CorrectionWindows(snapshot, instead=rules, **settings), 0
+    before_two = CorrectionWindows(snapshot, instead=[dict(rules[0], sets=['heap-A', 'heap-D']), rules[1]], **settings)
+    for _ in range(50):
+        now = before_two.draw(10)
+        moved += sum(from_set(key) == 'places' for key in now)
+        assert all(two.command[key] == 'place' for key in now if from_set(key) == 'places') and len(set(now)) == 10
+    assert moved == 0  # Without other places there is none that could give way.
+    with pytest.raises(ValueError, match='is no place'):
+        CorrectionWindows(snapshot, instead=dict(instead, command='place'), **settings)
+    for wrong in ([], [instead, instead], [dict(instead, sets=['heap-A']), dict(instead, sets=['heap-D'], of=['heap-A'])]):
+        with pytest.raises(ValueError, match='instead needs'):
+            CorrectionWindows(snapshot, instead=wrong, **settings)
+    for wrong in (dict(instead, command='throw'), dict(instead, keep=['never'])):
+        with pytest.raises(ValueError, match='unknown command or moment'):
+            CorrectionWindows(snapshot, instead=wrong, **settings)
     for wrong, reason in ((dict(instead, sets=['unknown']), 'no newest sets named'), (dict(instead, sets=['places']), 'is no grasp'), (dict(instead, count=0), 'instead needs'), (dict(instead, of=['heap-A']), 'instead needs')):
         with pytest.raises(ValueError, match=reason):
             CorrectionWindows(snapshot, instead=wrong, **settings)

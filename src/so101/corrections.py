@@ -308,13 +308,22 @@ class CorrectionWindows:
     def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None, instead=None):
         """``instead``: ``dict(sets=[names], count=n, of=[names])``. In every batch up to ``n`` single grasps from the older
         recordings, then from the newest sets ``of``, give way to windows of the named newest ``sets``, which come in no other way.
-        Which of the sets is drawn follows their weights; within one, each attempt comes once per round."""
+        Which of the sets is drawn follows their weights; within one, each attempt comes once per round.
+        A list of such rules serves several commands: each may name its ``command``, otherwise grasp, and moments to
+        ``keep``, whose windows do not give way."""
         self.instead = instead
+        self.rules = [] if instead is None else [instead] if isinstance(instead, dict) else list(instead)
+        self.rule_of = {}  # The rule of every set that comes in no other way.
         if instead is not None:
             if turned:
                 raise ValueError('instead does not go with turned scenes')
-            if set(instead) != {'sets', 'count', 'of'} or not instead['sets'] or type(instead['count']) is not int or instead['count'] < 1 or set(instead['sets']) & {reserved, *instead['of']}:
-                raise ValueError('instead needs sets, a count and of, and no name in two of them')
+            given_up = {name for rule in self.rules for name in rule.get('of', ())}
+            for rule in self.rules or [{}]:
+                if not {'sets', 'count', 'of'} <= set(rule) <= {'sets', 'count', 'of', 'command', 'keep'} or not rule['sets'] or type(rule['count']) is not int or rule['count'] < 1 or set(rule['sets']) & {reserved, *given_up, *self.rule_of}:
+                    raise ValueError('instead needs sets, a count and of, and no name in two of them')
+                if rule.get('command', 'grasp') not in COMMANDS or set(rule.get('keep', ())) - {*MOMENTS, *NEAR}:
+                    raise ValueError(f'instead names an unknown command or moment: {rule}')
+                self.rule_of.update(dict.fromkeys(rule['sets'], rule))
         self.stock, self.rounds, self.from_set = {}, {}, {}  # The windows of those sets by attempt, what is left of each round, and the set of every other window.
         self.stock_rng = None if instead is None else np.random.default_rng([seed, 2])
         self.reserved = reserved  # A named newest set of which every batch gets one whole state, and which is drawn in no other way.
@@ -354,9 +363,9 @@ class CorrectionWindows:
                 continue
             if instead is not None:
                 self.from_set[key] = entry.get('newest')
-                if entry.get('newest') in instead['sets']:
-                    if command != 'grasp':
-                        raise ValueError(f'{rid} is no grasp, and only grasps give way')
+                if entry.get('newest') in self.rule_of:
+                    if command != (wanted := self.rule_of[entry['newest']].get('command', 'grasp')):
+                        raise ValueError(f'{rid} is no {wanted}, and only windows of the same command give way')
                     first, later = self.stock.setdefault(entry['newest'], {}).setdefault(entry['attempt'], ([], []))
                     (first if frame == entry['decision_frame'] else later).append(key)
                     continue
@@ -386,24 +395,26 @@ class CorrectionWindows:
             self.kept = {state: keys for state, keys in sorted(self.kept.items()) if len(keys) > 1}
             if not self.kept:
                 raise ValueError(f'this set has no states with several targets named {reserved!r}')
-        if instead is not None and (missing := set(instead['sets']) - set(self.stock)):
+        if missing := set(self.rule_of) - set(self.stock):
             raise ValueError(f'the view has no newest sets named {sorted(missing)}')
 
     def _give_way(self, chosen, singles):
-        """``chosen`` with windows of the ``instead`` sets in place of some of its single grasps; ``singles``: where the single windows begin."""
-        places = [place for source in (None, *self.instead['of']) for place in range(singles, len(chosen)) if self.command[chosen[place]] == 'grasp' and self.from_set.get(chosen[place]) == source]
-        names = sorted(self.stock)
-        weights = np.array([self.set_weights.get(name, 1.) for name in names])
-        for place in places[:self.instead['count']]:
-            name = names[self.stock_rng.choice(len(names), p=weights / weights.sum())]
-            if not self.rounds.get(name):
-                attempts = sorted(self.stock[name])
-                self.rounds[name] = [attempts[i] for i in self.stock_rng.permutation(len(attempts))]
-            first, later = self.stock[name][self.rounds[name].pop()]
-            wanted, other = (first, later) if self.stock_rng.random() < self.at_decision else (later, first)
-            left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
-            if left:
-                chosen[place] = left[self.stock_rng.integers(len(left))]
+        """``chosen`` with windows of the ``instead`` sets in place of some of its single windows of the same command; ``singles``: where the single windows begin."""
+        for rule in self.rules:
+            command, keep = rule.get('command', 'grasp'), rule.get('keep', ())
+            places = [place for source in (None, *rule['of']) for place in range(singles, len(chosen)) if self.command[chosen[place]] == command and self.where[chosen[place]] not in keep and self.from_set.get(chosen[place]) == source]
+            names = sorted(rule['sets'])
+            weights = np.array([self.set_weights.get(name, 1.) for name in names])
+            for place in places[:rule['count']]:
+                name = names[self.stock_rng.choice(len(names), p=weights / weights.sum())]
+                if not self.rounds.get(name):
+                    attempts = sorted(self.stock[name])
+                    self.rounds[name] = [attempts[i] for i in self.stock_rng.permutation(len(attempts))]
+                first, later = self.stock[name][self.rounds[name].pop()]
+                wanted, other = (first, later) if self.stock_rng.random() < self.at_decision else (later, first)
+                left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
+                if left:
+                    chosen[place] = left[self.stock_rng.integers(len(left))]
         return chosen
 
     def _reserved(self):
