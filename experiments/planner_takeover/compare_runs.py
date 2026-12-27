@@ -50,10 +50,10 @@ def one(job):
             break
         row = grasping.shut(plan)
         now = poses[frame(tick)]
-        if job['hands_only']:  # A grasp lies in or right beside the piece: farther than 40 mm from its surface the hand is not near one, and needs no search.
+        if job['hands_only']:  # Farther than 70 mm from the piece's surface the hand is not near a grasp and needs no search; 40 mm missed 1 of 56.
             cloud = surface @ planner.rotation(now[target, 3:]).T + now[target, :3]
             apart = np.linalg.norm(cloud - arm.site(joints[tick])[:3], axis=1).min()
-            looks.append(dict(s=round((tick - first) * DT, 2), shuts=row, hand=short(judge(now, joints[tick])) if apart < .04 else None))
+            looks.append(dict(s=round((tick - first) * DT, 2), shuts=row, hand=short(judge(now, joints[tick])) if apart < .07 else None))
             continue
         if job['near_only']:
             looks.append(dict(s=round((tick - first) * DT, 2), shuts=row, hand=short(judge(now, joints[tick]))))
