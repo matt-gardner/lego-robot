@@ -50,7 +50,7 @@ def main():
     turns = np.array([abs(row['turn'] or 0) for row in frames.values()])
     (results / 'stay.txt').write_text(''.join(key + '\n' for key in stay))
     part = {key: next(word for word in row['set'].split('-') if word in ('A', 'B', 'C', 'C2', 'D', 'own')) for key, row in use.items()}
-    (results / 'parts.json').write_text(json.dumps(part, indent=0))  # So that training can draw the parts evenly.
+    (results / 'kinds.json').write_text(json.dumps(part, indent=0))  # So that training can draw the parts evenly.
     print('parts', dict(Counter(part.values())))
     (results / 'leave-out.txt').write_text(''.join(key + '\n' for key in wrong))
     digest = hashlib.sha256(''.join(f"{key} {docs[key]['recording_sha256']}\n" for key in sorted(use)).encode()).hexdigest()
