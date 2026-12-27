@@ -13,6 +13,7 @@ episode as lost and the slot is idle again.
 """
 import argparse
 from collections import OrderedDict
+import hashlib
 import json
 import multiprocessing
 import os
@@ -58,6 +59,12 @@ def check_pile(data, mode, trajectory):
         raise Refused('the recording failed or is excluded')
 
 
+def kept_start(args, info):
+    """Where this start lies in ``--cache``, whatever name the learner gives it; it is the same only with everything it was made from."""
+    made_from = [info['trajectory'], info['late'], info.get('limit_s'), ROBOT, ENGINE_SHA256, ENGINE_SETTINGS]
+    return args.cache / f'{hashlib.sha256(json.dumps(made_from, sort_keys=True, default=str).encode()).hexdigest()}.start'
+
+
 def prepare(args, arm, store, info):
     """Runs in a process of its own: make one start, leave it in ``store``, then tell the learner."""
     name, began = info['add'], time.time()
@@ -67,11 +74,19 @@ def prepare(args, arm, store, info):
         check_pile(args.data, args.mode, trajectory)
         if trajectory.doc['robot_sha256'] != arm.robot.sha256:
             raise Refused('the recording is of another robot model')
-        start = PreparedStart(arm, trajectory, info['late'], info.get('limit_s'), build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
-        partial = store / f'.{name}.partial'
-        with partial.open('wb') as file:
-            ArmPickler(file, arm).dump(start)
-        partial.rename(store / f'{name}.start')
+        kept = kept_start(args, info) if args.cache else None
+        if kept is not None and kept.exists():
+            with kept.open('rb') as file:
+                start = ArmUnpickler(file, arm).load()
+            os.link(kept, store / f'{name}.start')
+        else:
+            start = PreparedStart(arm, trajectory, info['late'], info.get('limit_s'), build=dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+            partial = store / f'.{name}.partial'
+            with partial.open('wb') as file:
+                ArmPickler(file, arm).dump(start)
+            if kept is not None and not kept.exists():
+                os.link(partial, kept)
+            partial.rename(store / f'{name}.start')
         answer.update(ready=True, command=trajectory.command['phrase'], target=trajectory.command['target_index'], goal=trajectory.command['goal_xy'],
                       pile=trajectory.doc['pile_id'], pieces=len(trajectory.pile.part_bytes), late=start.late, own_build=start.trial.own_build,
                       limit_s=(start.trial.last_tick - start.late['tick']) * DT)
@@ -236,6 +251,7 @@ def main():
     parser.add_argument('--idle-limit', type=float, default=7200., help='seconds without any message before the server ends')
     parser.add_argument('--touches', action='store_true', help='also tell what the arm touched and when, see so101.touches; the motion stays the same')
     parser.add_argument('--states', action='store_true', help='keep the state at every decision of failed attempts whose motion is kept, in EXCHANGE/states, see so101.moments; the motion stays the same')
+    parser.add_argument('--cache', type=Path, help='keep prepared starts here, on the disk of the temporary folder, for the next server')
     args = parser.parse_args()
     if list(args.exchange.glob('*')):
         raise SystemExit(f'{args.exchange} is not empty')
