@@ -126,7 +126,7 @@ def study(args, arm, attempt):
         while len(recorder.requested) < next_frame_tick(frame):
             trial._tick(recorder.request)
         taken = [(len(recorder.requested), policy)]
-    if attempt.get('made') == 'made hovering' and (recorder.touched_piece or continuation.arm_touches(recorder.world)):
+    if (attempt.get('made') == 'made hovering' or attempt.get('untouched')) and (trial.demo.recorder.touched_piece or continuation.arm_touches(trial.demo.recorder.world)):
         return [dict(id=attempt['name'], skipped='touched a piece on the way')]
     wanted = moments([arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken], began, args.states) if motion else [0]
     for number in wanted:
