@@ -38,7 +38,7 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.policy_trial import PolicyTrial, next_frame_tick
 
-KINDS = dict(A=(('side', .2), ('high', .34), ('both', .26), ('right', .2)), B=(('high', .75), ('right', .25)), C=(('on the piece', .7), ('on a neighbour', .3)))
+KINDS = dict(A=(('side', .2), ('high', .34), ('both', .26), ('right', .2)), B=(('high', .75), ('right', .25)), C=(('on the piece', .48), ('on a neighbour', .52)))  # Tries: half of the first and a fifth of the second find a start, so recordings come out about 70 to 30.
 COMES = ('standing', .6), ('order run ahead', .2), ('arriving', .2)
 TURNED, JAW, PIXELS, REACH = .5, 15., 600, (.10, .33)
 OVER, TRIES, PIECES, MOVED = .04, 16, 30, .0015
@@ -126,6 +126,9 @@ class Start:
     def go(self, there, above, limits):
         """Brings the hand there. Says why the start is no good, or None."""
         arm, recorder, job, rng = self.arm, self.recorder, self.job, self.rng
+        if job['part'] != 'C':  # A hand that came down stays higher than its order; the place meant is where it really stands.
+            lower = grasping.move_hand(arm, there, (0., 0., -SAGS))
+            there = there if lower is None else np.r_[lower[:4], there[4:]]
         before, home = np.asarray(self.trial.demo.world.poses(), float), recorder.request.copy()
         far = max(np.abs(above - home)[:5].max() / grasping.APPROACH[1], np.linalg.norm(arm.site(above)[:3] - arm.site(home)[:3]) / grasping.APPROACH[2])
         self.ticks(np.clip(grasping.smooth_way([home, above], np.zeros(6), [max(.8, 2.5 * math.sqrt(min(1., far)))]), limits[:, 0], limits[:, 1]))
@@ -320,7 +323,7 @@ def state_of(args, arm, name, seed, rng):
     yield recording, trial, state, np.repeat(recorder.request[None].copy(), 50, 0), repeats
 
 
-JOBS, WATCH = {}, bool(os.environ.get('WATCH'))
+JOBS, WATCH, SAGS = {}, bool(os.environ.get('WATCH')), .0027  # SAGS: middle height over the order in the first 23 recordings, metres.
 
 
 def own_work(job):
