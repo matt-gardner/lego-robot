@@ -1026,6 +1026,16 @@ def state_file(args, name, seed):
     return args.out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
 
 
+def begun_states(path):
+    """The finished states of a job that was cut off in the middle, None if it is not begun or done."""
+    result = json.loads(path.read_text()) if path.exists() else {}
+    return result['states'] if result.get('part') else None
+
+
+def is_done(path):
+    return path.exists() and begun_states(path) is None
+
+
 def tell(sender, function, job):
     sender.send(function(job))
 
@@ -1038,7 +1048,7 @@ def in_own_process(job, function=None, times=2):
     """
     args, name, seed = job
     path, codes = state_file(args, name, seed), []
-    if path.exists():
+    if is_done(path):
         return name, 'done before'
     context = multiprocessing.get_context('spawn')
     while len(codes) < times:
@@ -1068,12 +1078,15 @@ def write_result(path, result):
 def work(job):
     args, name, seed = job
     path = state_file(args, name, seed)
-    began, states, words = time.time(), [], ''
+    began, states, words = time.time(), begun_states(path) or [], ''
+    finished = {state['id'] for state in states}  # The same states are found again, as ``seed`` draws them.
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
         arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(seed)
         for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
+            if finished and found[2]['id'] in finished:
+                continue
             states.append(explore(args, arm, *found, rng))
             words += ' '.join(f"{row['command']}:{row['kind'] if row['success'] else '-' if row['tries'] and not row['tries'][-1].get('no_plan') else 'x'}" for row in states[-1]['rows']) + ' | '
             if args.live:  # A round may be cut off at any time: what is done counts.
@@ -1244,7 +1257,7 @@ def main():
 
     def when_free(job):
         """Wait until fewer jobs run than the file ``--limit`` allows right now, so that a long run can make room and take it back."""
-        while args.limit and not state_file(*job).exists():
+        while args.limit and not is_done(state_file(*job)):
             with lock:
                 if busy[0] < int(args.limit.read_text()):
                     busy[0] += 1

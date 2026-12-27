@@ -69,6 +69,23 @@ def test_a_killed_process_is_tried_again_and_then_counted_apart(tmp_path):
     assert driver.in_own_process(job, always_killed)[1] == 'done before'
 
 
+def test_an_attempt_cut_off_in_the_middle_goes_on_with_what_is_missing(tmp_path, monkeypatch):
+    (tmp_path / 'states').mkdir()
+    args = SimpleNamespace(out=tmp_path, data=tmp_path, validation=False, remake=None, early=None, attempts=tmp_path, live=tmp_path / 'CLOSED')
+    job, explored = (args, 'attempts/a', 7), []
+    path = driver.state_file(*job)
+    driver.write_result(path, dict(states=[dict(id='a-1', rows=[dict(saved='kept')])], part=True, validation=False))
+    monkeypatch.setattr(driver.demo_recorder, 'engine', lambda **_: None)
+    monkeypatch.setattr(driver.planner, 'Arm', lambda _: None)
+    monkeypatch.setattr(driver, 'policy_states', lambda *_: ((None, None, dict(id=f'a-{k}'), None, None) for k in (1, 2)))
+    monkeypatch.setattr(driver, 'explore', lambda args, arm, recording, trial, state, *_: explored.append(state['id']) or dict(state, rows=[]))
+    assert not driver.is_done(path)
+    driver.work(job)
+    result = json.loads(path.read_text())
+    assert explored == ['a-2'] and [state['id'] for state in result['states']] == ['a-1', 'a-2'] and 'error' not in result
+    assert result['states'][0]['rows'] == [dict(saved='kept')] and driver.is_done(path)
+
+
 def test_moments_near_the_goal_are_held_up_or_set_down_and_let_go(tmp_path):
     poses, joints = np.zeros((6, 2, 7)), np.zeros((6, 6))
     poses[:, 1, 0] = .1, .2, .28, .28, .28, .28
