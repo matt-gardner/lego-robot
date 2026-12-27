@@ -330,7 +330,7 @@ class CorrectionWindows:
         self.swap = instead['swap'] if isinstance(instead, dict) and 'swap' in instead else None
         self.used, self.kinds = Counter(), {}
         if self.swap is not None:
-            if set(instead) != {'swap'} or set(self.swap) != {'sets', 'count', 'limit', 'at_decision', 'kinds'} or not self.swap['sets'] or min(self.swap['count'], self.swap['limit']) < 1 or reserved in self.swap['sets'] or turned:
+            if set(instead) != {'swap'} or set(self.swap) - {'skip'} != {'sets', 'count', 'limit', 'at_decision', 'kinds'} or not self.swap['sets'] or min(self.swap['count'], self.swap['limit']) < 1 or reserved in self.swap['sets'] or turned:
                 raise ValueError('swap stands alone and needs sets, count, limit, at_decision and kinds, without turned scenes')
             self.kinds = json.loads(Path(self.swap['kinds']).read_text())
         self.apart = bool(self.portions or self.swap)  # Sets that are no rule for one command.
@@ -435,6 +435,11 @@ class CorrectionWindows:
                     for side, keys in enumerate(sides):
                         for key in keys:
                             self.of_kind[self.command[key], self.kind_of(key)][rid][side].append(key)
+            batches, size = self.swap.get('skip', (0, 1))  # What the run before drew from the same set with the same seed; the draw goes on from there instead of beginning again.
+            swap, self.swap = self.swap, None
+            for _ in range(batches):
+                self.draw(size)
+            self.swap = swap
 
     def kind_of(self, key):
         """What a window shows, by its own first frame: the last kind of its recording that has begun. ``kinds``: ``{recording id: [[first frame, name], ...]}``, in order."""

@@ -278,6 +278,9 @@ def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(le
         elif 5 < step < 12:
             assert follows.draw(10) == now
     assert len(used) == 8 and max(used.values()) == 6
+    later, on = CorrectionWindows(before, **settings), CorrectionWindows(snapshot, instead=dict(swap=dict(swap['swap'], skip=[7, 10])), **settings)
+    [later.draw(10) for _ in range(7)]
+    assert all(sum(a != b for a, b in zip(later.draw(10), on.draw(10))) <= 2 for _ in range(10)) and sum(on.used.values()) > 0
     with pytest.raises(ValueError, match='swap stands alone'):
         CorrectionWindows(snapshot, instead=dict(swap, home={}), **settings)
     whole = lego_data.root / 'closes.json'  # One older grasp from home stays, whenever the batch has one.
