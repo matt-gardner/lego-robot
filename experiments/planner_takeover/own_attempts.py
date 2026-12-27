@@ -9,7 +9,9 @@ Moments, each a decision of the policy:
 hover          the last one with the hand still 25 mm or more over where it first closed, at least half a second before the next moment
 closing        the last one before the jaws are first told to shut; if they never are, the last one where the hand stands within 40 mm of the piece, else none
 closing again  the same before the next shutting, after the jaws were open again for half a second
-Left out and counted: a moment that shows under 150 pixels of the piece (320x240), so no answer turns to what is not seen; a hand with the piece between its jaws already.
+wandering      up to two, 2 s or more apart and 1 s from the others, jaws not shut: the hand has stayed within 20 mm of where it is for the last 1.5 s, is 15 to 60 mm beside the piece and 10 to 70 mm over it.
+               Only here the piece may be out of view: training must then leave out the wrist roll until it is seen
+Left out and counted: a moment (other than wandering) that shows under 150 pixels of the piece (320x240), so no answer turns to what is not seen; a hand with the piece between its jaws already.
 A hand that is held up (order 4 mm or more under it, still for 0.1 s, touching something) goes straight up first, then over, down and closes (displaced_hands.UpFirst). All others get the usual smallest move.
 """
 import argparse
@@ -70,6 +72,29 @@ def moments(arm, told, joints, ticks, first, centre):
     return chosen
 
 
+def wandering(arm, told, joints, ticks, first, pieces, taken):
+    """Decisions at which the hand lingers beside the piece. ``pieces``: its place at each decision."""
+    found, last = [], 750
+    for k, tick in enumerate(ticks):
+        if tick - last < first or told[max(0, tick - last):tick, 5].min() < grasping.SHUT:
+            continue
+        here = arm.site(joints[tick])[:3]
+        beside, over = np.linalg.norm(here[:2] - pieces[k][:2]), here[2] - pieces[k][2]
+        if not (.015 <= beside <= .060 and .010 <= over <= .070) or any(abs(ticks[j] - tick) < 500 for j in taken) or any(tick - ticks[j] < 1000 for j in found):
+            continue
+        if max(np.linalg.norm(arm.site(joints[t])[:3] - here) for t in range(tick - last, tick, 50)) < .020:
+            found.append(k)
+            if len(found) == 2:
+                break
+    return {k: 'wandering' for k in found}
+
+
+def places(motion, ticks, target):
+    """Where the piece is at each decision."""
+    frames = np.clip(np.searchsorted(motion['time_s'], np.asarray(ticks) * DT - 1e-6), 0, len(motion['time_s']) - 1)
+    return motion['body_poses_xyz_wxyz'][frames, target, :3].astype(float)
+
+
 def files(folder, attempt):
     with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
         motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s')}
@@ -96,6 +121,7 @@ def state_of(args, arm, name, seed, rng):
     trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
     first, ticks = len(trial.demo.recorder.requested), [tick for tick, _ in taken]
     chosen = moments(arm, told, joints, ticks, first, motion['body_poses_xyz_wxyz'][0][target])
+    chosen.update(wandering(arm, told, joints, ticks, first, places(motion, ticks, target), chosen))
     for k, moment in sorted(chosen.items()):
         tick, plan = taken[k]
         if off := advance(trial, motion, tick):
@@ -106,7 +132,7 @@ def state_of(args, arm, name, seed, rng):
         pixels, touched = int(planner.WristViewAside(arm, scene).seen(joints[tick], poses)[target]), set(grasping.arm_touches(world))
         up = bool(touched) and held_up(arm, told, joints, tick)
         note = dict(moment=moment, pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
-        why = 'too little in view' if pixels < PIXELS else 'has it between the jaws' if grasping.both_jaws_press(recorder) else None
+        why = 'too little in view' if pixels < PIXELS and moment != 'wandering' else 'has it between the jaws' if grasping.both_jaws_press(recorder) else None
         if why:
             args.lost.append(dict(note, why=why))
             continue
@@ -144,6 +170,7 @@ def count(data, folder):
         motion, taken = files(folder, line['attempt'])
         told, joints, ticks = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), [t for t, _ in taken]
         chosen = moments(arm, told, joints, ticks, line['outcome']['late_start']['tick'], motion['body_poses_xyz_wxyz'][0][line['target']])
+        chosen.update(wandering(arm, told, joints, ticks, line['outcome']['late_start']['tick'], places(motion, ticks, line['target']), chosen))
         found['no moment'] += not chosen
         for k, name in chosen.items():
             found[name + (', held up' if held_up(arm, told, joints, ticks[k]) else '')] += 1
