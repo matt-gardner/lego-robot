@@ -11,6 +11,7 @@ long way round   the hand's way is over 1.4 times the straight one, where that i
 larger turn      the wrist rolls over 20 degrees more than it would to the same grasp with the jaws the other way round, although that lies within its limits: the one rule for the side is the smaller turn from where the hand is
 waits            part E only: after its first 0.3 s the hand is nearly still (under 5 mm/s and 5 degrees/s) for over 0.5 s before the jaws close. Recordings stop for 0.2 to 0.3 s over the piece
 reserved         a pile kept for validation or evaluation
+stays            a hand put beside or over the grasp on purpose (A, B, E) that closes within 0.3 s where it stands: another place on the piece happened to fit, but this is the mistake to unlearn
 RESULTS_DIR gets rows.jsonl (grows), use.txt and drop.txt (recording ids), use.json {id: {set, trajectory, made, side_mm, high_mm, turn_deg, pieces, size_mm, closes_s}}, sha256.txt
 """
 import argparse
@@ -80,6 +81,9 @@ def main():
             file.flush()
             done[row['folder']] = row
     rows = [done[job['folder']] for job in jobs]
+    for row in rows:  # Not one of its measurements, but what the start was made for.
+        if 'error' not in row and row['note'].get('part') in ('A', 'B', 'E') and not row['made'].endswith('right') and row['closes_s'] < .3 and 'stays' not in row['named']:
+            row['named'].append('stays')
     wrong, rows = [row for row in rows if 'error' in row], [row for row in rows if 'error' not in row]
     good = [row for row in rows if not row['named']]
     (args.results / 'use.txt').write_text(''.join(row['id'] + '\n' for row in good))
