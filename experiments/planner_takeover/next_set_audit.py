@@ -83,7 +83,7 @@ def main():
     good = [row for row in rows if not row['named']]
     (args.results / 'use.txt').write_text(''.join(row['id'] + '\n' for row in good))
     (args.results / 'drop.txt').write_text(''.join(f"{row['id']} {', '.join(row['named'])}\n" for row in rows if row['named']))
-    (args.results / 'use.json').write_text(json.dumps({row['id']: dict(set=row['set'], trajectory='/'.join(Path(row['folder']).parts[-2:]), made=row['made'], side_mm=row['start_side'], high_mm=row['start_high'], turn_deg=row['start_turn'], pieces=row['pieces'], size_mm=row['note'].get('size_mm'), closes_s=row['closes_s']) for row in good}, indent=0))
+    (args.results / 'use.json').write_text(json.dumps({row['id']: dict(set=row['set'], folder=row['folder'], trajectory='/'.join(Path(row['folder']).parts[-2:]), made=row['made'], side_mm=row['start_side'], high_mm=row['start_high'], turn_deg=row['start_turn'], pieces=row['pieces'], size_mm=row['note'].get('size_mm'), closes_s=row['closes_s']) for row in good}, indent=0))
     digest = hashlib.sha256(''.join(f"{row['id']} {row['sha256']}\n" for row in sorted(good, key=lambda row: row['id'])).encode()).hexdigest()
     (args.results / 'sha256.txt').write_text(f'{digest}  of the lines "recording_id recording_sha256" of use.txt, sorted by id\n')
     print(f"{len(jobs)} recordings, not measured {len(wrong)}, {len(good)} to use from {len({row['pile'] for row in good})} piles with {len({(row['pile'], row['target']) for row in good})} different pieces; same start twice {len(rows) - len({row['folder'] for row in rows})}; no fitting grasp known {sum(row['no_grasp_known'] for row in rows)}", wrong[:1])
