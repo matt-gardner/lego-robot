@@ -250,7 +250,7 @@ def own_work(job):
             trial = begin()
             demo = trial.demo
             eye[:] = eye or [Eye(demo.arm, demo.scene, demo.target)]
-            told, off = told_point(name, demo.scene, demo.target)
+            told, off = told_point('/'.join(name.split('/')[-2:]), demo.scene, demo.target)  # A start may be named by its whole path, as corrections are.
             going = LookFirst(trial, told, eye[0])
             report = going.run('as recorded', skip)
             report.update(kind='look twice' if len(going.story['looks']) > 1 else 'look first', look=going.story, told_off_mm=off)
