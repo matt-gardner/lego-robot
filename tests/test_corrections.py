@@ -144,6 +144,41 @@ def test_the_choice_continues_from_a_saved_state(lego_data):
         two.restore(dict(state, pin='0' * 64))
 
 
+def test_a_reserved_set_gives_every_batch_one_whole_state_and_changes_no_other_draw(lego_data):
+    def attempt(name, state=None, **changes):
+        return correct(lego_data, name, state or name, entry=dict(same_state=dict(id=state)) if state else None, state=state, **changes)
+
+    main = main_view(lego_data)
+    for name in ('a', 'b', 'c', 'd'):
+        attempt(name)
+    for name in ('s0', 's1'):  # An ordinary state with two targets.
+        attempt(name, 's')
+    publish_corrections(lego_data.root / 'corrections/first', main)
+    before = Snapshot(lego_data.root / 'corrections/first/sft')
+    made = [attempt(f'{state}{i}', state) for state in ('x', 'y', 'z') for i in range(3)]
+    publish_corrections(lego_data.root / 'corrections/first', main, newest={f'{folder.parent.name}/{folder.name}': 'endings' for folder in made})
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    settings = dict(seed=4, at_decision=.8, groups=1)
+    old, new = CorrectionWindows(before, **settings), CorrectionWindows(snapshot, reserved='endings', **settings)
+    seen = []
+    for step in range(12):
+        keys = new.draw(9)
+        assert keys[3:] == old.draw(6)  # As if the reserved set were not there.
+        assert len({new.state_of[key] for key in keys[:3]}) == 1 and len(set(keys[:3])) == 3 and all(key.endswith(f':{DECISION}') for key in keys[:3])
+        seen.append(new.state_of[keys[0]])
+    assert all(len(set(seen[i:i + 3])) == 3 for i in range(0, 12, 3))  # Every round has each state once.
+    state = json.loads(json.dumps(new.state()))
+    after = [new.draw(9) for _ in range(5)]
+    again = CorrectionWindows(snapshot, reserved='endings', **{**settings, 'seed': 77})
+    again.restore(state)
+    assert [again.draw(9) for _ in range(5)] == after
+    with pytest.raises(ValueError, match='another reserved set'):
+        CorrectionWindows(snapshot, **settings).restore(state)
+    with pytest.raises(ValueError, match='no states with several targets'):
+        CorrectionWindows(snapshot, reserved='unknown')
+    assert 'reserved' not in CorrectionWindows(snapshot, **settings).state()
+
+
 class Pool:
     """Stands in for the render processes. The picture's value and the box tell which window was asked for."""
 

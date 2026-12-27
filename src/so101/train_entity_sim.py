@@ -148,7 +148,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "depth_beta": DEPTH[0], "depth_weight": DEPTH[1], "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
-                          "corrections_newest": 0., "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
+                          "corrections_newest": 0., "corrections_reserved": None, "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
                           "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None, "seen_command": None, "goal_mask_weight": 0., "blind_grasps": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
@@ -650,6 +650,7 @@ def train(
     validation_from: int = 0,
     keep_states: tuple[int, ...] = (),
     corrections_newest: float = 0.,
+    corrections_reserved: str | None = None,
     learning_rate_fall: tuple[float, float] | None = None,
     rate_hold: float = 0.,
     average_last: int = 0,
@@ -679,6 +680,8 @@ def train(
         raise ValueError("goal_mask_weight needs a mask_weight and a seen_command")
     if not 0 <= corrections_newest <= 1 or corrections_newest and corrections is None:
         raise ValueError("corrections_newest is a share of the corrections")
+    if corrections_reserved is not None and corrections is None:
+        raise ValueError("corrections_reserved names a set of the corrections")
     if learning_rate_fall is not None and (stop_at is None or not validation_from < stop_at or not 0 < learning_rate_fall[1] <= learning_rate_fall[0]):
         raise ValueError("A falling learning rate goes from HIGH to LOW between --validation-from and --stop-at")
     if stop_on_average and not average_last:
@@ -915,7 +918,7 @@ def train(
             "micro_batch_size": micro_batch_size, "off_path": off_path,
             "box_to_base": box_to_base, "depth_beta": depth_beta, "depth_weight": depth_weight, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
-            "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest,
+            "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest, "corrections_reserved": corrections_reserved,
             "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
             "mask_weight": mask_weight, "mask_to_base": mask_to_base, "mask_rate": mask_rate if mask_weight else None, "mask_far": mask_far, "mask_to_images": mask_to_images,
             "same_state": str(same_state) if same_state is not None else None,
@@ -1086,7 +1089,7 @@ def train(
             made = make_ds(root)
             made.target_mask, made.blind_grasps = masks is not None, blind
             return made
-        corrected = Prefetched(CorrectionBatches(corrections, make_corrected, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, newest=corrections_newest, restart_bytes=round(renderer_restart_gb * 1e9) if renderer_restart_gb else None, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
+        corrected = Prefetched(CorrectionBatches(corrections, make_corrected, seed=seed, groups=corrections_groups, closing=corrections_closing, at_decision=corrections_at_decision, turned=corrections_turned, newest=corrections_newest, reserved=corrections_reserved, restart_bytes=round(renderer_restart_gb * 1e9) if renderer_restart_gb else None, workers=corrections_workers, renderer={'samples': render_samples}), corrections_batch, log.get('corrections_state'))
         atexit.register(corrected.close)
     targets_panel = None
     if same_state is not None:
@@ -1434,6 +1437,7 @@ def main() -> None:
     parser.add_argument("--corrections-at-decision", type=float, default=.5, help="Chance that a single correction window begins where the planner took over, and not later")
     parser.add_argument("--corrections-turned", type=int, default=0, help="Scenes per step that come with several turns of their target, up to four each, in place of single windows")
     parser.add_argument("--corrections-newest", type=float, default=0., help="Share of the corrections drawn from the recordings that the set calls its newest, see combine_corrections.py --newest")
+    parser.add_argument("--corrections-reserved", metavar="NAME", help="A set the view names as one of its newest: every step gets one of its states with all targets, up to four, and draws it in no other way")
     parser.add_argument("--learning-rate-fall", type=float, nargs=2, metavar=("HIGH", "LOW"), help="Learning rate that falls from HIGH to LOW between --validation-from and --stop-at, in place of the schedule")
     parser.add_argument("--average-last", type=int, default=0, help="Also save the average of the weights over about the last N steps, in OUTPUT/averaged; training goes on from the weights themselves")
     parser.add_argument("--mps-limit-gb", type=float, help="Most memory the GPU part may take; beyond it the run ends with its last save")
@@ -1580,7 +1584,7 @@ def main() -> None:
         render_workers=args.render_workers, render_samples=args.render_samples, motion_inputs=args.motion_inputs, box_sights=args.box_sights, seen_command=args.seen_command, goal_mask_weight=args.goal_mask_weight, blind_grasps=tuple(args.blind_grasps), seen_frames=args.seen_frames, off_path=args.off_path,
         box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
-        corrections_newest=args.corrections_newest, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
+        corrections_newest=args.corrections_newest, corrections_reserved=args.corrections_reserved, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
         mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, mask_weight=args.mask_weight, mask_to_base=args.mask_to_base, mask_rate=args.mask_rate, mask_far=args.mask_far, mask_to_images=args.mask_to_images, stop_if_worse=args.stop_if_worse,
         stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady, stop_on_average=args.stop_on_average,
     )

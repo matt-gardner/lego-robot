@@ -305,7 +305,10 @@ class CorrectionWindows:
     them in a new order. Repeatable, and it continues from a saved state.
     """
 
-    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0.):
+    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None):
+        self.reserved = reserved  # A named newest set of which every batch gets one whole state, and which is drawn in no other way.
+        self.kept, self.order = defaultdict(list), []  # Its states, and those still to come in this round.
+        self.own_rng = None if reserved is None else np.random.default_rng([seed, 1])  # So the other draws do not depend on it.
         self.set_weights = snapshot.view.report.get('set_weights') or {}  # How much a named newest set counts among those that have the drawn command; 1 for the others.
         self.full_from = snapshot.view.report.get('full_from', 1)  # Attempts or states from which a newest set, or a moment, gets its whole share; 1: always.
         if not self.full_from >= 1:
@@ -333,6 +336,11 @@ class CorrectionWindows:
             rid, frame = snapshot.segments[segment][0]['recording_id'], int(key.rsplit(':', 1)[1])
             entry = entries[rid]
             self.where[key], self.command[key] = entry.get('moment', 'late'), command
+            if reserved is not None and entry.get('newest') == reserved:
+                if entry.get('same_state') and frame == entry['decision_frame']:
+                    self.kept[entry['same_state']].append(key)
+                    self.state_of[key] = entry['same_state']
+                continue
             if newest and entry.get('newest'):
                 fresh[key] = 'newest' if entry['newest'] is True else f"newest {entry['newest']}"
             pool = self.pools.setdefault(f'single {fresh[key]}' if key in fresh else 'single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
@@ -354,6 +362,19 @@ class CorrectionWindows:
                 side = ' '.join([kind, *sorted({fresh[key] for key in keys if key in fresh})[:1]])  # A state that got new answers is new as a whole.
                 for key in keys:
                     self.pools.setdefault(side, {}).setdefault(self.command[key], {}).setdefault(self.where[key], {})[state] = keys
+
+        if reserved is not None:
+            self.kept = {state: keys for state, keys in sorted(self.kept.items()) if len(keys) > 1}
+            if not self.kept:
+                raise ValueError(f'this set has no states with several targets named {reserved!r}')
+
+    def _reserved(self):
+        """One state of the reserved set with its targets. Each round goes through all of them in a new order."""
+        if not self.order:
+            names = list(self.kept)
+            self.order = [names[i] for i in self.own_rng.permutation(len(names))]
+        keys = self.kept[self.order.pop()]
+        return [keys[i] for i in self.own_rng.permutation(len(keys))][:TARGETS]
 
     def _filled(self, entries):
         """How much of its share a newest set, or a moment, gets: all of it from ``full_from`` attempts or states on, less in proportion below, so that no single one comes up again and again."""
@@ -393,7 +414,7 @@ class CorrectionWindows:
         """``count`` different windows; those of one state stand together."""
         if count > len(self.where):
             raise ValueError(f'there are only {len(self.where)} windows')
-        chosen, taken = [], set()
+        chosen, taken = [] if self.reserved is None else self._reserved()[:count], set()
         if any(name == 'group' or name.startswith('group newest') for name in self.pools):
             for _ in range(20 * self.groups):  # A state may come up twice; a small set may have too few.
                 if len(taken) == self.groups:
@@ -442,12 +463,17 @@ class CorrectionWindows:
         return fixed + own + single[:len(chosen) - len(fixed) - len(own)]
 
     def state(self):
-        return dict(pin=self.pin, rng=self.rng.bit_generator.state, queue={name: list(queue) for name, queue in self.queue.items()})
+        state = dict(pin=self.pin, rng=self.rng.bit_generator.state, queue={name: list(queue) for name, queue in self.queue.items()})
+        return state if self.reserved is None else dict(state, reserved=dict(name=self.reserved, rng=self.own_rng.bit_generator.state, order=list(self.order)))
 
     def restore(self, state):
         if state['pin'] != self.pin:
             raise ValueError('the state belongs to another view of corrections')
+        if (state.get('reserved') or {}).get('name') != self.reserved:
+            raise ValueError('the state belongs to another reserved set')
         self.rng.bit_generator.state, self.queue = state['rng'], {name: list(queue) for name, queue in state['queue'].items()}
+        if self.reserved is not None:
+            self.own_rng.bit_generator.state, self.order = state['reserved']['rng'], list(state['reserved']['order'])
 
 
 class CorrectionBatches:
@@ -457,14 +483,14 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., workers=1, renderer=None, pool=None, use=None, restart_bytes=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None, workers=1, renderer=None, pool=None, use=None, restart_bytes=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
         if self.snapshot.view.report.get('use') != use:
             raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
-        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned, newest)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned, newest, reserved)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
         if self.index.keys() != self.snapshot.data.keys():
