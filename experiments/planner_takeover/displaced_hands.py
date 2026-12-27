@@ -256,17 +256,28 @@ def up_first(command, begin, **_):
             return
 
 
+class ComesDown(grasping.Early):
+    """Never closes where it stands. For hands that are off on purpose: a tall piece could often be held from there too, but closing too high is the mistake to unlearn."""
+
+    def closes(self):
+        return False
+
+    def in_place(self):
+        return False
+
+
 def at_once(command, begin, pressed=False, closing=False, toward=None, **_):
     """The usual smallest move, and a hand that still moves gets going without a soft start."""
     trial = begin()
     toward = trial.demo.arm.site(trial.demo.recorder.request) if toward is None else toward
-    for report, going in grasping.corrections(begin, toward, 4, pressed, closing, make=grasping.Early):
+    for report, going in grasping.corrections(begin, toward, 4, pressed, closing, make=ComesDown if OFF['now'] else grasping.Early):
         yield command_continuation.Going.judged(going, report) if not report.get('no_plan') else report, going
 
 
 def state_of(args, arm, name, seed, rng):
     """``explore``'s state for one job. Raises ``ValueError`` with the reason if there is none."""
     job = JOBS[name.split('/')[-1]]
+    OFF['now'] = job['part'] != 'C' and job['kind'] != 'right'
     rng = np.random.default_rng(int(hashlib.sha256(job['name'].encode()).hexdigest()[:12], 16))
     recording = commands.load_trajectory(args.data / 'trajectories' / job['recording'])
     names, hashes = reserved_piles(args.data)
@@ -326,7 +337,7 @@ def state_of(args, arm, name, seed, rng):
     yield recording, trial, state, np.repeat(recorder.request[None].copy(), 50, 0), repeats
 
 
-JOBS, WATCH, SAGS = {}, bool(os.environ.get('WATCH')), .0027  # SAGS: middle height over the order in the first 23 recordings, metres.
+JOBS, OFF, WATCH, SAGS = {}, dict(now=False), bool(os.environ.get('WATCH')), .0027  # SAGS: middle height over the order in the first 23 recordings, metres.
 
 
 def own_work(job):
