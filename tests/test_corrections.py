@@ -179,6 +179,59 @@ def test_a_reserved_set_gives_every_batch_one_whole_state_and_changes_no_other_d
     assert 'reserved' not in CorrectionWindows(snapshot, **settings).state()
 
 
+def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(lego_data, monkeypatch):
+    monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)
+    main, place = main_view(lego_data), dict(phrase='place', target_index=1, goal_xy=[.2, 0.], goal_point='resting box centre')
+    for i in range(6):
+        correct(lego_data, f'o{i}', f'o{i}')
+    for name in ('s0', 's1'):  # A state with two targets: a group, no single windows.
+        correct(lego_data, name, 's', entry=dict(same_state=dict(id='s')), state='s')
+    names = {}
+    for kind, size, extra in (('t', 4, {}), ('c', 4, {}), ('p', 3, dict(command=place))):
+        for i in range(size):
+            folder = correct(lego_data, f'{kind}{i}', f'{kind}{i}', **extra)
+            names[f'{folder.parent.name}/{folder.name}'] = {'t': 'attempts', 'c': 'close', 'p': 'places'}[kind]
+    publish_corrections(lego_data.root / 'corrections/first', main, newest=names)
+    before = Snapshot(lego_data.root / 'corrections/first/sft')
+    for kind, size in (('A', 5), ('D', 3)):
+        for i in range(size):
+            folder = correct(lego_data, f'{kind}{i}', f'{kind}{i}')
+            names[f'{folder.parent.name}/{folder.name}'] = f'heap-{kind}'
+    publish_corrections(lego_data.root / 'corrections/first', main, newest=names, set_weights={'heap-A': 3., 'heap-D': 1.})
+    snapshot, settings = Snapshot(lego_data.root / 'corrections/first/sft'), dict(seed=4, at_decision=.8, groups=1, newest=.5)
+    instead = dict(sets=['heap-A', 'heap-D'], count=3, of=['attempts'])
+    old, new = CorrectionWindows(before, **settings), CorrectionWindows(snapshot, instead=instead, **settings)
+    entries = snapshot.view.report['corrections']
+    from_set = lambda key: entries[snapshot.segments[snapshot.data[key][2]][0]['recording_id']].get('newest')
+    count, order = {}, []
+    for _ in range(300):
+        was, now = old.draw(10), new.draw(10)
+        gave, stood = [a for a, b in zip(was, now) if a != b], [a for a, b in zip(was, now) if a == b]
+        came = [b for a, b in zip(was, now) if a != b]
+        may = [key for key in was if old.command[key] == 'grasp' and key not in old.state_of and from_set(key) in (None, 'attempts')]
+        assert len(gave) == min(3, len(may)) and set(gave) <= set(may) and not any(str(from_set(key)).startswith('heap') for key in stood)
+        assert sum(from_set(key) is None for key in gave) == min(3, sum(from_set(key) is None for key in may))  # The older ones first.
+        assert all(from_set(key).startswith('heap') for key in came) and len(set(now)) == 10
+        order += came
+        for key in came:
+            count[from_set(key)] = count.get(from_set(key), 0) + 1
+    assert abs(count['heap-A'] / len(order) - .75) < .06
+    for kind in ('heap-A', 'heap-D'):  # In rounds, so no attempt is ahead of another by more than one.
+        own = [key.split(':')[0] for key in order if from_set(key) == kind]
+        times = [own.count(name) for name in set(own)]
+        assert len(times) == {'heap-A': 5, 'heap-D': 3}[kind] and max(times) - min(times) <= 1
+    state = json.loads(json.dumps(new.state()))
+    after = [new.draw(10) for _ in range(5)]
+    again = CorrectionWindows(snapshot, instead=instead, **{**settings, 'seed': 77})
+    again.restore(state)
+    assert [again.draw(10) for _ in range(5)] == after and 'instead' not in CorrectionWindows(snapshot, **settings).state()
+    with pytest.raises(ValueError, match='other sets that take the place'):
+        CorrectionWindows(snapshot, **settings).restore(state)
+    for wrong, reason in ((dict(instead, sets=['unknown']), 'no newest sets named'), (dict(instead, sets=['places']), 'is no grasp'), (dict(instead, count=0), 'instead needs'), (dict(instead, of=['heap-A']), 'instead needs')):
+        with pytest.raises(ValueError, match=reason):
+            CorrectionWindows(snapshot, instead=wrong, **settings)
+
+
 class Pool:
     """Stands in for the render processes. The picture's value and the box tell which window was asked for."""
 

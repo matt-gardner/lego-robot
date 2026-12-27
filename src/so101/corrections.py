@@ -305,7 +305,18 @@ class CorrectionWindows:
     them in a new order. Repeatable, and it continues from a saved state.
     """
 
-    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None):
+    def __init__(self, snapshot, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None, instead=None):
+        """``instead``: ``dict(sets=[names], count=n, of=[names])``. In every batch up to ``n`` single grasps from the older
+        recordings, then from the newest sets ``of``, give way to windows of the named newest ``sets``, which come in no other way.
+        Which of the sets is drawn follows their weights; within one, each attempt comes once per round."""
+        self.instead = instead
+        if instead is not None:
+            if turned:
+                raise ValueError('instead does not go with turned scenes')
+            if set(instead) != {'sets', 'count', 'of'} or not instead['sets'] or type(instead['count']) is not int or instead['count'] < 1 or set(instead['sets']) & {reserved, *instead['of']}:
+                raise ValueError('instead needs sets, a count and of, and no name in two of them')
+        self.stock, self.rounds, self.from_set = {}, {}, {}  # The windows of those sets by attempt, what is left of each round, and the set of every other window.
+        self.stock_rng = None if instead is None else np.random.default_rng([seed, 2])
         self.reserved = reserved  # A named newest set of which every batch gets one whole state, and which is drawn in no other way.
         self.kept, self.order = defaultdict(list), []  # Its states, and those still to come in this round.
         self.own_rng = None if reserved is None else np.random.default_rng([seed, 1])  # So the other draws do not depend on it.
@@ -341,6 +352,14 @@ class CorrectionWindows:
                     self.kept[entry['same_state']].append(key)
                     self.state_of[key] = entry['same_state']
                 continue
+            if instead is not None:
+                self.from_set[key] = entry.get('newest')
+                if entry.get('newest') in instead['sets']:
+                    if command != 'grasp':
+                        raise ValueError(f'{rid} is no grasp, and only grasps give way')
+                    first, later = self.stock.setdefault(entry['newest'], {}).setdefault(entry['attempt'], ([], []))
+                    (first if frame == entry['decision_frame'] else later).append(key)
+                    continue
             if newest and entry.get('newest'):
                 fresh[key] = 'newest' if entry['newest'] is True else f"newest {entry['newest']}"
             pool = self.pools.setdefault(f'single {fresh[key]}' if key in fresh else 'single', {}).setdefault(command, {}).setdefault(self.where[key], defaultdict(dict))
@@ -367,6 +386,25 @@ class CorrectionWindows:
             self.kept = {state: keys for state, keys in sorted(self.kept.items()) if len(keys) > 1}
             if not self.kept:
                 raise ValueError(f'this set has no states with several targets named {reserved!r}')
+        if instead is not None and (missing := set(instead['sets']) - set(self.stock)):
+            raise ValueError(f'the view has no newest sets named {sorted(missing)}')
+
+    def _give_way(self, chosen, singles):
+        """``chosen`` with windows of the ``instead`` sets in place of some of its single grasps; ``singles``: where the single windows begin."""
+        places = [place for source in (None, *self.instead['of']) for place in range(singles, len(chosen)) if self.command[chosen[place]] == 'grasp' and self.from_set.get(chosen[place]) == source]
+        names = sorted(self.stock)
+        weights = np.array([self.set_weights.get(name, 1.) for name in names])
+        for place in places[:self.instead['count']]:
+            name = names[self.stock_rng.choice(len(names), p=weights / weights.sum())]
+            if not self.rounds.get(name):
+                attempts = sorted(self.stock[name])
+                self.rounds[name] = [attempts[i] for i in self.stock_rng.permutation(len(attempts))]
+            first, later = self.stock[name][self.rounds[name].pop()]
+            wanted, other = (first, later) if self.stock_rng.random() < self.at_decision else (later, first)
+            left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
+            if left:
+                chosen[place] = left[self.stock_rng.integers(len(left))]
+        return chosen
 
     def _reserved(self):
         """One state of the reserved set with its targets. Each round goes through all of them in a new order."""
@@ -425,6 +463,7 @@ class CorrectionWindows:
                 if state not in taken and room > 1:
                     taken.add(state)
                     chosen += [keys[i] for i in self.rng.permutation(len(keys))][:min(TARGETS, room)]
+        singles = len(chosen)
         while len(chosen) < count:
             own = self._next('single')
             names = sorted(own)
@@ -436,6 +475,8 @@ class CorrectionWindows:
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
                 chosen.append(left[self.rng.integers(len(left))])
+        if self.instead is not None:
+            return self._give_way(chosen, singles)
         return self._with_turned(chosen) if self.turned else chosen
 
     def _one_of_each(self, keys):
@@ -464,6 +505,8 @@ class CorrectionWindows:
 
     def state(self):
         state = dict(pin=self.pin, rng=self.rng.bit_generator.state, queue={name: list(queue) for name, queue in self.queue.items()})
+        if self.instead is not None:
+            state['instead'] = dict(settings=self.instead, rng=self.stock_rng.bit_generator.state, rounds={name: list(left) for name, left in self.rounds.items()})
         return state if self.reserved is None else dict(state, reserved=dict(name=self.reserved, rng=self.own_rng.bit_generator.state, order=list(self.order)))
 
     def restore(self, state):
@@ -471,6 +514,10 @@ class CorrectionWindows:
             raise ValueError('the state belongs to another view of corrections')
         if (state.get('reserved') or {}).get('name') != self.reserved:
             raise ValueError('the state belongs to another reserved set')
+        if (state.get('instead') or {}).get('settings') != self.instead:
+            raise ValueError('the state belongs to other sets that take the place of older grasps')
+        if self.instead is not None:
+            self.stock_rng.bit_generator.state, self.rounds = state['instead']['rng'], {name: list(left) for name, left in state['instead']['rounds'].items()}
         self.rng.bit_generator.state, self.queue = state['rng'], {name: list(queue) for name, queue in state['queue'].items()}
         if self.reserved is not None:
             self.own_rng.bit_generator.state, self.order = state['reserved']['rng'], list(state['reserved']['order'])
@@ -483,14 +530,14 @@ class CorrectionBatches:
     off the path: these states are off it already.
     """
 
-    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None, workers=1, renderer=None, pool=None, use=None, restart_bytes=None):
+    def __init__(self, store, make_dataset, *, seed=0, at_decision=.5, groups=0, closing=None, turned=0, newest=0., reserved=None, instead=None, workers=1, renderer=None, pool=None, use=None, restart_bytes=None):
         from so101.control_model.rolling_native_loader import DatasetBridge
         from so101.control_model.rolling_resident import Snapshot
 
         self.snapshot = Snapshot(store)
         if self.snapshot.view.report.get('use') != use:
             raise ValueError(f"this set is for {self.snapshot.view.report.get('use') or 'training'}")
-        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned, newest, reserved)
+        self.windows = CorrectionWindows(self.snapshot, seed, at_decision, groups, closing, turned, newest, reserved, instead)
         dataset = make_dataset(self.snapshot.root)
         self.index = {f"{dataset.episodes[episode][1]['recording_sha256']}:{frame}": i for i, ((episode, _), frame) in enumerate(zip(dataset.samples, dataset.first_frames, strict=True))}
         if self.index.keys() != self.snapshot.data.keys():
