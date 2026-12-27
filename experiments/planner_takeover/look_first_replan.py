@@ -226,12 +226,22 @@ def of_machine(path):
     return json.loads(path.read_text()).get('error', '').startswith(MACHINE)
 
 
+def with_engine(load):
+    """Old recordings do not say in which engine they were made. That only matters for playing them again; here only their pile, start and task are used."""
+    def loaded(*args, **more):
+        found = load(*args, **more)
+        found.doc.setdefault('engine', dict(native_sha256='not recorded', settings={}))
+        found.doc.setdefault('placement', None)
+        return found
+    return loaded
+
+
 def own_work(job):
     # Limits count the processor's time: the clock goes on while the host sleeps or others take the processor.
     demo_recorder.time = types.SimpleNamespace(perf_counter=time.process_time)
     commands.time = types.SimpleNamespace(time=time.process_time, strftime=time.strftime, sleep=time.sleep)
     commands.write_result = patient(commands.write_result)
-    commands.load_trajectory = patient(commands.load_trajectory)
+    commands.load_trajectory = with_engine(patient(commands.load_trajectory))
     name, eye = job[1], []
 
     def goings(command, begin, **_):
@@ -277,7 +287,7 @@ def check(data, out):
         joints, close = new['tick_joint_positions_rad'].astype(float), begin + int(np.flatnonzero(phases[begin:] == 'close')[0])
         roll = np.degrees(joints[begin:close + 1, 4])
         old_begin, old_close = (int(np.flatnonzero(old['tick_phase'] == phase)[0]) for phase in ('approach', 'close'))
-        old_roll = np.degrees(old['tick_joint_positions_rad'][[old_begin, old_close], 4].astype(float))
+        old_roll = np.degrees(old['requested_joint_targets_rad'][[old_begin, old_close], 4].astype(float))  # The orders, as old recordings have no joints at every tick.
         hand = arm.site(joints[seen])
         rows.append(dict(name=name, saved=found[0]['saved'], kind=report['kind'], tries=len(found[0]['tries']), apart=max(apart), roll_before=float(np.ptp(roll[:seen - begin + 1])), turn=float(roll[-1] - roll[0]),
                          turn_after=float(roll[-1] - roll[seen - begin]), old_turn=float(old_roll[1] - old_roll[0]), seen_s=(seen - begin) * DT, closes_s=(close - begin) * DT, old_s=(old_close - old_begin) * DT,
