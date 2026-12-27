@@ -535,8 +535,7 @@ class Push(Going):
 
     def stroke_height(self):
         """Height of the grasp site at which ``push_stroke`` pushes this piece."""
-        points = self.demo.points()
-        return max(points[:, 2].min() + max(.0015, .35 * np.ptp(points[:, 2])), TABLE_Z + .0015) + .007
+        return planner.stroke_height(self.demo.points())
 
     def low(self, points):
         """Whether the hand is down beside the piece. Strokes begin at its edge, which in a large piece is far from its middle: a hand on its way down there would be sent up again."""

@@ -624,6 +624,12 @@ def table_points(centre, half=.04, spacing=.003):
     return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
 
 
+def stroke_height(cloud, tip=.007):
+    """Height of the grasp site at which a piece with these surface points is pushed."""
+    bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
+    return max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
+
+
 def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None, quarters=(1, 0, -1, 2)):
     """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``.
 
@@ -635,8 +641,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None,
     length = np.linalg.norm(travel)
     direction = travel / length
     back = ((cloud[:, :2] - centre[:2]) @ -direction).max()
-    bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
-    z = max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
+    z = stroke_height(cloud, tip)
     own = cKDTree(cloud)
     for quarter in quarters:
         heading = math.atan2(direction[1], direction[0]) + quarter * math.pi / 2

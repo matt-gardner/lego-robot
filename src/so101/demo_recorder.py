@@ -55,6 +55,7 @@ STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; ra
 SLID_OFF = .012  # With its middle this far beside the jaws' middle, a piece no longer rests on their broad side of 20 mm.
 SINK_SPEED = .04  # Metres a second at which a hand too high for its stroke comes down while it sets off.
 SLID_PAST = .012  # Metres that the hand may go farther than the piece it pushes. A piece that turns lets it go some way.
+FALLEN = .003  # Metres that a piece may lie lower than when its first stroke was planned, before that is planned again.
 CLIMBED = .0035  # Metres above its order at which the hand is riding up on the piece. In strokes that arrive it is 0.5 mm in the middle and 1.6 mm for 90 %.
 STUCK_WAY = .03  # The piece must follow the jaws by a fifth of this.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
@@ -533,16 +534,27 @@ class Demonstration:
         first = self.centre() if first is None else first
         stroke, shift, idle = self.plan, None, 0
         self.ends, self.lifts, self.strokes, self.first_idle = [], 0, 0, False
-        for attempt in range(PUSH_STROKES):
-            if reach and not attempt:
-                reach()
-            elif shift is None:
-                self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
+
+        def to_begin(seconds=1.5):
+            if shift is None:
+                self.phase('approach').move([stroke['above']], seconds)
                 self.phase('descend').move(stroke['path'][:1], 1.5)
                 recorder.hold(.2)
             else:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
                 self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
+        for attempt in range(PUSH_STROKES):
+            if reach and not attempt:
+                reach()
+                if np.linalg.norm(goal - self.centre()[:2]) > .008 and self.arm.site(stroke['path'][0])[2] - planner.stroke_height(self.points()) > FALLEN:  # It leaned on the hand or on another piece and fell when the hand came; the stroke would pass over it.
+                    lower, way = self.again(goal)
+                    if lower is not None:
+                        stroke, shift = lower, way
+                        if shift is None:
+                            self.leave()
+                        to_begin()
+            else:
+                to_begin(1.5 if attempt else 2.5)
             before = self.centre()
             if not attempt and np.linalg.norm(goal - before[:2]) <= .008:  # The way there brought it to its goal already.
                 self.ends.append('at its goal')
