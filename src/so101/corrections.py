@@ -44,9 +44,13 @@ def decision_frame(trajectory):
     return frame
 
 
+NAMED = {'hover': 'hovering', 'closing': 'late', 'missed': 'late', 'blocked': 'late', 'wandering': 'late'}  # How the corrections of own attempts call the moments before the piece is held; nothing of these is 'close and lift'.
+
+
 def moment(entry):
     """The entry's own ``moment``, or what its decision says: the third and later ones are late."""
-    return entry.get('moment') or ('early' if entry['decision'] < 2 else 'late')
+    name = entry.get('moment') or ('early' if entry['decision'] < 2 else 'late')
+    return NAMED.get(name, name)
 
 
 def shares_of(command, closing=None):
