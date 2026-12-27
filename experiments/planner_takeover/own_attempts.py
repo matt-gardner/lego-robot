@@ -46,7 +46,26 @@ from so101.policy_trial import PolicyTrial
 OVER, BESIDE, PIXELS, GAP, APART, MOST, LIFTED = .025, .04, 600, 250, 500, int(os.environ.get('MOMENTS', 3)), .005
 UNDER, STILL = .004, .0005
 HELD = os.environ.get('HELD') == '1'  # Whether held-up hands are corrected at all; training does not use them for now, because they do not close where all other hands would.
-LIMITS = dict(grasp=(60., 120.), place=(110., 220.))  # Processor's seconds for one way tried, and for all ways of a moment.
+LIMITS = dict(grasp=(90., 180.), place=(110., 220.))  # Processor's seconds for one way tried, and for all ways of a moment.
+FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
+
+
+def before_held(line, ticks, closing):
+    """``{decision: name}`` for a hand that is held up at decision ``closing``: from where it could still have avoided that. By the contacts the player wrote down (every 5 ticks, the table is piece -1).
+
+    before touching   the last decision before the arm first touches anything but the told piece
+    last free         the last one before the closing at which it touches nothing at all
+    """
+    rows, target, first = line['outcome']['touches']['rows'], line['target'], line['outcome']['late_start']['tick']
+    known = [k for k in range(closing) if ticks[k] >= first]
+    other = next((tick for tick, touched in rows if any(piece != target for _, piece, *_ in touched)), None)
+    found = {}
+    if other is not None and other <= ticks[closing] and (early := [k for k in known if ticks[k] < other]):
+        found[early[-1]] = 'before touching'
+    at = lambda tick: next((touched for start, touched in reversed(rows) if start <= tick), [])
+    if free := [k for k in known if not at(ticks[k])]:
+        found[free[-1]] = 'last free'  # Both, if they are the same.
+    return found
 
 
 def held_up(arm, told, joints, tick):
@@ -147,6 +166,9 @@ def state_of(args, arm, name, seed, rng):
     first, ticks = line['outcome']['late_start']['tick'], [tick for tick, _ in taken]
     commands.TRY_S[command], commands.ANSWER_S[command] = LIMITS[command]
     chosen = moments(arm, motion, ticks, first, target, command, recording.pile.part_bytes[target])
+    if FREE:
+        held = next((k for k, name in chosen.items() if name == 'closing' and held_up(arm, told, joints, ticks[k])), None)
+        chosen = {} if held is None else before_held(line, ticks, held)
     if not chosen:  # Asked before the episode is made again, which can take minutes.
         args.lost.append(dict(moment='none', why='no moment'))
         return
@@ -178,7 +200,7 @@ def state_of(args, arm, name, seed, rng):
         up = bool(touched) and held_up(arm, told, joints, tick) and moment != 'missed'
         beside = float(np.linalg.norm(arm.site(joints[tick])[:2] - scene.centre(target)[:2]))
         note = dict(moment=moment, command=command, beside_mm=round(beside * 1e3), pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
-        why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else 'held up, not used now' if up and not HELD else None
+        why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else 'held up, not used now' if up and not HELD else 'touches something after all' if moment in ('before touching', 'last free') and touched else None
         if why:
             args.lost.append(dict(note, why=why))
             continue
