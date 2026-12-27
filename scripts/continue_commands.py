@@ -31,7 +31,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
-from planner_takeover import PATIENT_S, Moment, advance, at_frames
+from planner_takeover import PATIENT_S, Moment, advance, at_decision, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
@@ -718,8 +718,14 @@ def policy_states(args, arm, name, seed, rng):
         motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad')}
     with np.load(folder / 'decisions' / f'{attempt}.npz', allow_pickle=False) as file:
         taken = [(round(float(t) / DT), np.asarray(plan, float)) for t, plan in zip(file['time_s'], file['plan_rad'])]
-    trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
-    first, chosen = len(trial.demo.recorder.requested), []
+    made, first, chosen = [], line['outcome']['late_start']['tick'], []
+
+    def replay():  # One episode for all decisions, repeated from the start only if it is needed.
+        if not made:
+            made.append(PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)))
+            if len(made[0].demo.recorder.requested) != first:
+                raise RuntimeError('the attempt began at another tick')
+        return made[0]
     hands = [arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken]
     still = [np.linalg.norm(hands[min(k + 2, len(hands) - 1)][:3] - hands[k][:3]) < .008 for k in range(len(hands))]
     order = [k for pair in itertools.zip_longest(*([k for k in rng.permutation(len(taken)) if still[k] == wanted] for wanted in (True, False))) for k in pair if k is not None]
@@ -754,10 +760,10 @@ def policy_states(args, arm, name, seed, rng):
                 chosen.append(k)
     for k in sorted(chosen):
         tick, plan = taken[k]
-        if off := advance(trial, motion, tick):
-            raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
-        state = dict(id=f"{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
-                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k))
+        trial = at_decision(folder, attempt, arm, tick, motion, replay)
+        played = folder.parent.name if folder.name == 'attempts' else folder.name  # Each round of play has its own ``attempts``.
+        state = dict(id=f"{played.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
+                     policy=dict(set=played, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k), begun_from=trial.begun_from)
         if args.after_pick:
             state['made'] = f'after the pick: {wrong[k]}'
         yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
