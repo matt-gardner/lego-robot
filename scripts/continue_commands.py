@@ -516,14 +516,14 @@ def hanging(arm, recording, number, rng):
     return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, shift
 
 
-def ending(arm, recording, number, rng):
-    """An episode with the piece in the hand 5 to 50 mm above the table near the recording's goal, half of them carried up to 15 mm aside. As ``stand``; ``number`` spreads the heights evenly."""
+def ending(arm, recording, number, rng, up_mm=END_UP_MM):
+    """An episode with the piece in the hand at a height of ``up_mm`` above the table near the recording's goal, half of them carried up to 15 mm aside. As ``stand``; ``number`` spreads the heights evenly."""
     ticks, phases, jaws = recording.observation_ticks, recording['tick_phase'], recording['joint_positions_rad'][:, 5]
     piece, goal = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float)
     cloud, poses = planner.surface_points(recording.pile.part_bytes[piece]), recording['body_poses_xyz_wxyz'][:, piece].astype(float)
     height = np.array([(cloud @ planner.rotation(pose[3:])[2]).min() + pose[2] for pose in poses]) - planner.TABLE_Z
     kept = np.isin(phases[np.minimum(ticks, len(phases) - 1)], ('transport', 'place')) & (jaws[:len(ticks)] < jaws[int(height.argmax())] + LET_GO / 4) & (np.linalg.norm(poses[:len(ticks), :2] - goal, axis=1) < END_NEAR)
-    wanted = END_UP_MM[0] + (END_UP_MM[1] - END_UP_MM[0]) * evenly(number) / (2 * math.pi)
+    wanted = up_mm[0] + (up_mm[1] - up_mm[0]) * evenly(number) / (2 * math.pi)
     usable = ticks[kept & (np.abs(height[:len(ticks)] * 1e3 - wanted) < 3)]
     if not len(usable):
         raise ValueError('the piece is never held this high near its goal')
@@ -643,7 +643,7 @@ def recorded_state(args, arm, name, seed, rng):
         if args.mid_stroke:
             trial, late, shift, made = stand_mid_stroke(arm, recording, seed, rng)
         else:
-            trial, late, shift = lowered(arm, recording, seed, rng) if args.lowering else ending(arm, recording, seed, rng) if args.endings else hanging(arm, recording, seed, rng) if args.hanging else stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now, args.low, args.close_goals)
+            trial, late, shift = lowered(arm, recording, seed, rng) if args.lowering else ending(arm, recording, seed, rng, args.up_mm) if args.endings else hanging(arm, recording, seed, rng) if args.hanging else stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now, args.low, args.close_goals)
     still = 0
     if args.hanging or (args.now or args.close_goals or args.endings) and rng.random() < STILL or args.mid_stroke and ('stopped' in made or rng.random() < STILL):
         still = round(rng.uniform(*(HANG_S if args.hanging else STILL_S)) * 30)
@@ -1061,6 +1061,7 @@ def main():
     parser.add_argument('--empty', action='store_true', help='pairs of states from one moment of a recorded place shortly after the jaws have closed: once they are shut on nothing, because they closed beside the piece or lost it on the way, once they hold it')
     parser.add_argument('--beside-goal', action='store_true', help='with --now release: the piece rests at its goal, and is asked for there and for a goal 10 to 30 mm away')
     parser.add_argument('--endings', action='store_true', help='places with the piece in the hand 5 to 50 mm up: one goal right below it and one 5 to 35 mm away on each of two opposite sides; kept only if it ends within 4 mm')
+    parser.add_argument('--up-mm', type=float, nargs=2, default=END_UP_MM, help='with --endings: lowest and highest that the piece is held')
     parser.add_argument('--whole', type=Path, help='a file with recordings (pile/trajectory): do their own tasks again from the very start; needs --own-only')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
