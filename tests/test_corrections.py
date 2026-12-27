@@ -1,4 +1,5 @@
 """Corrections of our planner: only its own part is ever a target, and they reach the model through the ordinary loader."""
+from collections import Counter
 import json
 import shutil
 
@@ -238,6 +239,19 @@ def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(le
         moved += sum(from_set(key) == 'places' for key in now)
         assert all(two.command[key] == 'place' for key in now if from_set(key) == 'places') and len(set(now)) == 10
     assert moved == 0  # Without other places there is none that could give way.
+    portions = dict(portions=[dict(sets=['heap-A'], count=3, at_decision=.3), dict(sets=['heap-D'], count=2)], of=['attempts'], least_other=1)
+    fixed = CorrectionWindows(snapshot, instead=portions, **settings)
+    for step in range(60):
+        now = fixed.draw(10)
+        assert len(set(now)) == len(now) == 10 and Counter(from_set(key) for key in now if str(from_set(key)).startswith('heap')) == {'heap-A': 3, 'heap-D': 2}
+        if step == 30:
+            state, follows = json.loads(json.dumps(fixed.state())), [fixed.draw(10) for _ in range(5)]
+            again = CorrectionWindows(snapshot, instead=portions, **{**settings, 'seed': 5})
+            again.restore(state)
+            assert [again.draw(10) for _ in range(5)] == follows
+    for wrong in (dict(portions=[]), dict(portions, of=['heap-A']), dict(portions, portions=portions['portions'] * 2), dict(portions, portions=[dict(sets=['heap-A'], count=0)])):
+        with pytest.raises(ValueError):
+            CorrectionWindows(snapshot, instead=wrong, **settings)
     with pytest.raises(ValueError, match='is no place'):
         CorrectionWindows(snapshot, instead=dict(instead, command='place'), **settings)
     for wrong in ([], [instead, instead], [dict(instead, sets=['heap-A']), dict(instead, sets=['heap-D'], of=['heap-A'])]):

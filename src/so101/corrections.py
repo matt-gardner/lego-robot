@@ -309,12 +309,20 @@ class CorrectionWindows:
         """``instead``: ``dict(sets=[names], count=n, of=[names])``. In every batch up to ``n`` single grasps from the older
         recordings, then from the newest sets ``of``, give way to windows of the named newest ``sets``, which come in no other way.
         Which of the sets is drawn follows their weights; within one, each attempt comes once per round.
-        A list of such rules serves several commands: each may name its ``command``, otherwise grasp, and moments to
-        ``keep``, whose windows do not give way."""
+        A list of such rules serves several commands: each may name its ``command``, otherwise grasp, and moments to ``keep``,
+        whose windows do not give way. Or ``dict(portions=[dict(sets=[names], count=n, at_decision=p)], of=[names], least_other=n)``:
+        so many windows of every batch come from these sets, see ``_with_portions``."""
         self.instead = instead
-        self.rules = [] if instead is None else [instead] if isinstance(instead, dict) else list(instead)
-        self.rule_of = {}  # The rule of every set that comes in no other way.
-        if instead is not None:
+        self.portions, self.of = [], ()
+        if isinstance(instead, dict) and 'portions' in instead:
+            # Fixed portions of every batch, whatever their command, see ``_with_portions``.
+            self.portions, self.of, self.least = instead['portions'], instead.get('of', ()), instead.get('least_other', 0)
+            names = [name for portion in self.portions for name in portion['sets']]
+            if set(instead) - {'portions', 'of', 'least_other'} or not self.portions or any(set(p) - {'sets', 'count', 'at_decision'} or type(p['count']) is not int or p['count'] < 1 or not p['sets'] for p in self.portions) or len(set(names)) < len(names) or set(names) & {reserved, *self.of} or turned:
+                raise ValueError('portions need sets and counts, no name twice, and no turned scenes')
+        self.rules = [] if instead is None or self.portions else [instead] if isinstance(instead, dict) else list(instead)
+        self.rule_of = {name: portion for portion in self.portions for name in portion['sets']}  # The rule of every set that comes in no other way.
+        if instead is not None and not self.portions:
             if turned:
                 raise ValueError('instead does not go with turned scenes')
             given_up = {name for rule in self.rules for name in rule.get('of', ())}
@@ -364,9 +372,9 @@ class CorrectionWindows:
             if instead is not None:
                 self.from_set[key] = entry.get('newest')
                 if entry.get('newest') in self.rule_of:
-                    if command != (wanted := self.rule_of[entry['newest']].get('command', 'grasp')):
+                    if not self.portions and command != (wanted := self.rule_of[entry['newest']].get('command', 'grasp')):
                         raise ValueError(f'{rid} is no {wanted}, and only windows of the same command give way')
-                    first, later = self.stock.setdefault(entry['newest'], {}).setdefault(entry['attempt'], ([], []))
+                    first, later = self.stock.setdefault(entry['newest'], {}).setdefault(rid if self.portions else entry['attempt'], ([], []))
                     (first if frame == entry['decision_frame'] else later).append(key)
                     continue
             if newest and entry.get('newest'):
@@ -415,6 +423,46 @@ class CorrectionWindows:
                 left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
                 if left:
                     chosen[place] = left[self.stock_rng.integers(len(left))]
+        return chosen
+
+    def _with_portions(self, chosen, singles):
+        """``chosen`` with a fixed number of windows from the sets of each portion, in place of as many others. These go first:
+        older single grasps, then those of the sets ``of``, single places away from their goal, windows of states with several
+        answers, and pushes and views as long as ``least_other`` of them stay; last places near the goal and 'close and lift'.
+        Within a set each recording comes once per round."""
+        chosen, count = list(chosen), sum(portion['count'] for portion in self.portions)
+        gone = []
+
+        def leave(places):
+            gone.extend(place for place in places if place not in gone and len(gone) < count)
+
+        def places(command, close=False, near=False, group=False, source=...):
+            return [i for i, key in enumerate(chosen) if self.command[key] in command and (i < singles) == group and (self.where[key] == 'close and lift') == close and (self.where[key] in NEAR) == near and (source is ... or self.from_set.get(key) == source)]
+
+        for source in (None, *self.of):
+            leave(places(['grasp'], source=source))
+        leave(places(['grasp']))
+        leave(places(['place']))
+        leave(places(['grasp', 'place'], group=True)[::-1])
+        other = [i for i, key in enumerate(chosen) if self.command[key] in ('push', 'view')]
+        leave(other[::-1][:max(0, len(other) - self.least)])
+        leave([i for near, close in ((True, False), (False, True)) for group in (False, True) for i in places(['grasp', 'place'], close, near, group)])
+        leave(range(len(chosen))[::-1])
+        chosen = [key for i, key in enumerate(chosen) if i not in gone]
+        for portion in self.portions:
+            names = sorted(portion['sets'])
+            weights = np.array([self.set_weights.get(name, 1.) for name in names])
+            for _ in range(portion['count']):
+                name = names[self.stock_rng.choice(len(names), p=weights / weights.sum())]
+                if not self.rounds.get(name):
+                    own = sorted(self.stock[name])
+                    self.rounds[name] = [own[i] for i in self.stock_rng.permutation(len(own))]
+                first, later = self.stock[name][self.rounds[name].pop()]
+                wanted, other = (first, later) if self.stock_rng.random() < portion.get('at_decision', self.at_decision) else (later, first)
+                left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
+                if not left:  # A tiny set: any window of it that is not in the batch yet.
+                    left = [key for windows in self.stock[name].values() for part in windows for key in part if key not in chosen]
+                chosen.append(left[self.stock_rng.integers(len(left))])
         return chosen
 
     def _reserved(self):
@@ -486,6 +534,8 @@ class CorrectionWindows:
             left = [key for key in wanted if key not in chosen] or [key for key in other if key not in chosen]
             if left:
                 chosen.append(left[self.rng.integers(len(left))])
+        if self.portions:
+            return self._with_portions(chosen, singles)
         if self.instead is not None:
             return self._give_way(chosen, singles)
         return self._with_turned(chosen) if self.turned else chosen
