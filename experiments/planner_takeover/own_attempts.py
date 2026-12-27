@@ -91,7 +91,7 @@ def state_of(args, arm, name, seed, rng):
         raise ValueError('a reserved pile')
     motion, taken = files(folder, attempt)
     told, joints, target = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), recording.command['target_index']
-    if target != line['target']:
+    if line.get('target', target) != target:
         raise ValueError('another piece than the recording asks for')
     trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
     first, ticks = len(trial.demo.recorder.requested), [tick for tick, _ in taken]
