@@ -178,6 +178,17 @@ def test_a_reserved_set_gives_every_batch_one_whole_state_and_changes_no_other_d
     with pytest.raises(ValueError, match='no states with several targets'):
         CorrectionWindows(snapshot, reserved='unknown')
     assert 'reserved' not in CorrectionWindows(snapshot, **settings).state()
+    # Beside fixed portions the reserved state stays whole, too.
+    more = [attempt(f'n{i}') for i in range(4)]
+    publish_corrections(lego_data.root / 'corrections/first', main, newest={f'{folder.parent.name}/{folder.name}': name for made_, name in ((made, 'endings'), (more, 'round')) for folder in made_})
+    snapshot = Snapshot(lego_data.root / 'corrections/first/sft')
+    both = CorrectionWindows(snapshot, reserved='endings', instead=dict(portions=[dict(sets=['round'], count=4)], of=[]), **settings)
+    entries = snapshot.view.report['corrections']
+    for _ in range(12):
+        names = [entries[snapshot.segments[snapshot.data[key][2]][0]['recording_id']].get('newest') for key in both.draw(9)]
+        assert names[:3] == ['endings'] * 3 and names.count('endings') == 3 and names[-4:] == ['round'] * 4 and names.count('round') == 4
+    with pytest.raises(ValueError, match='no room'):
+        CorrectionWindows(snapshot, reserved='endings', instead=dict(portions=[dict(sets=['round'], count=7)], of=[]), **settings).draw(9)
 
 
 def test_named_sets_take_the_place_of_older_single_grasps_and_of_nothing_else(lego_data, monkeypatch):

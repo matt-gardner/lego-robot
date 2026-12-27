@@ -441,9 +441,12 @@ class CorrectionWindows:
         Within a set each recording comes once per round."""
         chosen, count = list(chosen), sum(portion['count'] for portion in self.portions)
         gone, home = [], [i for i, key in enumerate(chosen) if key in self.home][:self.home_count]
+        fixed = range(sum(1 for key in chosen if self.reserved is not None and key not in self.from_set))  # The reserved state stands first and stays whole.
+        if len(chosen) - len(fixed) < count:
+            raise ValueError('no room for the portions beside the reserved state')
 
         def leave(places, last=False):
-            gone.extend(place for place in places if place not in gone and (last or place not in home) and len(gone) < count)
+            gone.extend(place for place in places if place not in gone and place not in fixed and (last or place not in home) and len(gone) < count)
 
         def places(command, close=False, near=False, group=False, source=...):
             return [i for i, key in enumerate(chosen) if self.command[key] in command and (i < singles) == group and (self.where[key] == 'close and lift') == close and (self.where[key] in NEAR) == near and (source is ... or self.from_set.get(key) == source)]
