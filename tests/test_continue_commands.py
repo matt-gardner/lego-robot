@@ -92,6 +92,25 @@ def asked(holding=False, own=('push', 0, [.2, -.03])):
     return driver.variants(own, pile, [5000] * 4 + [0] + [5000] * 2, rays, holding, driver.COMMANDS, np.random.default_rng(0))
 
 
+def test_an_attempt_is_repeated_if_its_kept_states_are_missing_or_damaged(tmp_path, capsys):
+    motion = dict(requested_joint_targets_rad=np.arange(12.).reshape(6, 2), tick_joint_positions_rad=np.arange(14.).reshape(7, 2) - 2)
+    motion['tick_joint_positions_rad'][1:] = motion['requested_joint_targets_rad']
+
+    class Trial:
+        def __init__(self):
+            self.demo = SimpleNamespace(recorder=SimpleNamespace(requested=[0], q=[motion['tick_joint_positions_rad'][1]]))
+
+        def _tick(self, target):
+            self.demo.recorder.requested.append(target)
+            self.demo.recorder.q.append(target)
+    (tmp_path / 'states').mkdir()
+    (tmp_path / 'states/b.states').write_bytes(json.dumps(dict(ticks=[1, 2], bytes=[5, 5], error=None)).encode() + b'\nabc')
+    for name in 'ab':
+        trial = driver.at_decision(tmp_path, name, None, 4, motion, Trial)
+        assert trial.begun_from == 'repeated' and len(trial.demo.recorder.requested) == 4
+    assert 'b: its kept states cannot be used' in capsys.readouterr().out
+
+
 def test_goals_all_round_a_piece_lie_on_opposite_sides():
     pile, rng, found = scene(), np.random.default_rng(1), Counter()
     for piece in range(5):
