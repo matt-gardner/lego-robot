@@ -36,6 +36,7 @@ from collect_trajectories import ROBOT, reserved_piles
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as continuation
+from so101 import moments
 from so101.correction_selection import worth_asking
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
 from so101.episodes import PreparedStart, Slot
@@ -96,6 +97,28 @@ def advance(trial, motion, tick):
     for now in range(len(recorder.requested), tick):
         trial._tick(motion['requested_joint_targets_rad'][now])
     return float(np.abs(np.asarray(recorder.q[-1]) - motion['tick_joint_positions_rad'][tick]).max())
+
+
+def at_decision(folder, attempt, arm, tick, motion, replay):
+    """An attempt's episode at one of its decisions, to go on from there: from a state its player kept, or else ``replay()``, an episode at some earlier tick, repeated up to this one.
+
+    A kept state holds no contact forces, so nothing tells there whether the jaws hold a piece. That is why the one before is taken, and the attempt's own targets are repeated for the
+    half second in between. The joints must be the attempt's own, bit for bit. ``replay`` is called only if it is needed, as for the first decision. The result's ``begun_from`` says which
+    it was: 'kept state', a fresh episode each time, or 'repeated', the very one that ``replay`` gave.
+    """
+    path = Path(folder) / 'states' / f'{attempt}.states'
+    before = [kept for kept in moments.ticks(path) if kept < tick] if path.exists() else []
+    if before:
+        trial = Slot().begin(moments.load(path, arm, max(before)))
+        if np.array_equal(np.asarray(trial.demo.recorder.q[-1], float), motion['tick_joint_positions_rad'][max(before)]) and advance(trial, motion, tick) == 0:
+            trial.begun_from = 'kept state'
+            return trial
+        print(f'{attempt}: the state kept at tick {max(before)} does not lead to tick {tick} of the attempt; it is repeated instead', flush=True)
+    trial = replay()
+    if off := advance(trial, motion, tick):
+        raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
+    trial.begun_from = 'repeated'
+    return trial
 
 
 def carried_out(trial, policy):

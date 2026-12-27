@@ -35,7 +35,7 @@ import numpy as np
 from collect_trajectories import ROBOT, reserved_piles
 import displaced_hands
 from look_first_replan import of_machine, patient, with_engine
-from planner_takeover import advance
+from planner_takeover import advance, at_decision
 from so101 import arm_planner as planner
 from so101 import command_continuation, demo_recorder
 from so101 import grasp_continuation as grasping
@@ -146,17 +146,27 @@ def state_of(args, arm, name, seed, rng):
     if not chosen:  # Asked before the episode is made again, which can take minutes.
         args.lost.append(dict(moment='none', why='no moment'))
         return
-    clock = time.process_time()
-    trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
-    if len(trial.demo.recorder.requested) != first:
-        raise RuntimeError('the start is at another tick')
-    args.spent.append(('start', first, round(time.process_time() - clock, 1)))
+    made = []
+
+    def replay():
+        """The attempt from its start, made only if no kept state will do. The moments come in order, so one episode serves all."""
+        if not made:
+            trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
+            if len(trial.demo.recorder.requested) != first:
+                raise RuntimeError('the start is at another tick')
+            made.append(trial)
+        return made[0]
     for k, moment in sorted(chosen.items()):
         tick, plan = taken[k]
-        clock, before = time.process_time(), len(trial.demo.recorder.requested)
-        if off := advance(trial, motion, tick):
-            raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
-        args.spent.append(('repeat', tick - before, round(time.process_time() - clock, 1)))
+        clock = time.process_time()
+        try:
+            trial = at_decision(folder, attempt, arm, tick, motion, replay)
+        except Exception as error:  # A damaged file of states must not cost the attempt.
+            if made:
+                raise
+            print(f'{attempt}: states not usable, {type(error).__name__}: {error}', flush=True)
+            trial = at_decision(folder / 'none', attempt, arm, tick, motion, replay)
+        args.spent.append((trial.begun_from, tick, round(time.process_time() - clock, 1)))
         recorder, world = trial.demo.recorder, trial.demo.world
         poses = np.asarray(world.poses(), float)
         scene = planner.Scene(recording.pile.part_bytes, poses, recording.static_boxes)
@@ -212,6 +222,7 @@ def table(out):
     rows = [(state, row) for result in results for state in result['states'] for row in state.get('rows', ())]
     print(len(results), 'attempts,', len(rows), 'moments,', sum(bool(row.get('saved')) for _, row in rows), 'recordings; process seconds per attempt, mean and 50/90/100%', round(float(np.mean([r['seconds'] for r in results] or [0]))), np.percentile([r['seconds'] for r in results] or [0], [50, 90, 100]).round().tolist())
     print('errors:', Counter(str(r['error'])[:90] for r in results if 'error' in r).most_common(6))
+    print('begun from:', dict(Counter(row[0] for r in results for row in r.get('spent', ()))))
     print('left out:', Counter((m['moment'], m['why']) for r in results for m in r.get('left_moments', ())).most_common())
     for name in sorted({state['made'] for state, _ in rows}):
         some = [row for state, row in rows if state['made'] == name]
