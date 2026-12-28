@@ -219,6 +219,50 @@ def test_goals_all_round_a_piece_lie_on_opposite_sides():
     assert found[2] + found[3] > 10 and not found[1]
 
 
+def pushed(lands, waits=False):
+    """A failed push along x of a brick at (.2, 0): the hand comes down at ``lands`` within 2 s, 4 s after the beginning; then it stands there."""
+    frames = np.arange(300)
+    bodies = np.tile(np.array([.2, 0., REST, *FLAT]), (300, 1, 1))
+    share = np.clip((frames - 60) / 60, 0, 1)[:, None]
+    joints = np.zeros((300, 6))
+    joints[:, :3] = (1 - share) * [.2, -.1, .15] + share * lands
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], 1., 0., 0., 0.])
+    recording = SimpleNamespace(command=dict(target_index=0, goal_xy=[.3, 0.]), pile=SimpleNamespace(part_bytes=(BRICK,)))
+    shown = np.arange(0, 300, 15)
+    taken = [(int(frame / 30 / driver.DT), joints[np.minimum(frame + np.arange(50), 299)]) for frame in shown]
+    return shown, driver.push_moments(arm, joints, bodies, recording, taken, shown, 5)
+
+
+def test_a_push_that_comes_down_wrong_is_answered_before_it_does():
+    low, half = REST, np.ptp(planner.surface_points(BRICK), axis=0)[0] / 2
+    for lands in ([.2, 0., low + .012], [.2 + half + .010, 0., low], [.2, half + .010, low]):  # On the piece, on the goal's side of it, beside it.
+        shown, found = pushed(lands)
+        early = [shown[k] for k, name in found if name == 'before a wrong touch']
+        assert len(early) >= 2 and max(early) < 120 and len(found) <= 5 and all(abs(a - b) >= 30 for a, b in itertools.combinations([shown[k] for k, _ in found], 2))
+    shown, found = pushed([.2 - half - .003, 0., low])  # Right behind it, the jaws' middle being 5 mm further back, where it then does nothing.
+    names = [name for _, name in found]
+    assert 'before a wrong touch' not in names and names.count('hesitates') == 1
+
+
+def test_goals_in_different_directions_include_one_that_suits_the_hand():
+    pile, rng, several = scene(), np.random.default_rng(1), 0
+    turned = lambda a, b: abs((a - b + np.pi) % (2 * np.pi) - np.pi)
+    for piece in range(5):
+        centre = pile.centre(piece)[:2]
+        for angle in np.linspace(-np.pi, np.pi, 9)[:-1]:
+            hand = np.r_[centre - .03 * np.array([np.cos(angle), np.sin(angle)]), .02]
+            for own in (None, [.2, -.2]):
+                goals = driver.continuation.pushes_apart(pile, piece, hand, own, rng)
+                if not goals:
+                    continue
+                ways = [np.arctan2(*(np.array(goal) - centre)[::-1]) for goal in goals]
+                assert 2 <= len(goals) <= 4 and min(turned(way, angle) for way in ways) <= np.radians(40) + 1e-6
+                assert all(turned(a, b) >= np.radians(60) - 1e-6 for a, b in itertools.combinations(ways, 2))
+                assert own is None or goals[0] == own
+                several += 1
+    assert several > 20
+
+
 def test_goals_for_the_end_of_a_place_are_below_the_piece_and_on_both_sides():
     pile, rng, found = scene(), np.random.default_rng(1), 0
     for number in range(100):

@@ -769,6 +769,36 @@ def pushes_around(scene, target, rng, apart=math.radians(110), between=math.radi
     return [goals[i] for i in chosen]
 
 
+def pushes_apart(scene, target, hand, own, rng, most=4, between=math.radians(60), fits=math.radians(40)):
+    """Goals for pushing ``target`` in clearly different directions, at least ``between`` apart, one of which suits a hand at ``hand``: that lies behind the piece for it.
+
+    ``own`` is taken as well, or None. A hand right above the middle suits none better than another. [] if there are not two, or none that suits.
+    """
+    cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
+    turned = lambda a, b: np.abs((np.asarray(a) - b + math.pi) % (2 * math.pi) - math.pi)
+    bearing = lambda way: math.atan2(way[1], way[0])
+    tree, angles, goals = cKDTree(others[:, :2]) if len(others) else None, [], []
+    for a, way in zip(rng.uniform(-math.pi, math.pi, 400), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR, 400)):
+        goal = centre + way * np.array([math.cos(a), math.sin(a)])
+        if .15 <= np.linalg.norm(goal) <= .25 and abs(bearing(goal)) < planner.AZIMUTH and (tree is None or tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP):
+            angles.append(a)
+            goals.append(goal.tolist())
+    chosen = [] if own is None else [(bearing(np.subtract(own, centre)), [float(v) for v in own])]
+    if np.linalg.norm(centre - hand[:2]) > .005:
+        ahead = bearing(centre - hand[:2])
+        if not any(turned(a, ahead) <= fits for a, _ in chosen):
+            suit = [i for i, a in enumerate(angles) if turned(a, ahead) <= fits and all(turned(a, b) >= between for b, _ in chosen)]
+            if not suit:
+                return []
+            chosen.append((angles[suit[0]], goals[suit[0]]))
+    while goals and len(chosen) < most:  # Then always the direction farthest from all that are taken.
+        room = np.min([turned(angles, b) for b, _ in chosen], 0) if chosen else np.full(len(angles), math.pi)
+        if room.max() < between:
+            break
+        chosen.append((angles[int(room.argmax())], goals[int(room.argmax())]))
+    return [goal for _, goal in chosen] if len(chosen) > 1 else []
+
+
 COMMANDS = dict(view=views, place=places, push=pushes, grasp=grasps)
 
 
