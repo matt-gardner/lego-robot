@@ -768,7 +768,8 @@ class CorrectionBatches:
         """The step of the window at which the jaws are told to close, or its length."""
         rid, frame = self.snapshot.segments[self.snapshot.data[key][2]][0]['recording_id'], int(key.rsplit(':', 1)[1])
         trajectory = self.snapshot.view.trajectory(self.snapshot.view.report['recordings'][rid]['trajectory'])
-        shut = np.flatnonzero(np.asarray(trajectory['requested_joint_targets_rad'])[trajectory.observation_ticks[frame:frame + 50], 5] < SHUT)
+        asked, ticks = np.asarray(trajectory['requested_joint_targets_rad'])[:, 5], np.asarray(trajectory.observation_ticks[frame:frame + 50])
+        shut = np.flatnonzero(asked[ticks[ticks < len(asked)]] < SHUT)
         return int(shut[0]) if len(shut) else 50
 
     def close(self):
