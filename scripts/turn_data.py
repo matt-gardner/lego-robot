@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import time
 import traceback
@@ -42,6 +43,7 @@ SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; m
 SEEN, TIE = 200, 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
 WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
 ROLL_SPEED = math.radians(120)
+LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
 AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
 
 
@@ -111,7 +113,7 @@ def episode(args, arm, job, angle=0.):
 
 
 def grasp(arm, slot, moment, hand, make):
-    demo_recorder.ATTEMPT_LIMIT, done = TRY_S, []
+    demo_recorder.ATTEMPT_LIMIT, done = min(TRY_S, LIMITED), []
     for report, going in continuation.corrections(lambda: slot.begin(moment), hand, 2, most=5, make=make):
         done.append(report)
     demo_recorder.ATTEMPT_LIMIT = PATIENT_S
@@ -276,7 +278,14 @@ def three_hands(args, arm, job):
     for number in range(4):
         if number > 1 and not any(row.get('saved') for row in rows):
             break
-        trajectory, trial = episode(args, arm, job)
+        if number and time.time() - began > args.enough_s:
+            break
+        if not number:
+            began = time.time()
+            trajectory, trial = episode(args, arm, job)
+            moment, slot = Moment(trial), Slot()  # Played again only once; all three go on from this state.
+        else:
+            trial = slot.begin(moment)
         recorder, target = trial.demo.recorder, trial.demo.target
         begin = recorder.request.copy()
         if not number:
@@ -480,6 +489,7 @@ def main():
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
+    parser.add_argument('--enough-s', type=float, default=10 ** 9, help='with --hands-three: no further answer of a scene is begun after so many seconds')
     parser.add_argument('--hands-three', action='store_true', help='with --wide --near --three: the hand is rolled three ways instead of the piece, so that heaps can be used')
     parser.add_argument('--not-piles', type=Path, help='piles that --wide leaves out, separated by blanks')
     parser.add_argument('--again', type=int, default=1, help='moments from each recording, where there are few recordings')
