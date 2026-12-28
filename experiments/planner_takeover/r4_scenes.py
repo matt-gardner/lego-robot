@@ -3,7 +3,7 @@
 --part K/N first: asks the pixels of its share of the usable recordings, into AUDIT_DIR/pixels-K.jsonl (goes on where it stopped). Without it: joins all.
 scenes     {set, pile, scene, target, recordings: [{id, folder, stay (true, or false for turn), need_deg (signed, change of the wrist roll the answer makes until its jaws close), angle_deg (how the piece lies turned), closes_s, pixels, in_view}]}
 stay       the answer turns the wrist at most 8 degrees until it closes; turn: at least 15. What is between is dropped, as neither.
-A scene stays only with one stay and one turn answer, all in view (150 pixels of 320x240 at the decision). With --turns: with two answers at least 15 degrees apart, stay or not.
+A scene stays only with one stay and one turn answer, all in view (150 pixels of 320x240 at the decision, and at least 80% of its surface points inside the picture). With --turns: with two answers at least 15 degrees apart, stay or not.
 """
 from collections import Counter, defaultdict
 import json
@@ -14,6 +14,8 @@ import place_error
 import numpy as np
 
 import other_targets
+import height_readable
+from inside_picture import LEAST, inside
 from so101 import arm_planner as planner
 from so101.trajectory_data import load_trajectory
 
@@ -44,6 +46,7 @@ def main():
                 file.write(json.dumps(dict(folder=folder, pixels=int(pixels) // 4)) + '\n')
                 file.flush()
         return
+    height_readable.begin(data)
     pixels = {row['folder']: row['pixels'] for file in audit.glob('pixels-*.jsonl') for row in map(json.loads, file.read_text().splitlines())}
     names, hashes = other_targets.reserved_piles(data)
     names = set(names) | {pile for some in json.loads((data / 'sft/held_piles.json').read_text()).values() for pile in some}
@@ -66,6 +69,8 @@ def main():
             drop(row, 'pixels not asked yet')
         elif pixels[folder] < SEEN:
             drop(row, 'piece not in view at the decision')
+        elif inside(load_trajectory(path, piles=data / 'piles', robots=data / 'robot'), doc['correction']['decision_tick'], row['target']) < LEAST:
+            drop(row, 'piece cut off by the edge of the picture')
         elif STAY < row['start_turn'] < TURN:
             drop(row, 'neither stay nor turn (8 to 15 degrees)')
         else:
