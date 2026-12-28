@@ -44,6 +44,7 @@ SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; m
 SEEN, TIE = int(os.environ.get('SEEN_PIXELS', 200)), 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
 WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
 MOST_TURN = 62.  # With --two; for more there is often a shorter way to another grip.
+SMALL = 6., 14.  # With --small.
 INSIDE = .8  # Share of the piece that must lie inside the wrist picture, with --three: cut off by its edge the lie cannot be read.
 ROLL_SPEED = math.radians(120)
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
@@ -177,6 +178,8 @@ def answer(args, arm, trial, trajectory, job, name, more):
     at = lambda s: round(math.degrees(course[min(len(course) - 1, round(s * 30))]), 1)
     row.update(turns_deg=at(99), rolls_deg=round(math.degrees(float(seen[len(course) - 1][4]) - rolled), 1), after_half_s=at(.5), after_one_s=at(1.), closes_after_s=round(len(course) / 30, 2), kind=last['kind'],
                went_mm=[round(float(np.linalg.norm(arm.site(seen[min(len(course) - 1, k)])[:3] - hand[:3])) * 1e3, 1) for k in (15, 30, len(course) - 1)])
+    if args.three and args.small and abs(row['rolls_deg'] - more['wanted']) > 4:
+        return dict(row, result='not the small turn that was meant')
     if args.three and args.two:  # As it is counted afterwards: what is meant to stay turns the roll at most 8 degrees, the other at least 15.
         if (abs(row['rolls_deg']) > 8) if abs(more['wanted']) <= 5 else (abs(row['rolls_deg']) < 15):
             return dict(row, result='neither stays nor turns')
@@ -324,6 +327,8 @@ def three_hands(args, arm, job):
             both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)
             wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
             wanted = [wanted[0], side * draw.uniform(18, 37 if both else MOST_TURN)] if args.two else wanted
+            if args.small:  # A hand that is nearly right: a little to turn one way, as much the other way, or nothing.
+                wanted = [side * draw.uniform(*SMALL), -side * draw.uniform(*SMALL), draw.uniform(-3, 3)]
             needed, _ = roll_to_go(arm, scene, target, joints)
             if needed is None:
                 return [dict(result='no grasp fits')]
@@ -534,6 +539,7 @@ def main():
     parser.add_argument('--wide', type=int, default=0, help='instead: this many scenes of A for variety, with any freely lying piece 25 to 150 mm from the hand, from recordings of every command and --attempts')
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
+    parser.add_argument('--small', action='store_true', help='with --hands-three, not with --two: the hand has to turn by 6 to 14 degrees, by as much the other way, or not at all')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
     parser.add_argument('--two', action='store_true', help='with --three: only the lie to stay at and one to turn 18 to 75 degrees for, so that more scenes come in the same time')
