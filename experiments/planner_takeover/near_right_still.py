@@ -23,6 +23,8 @@ show('first near decision',[x for x in r if x['nth']==0]); show('later',[x for x
 for lo,hi in((0,5),(5,15),(15,30)): show(f'need {lo}-{hi}',[x for x in r if lo<=x['need']<hi])
 show('without pile_1247 attempt',[x for x in r if x['pile']!='pile_1247'])
 show('still, without 1247',[x for x in r if x['way']<2 and x['pile']!='pile_1247'])
+if len(sys.argv) > 1:
+    Path(sys.argv[1]).write_text(json.dumps(r, indent=0))
 print('large wrong: way', [round(x['way'],1) for x in r if abs(x['roll'])>10 and x['roll']*x['need_from_order_deg']<0])
 g={}
 for x in r: g.setdefault(x['attempt'],[]).append(x)
