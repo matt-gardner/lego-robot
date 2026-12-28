@@ -13,6 +13,7 @@ Each is one uninterrupted episode in the engine. It keeps the pile of its record
 OUT gets ``all/trajectories`` and ``states/NAME.json``.
 """
 import argparse
+import functools
 import json
 import math
 import multiprocessing
@@ -385,14 +386,17 @@ def wide_jobs(args):
         if kept(doc := json.loads(path.read_bytes())) and (not args.near or doc['command']['phrase'] in ('grasp', 'place')):
             recordings.append(dict(name=path.parent.name[5:17], recording=f'{path.parent.parent.name}/{path.parent.name}', late=None))
     jobs, without = [], set(args.not_piles.read_text().split()) if args.not_piles else set()
+    many = functools.cache(lambda pile: len(json.loads((args.data / 'piles' / pile / 'pile.json').read_text())['plan']))
     for job in attempts + [recordings[k] for k in rng.permutation(len(recordings))]:
         pile = job['recording'].split('/')[0]
-        if len(jobs) < args.wide and used.get(pile, 0) < args.moments and pile not in without:
+        if len(jobs) < args.wide and used.get(pile, 0) < args.moments and pile not in without and (not args.most_pieces or many(pile) <= args.most_pieces):
             jobs.append(dict(job, what='W', nth=used.get(pile, 0), name=f"{pile}-turnW{args.seed}-{job['name']}"))
             used[pile] = used.get(pile, 0) + 1
     jobs += [dict(job, name=f"{job['name']}-m{more}", nth=job['nth'] + more * args.moments) for more in range(1, args.again) for job in jobs]
     print(len(attempts), 'attempts,', len(recordings), 'recordings,', len(jobs), 'jobs on', len(used), 'piles', flush=True)
     order = {}
+    if args.most_pieces:
+        jobs.sort(key=lambda job: many(job['recording'].split('/')[0]))  # Small ones first; the order in between stays.
     for job in jobs:
         order.setdefault(job['nth'], []).append(job)
     return [job for nth in sorted(order) for job in order[nth]]  # Every pile once before any comes again.
@@ -489,6 +493,7 @@ def main():
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
+    parser.add_argument('--most-pieces', type=int, help='with --wide: no larger piles; their simulation takes many times as long')
     parser.add_argument('--enough-s', type=float, default=10 ** 9, help='with --hands-three: no further answer of a scene is begun after so many seconds')
     parser.add_argument('--hands-three', action='store_true', help='with --wide --near --three: the hand is rolled three ways instead of the piece, so that heaps can be used')
     parser.add_argument('--not-piles', type=Path, help='piles that --wide leaves out, separated by blanks')
