@@ -379,7 +379,7 @@ def any_piece(args, arm, job):
         low = arm.site(trajectory['tick_joint_positions_rad'][closes])[:3]
         away = np.array([np.linalg.norm(arm.site(joints[k])[:3] - low) for k in frames])
         fits = frames[(away > args.from_mm[0] / 1e3) & (away < args.from_mm[1] / 1e3) & (ticks[frames] < closes - 12)]
-        if not (args.hands_three or lies_free(scene, target)) or not len(fits):
+        if (pile, int(target)) in used or not (args.hands_three or lies_free(scene, target)) or not len(fits):
             return dict(job, none=True)
         near = away[np.isin(frames, fits)]
         frame, stands = int(fits[np.abs(near - rng.uniform(near.min(), near.max())).argmin()]), rng.random() < .5  # Every distance as often, not every moment: hands rest above the piece.
