@@ -41,7 +41,7 @@ from so101.trajectory_data import load_trajectory
 from turned_near_piece import between, closing_way, fitting
 
 SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; metres free around a turned piece; metres and turn that count as at rest.
-SEEN, TIE = 200, 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
+SEEN, TIE = int(os.environ.get('SEEN_PIXELS', 200)), 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
 WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
 ROLL_SPEED = math.radians(120)
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
@@ -159,10 +159,14 @@ def answer(args, arm, trial, trajectory, job, name, more):
     last = tries[-1]
     if not last['success']:
         return dict(row, result='planner fails: ' + str(last['why'])[:60])
+    rolled = float(joints[4])
     course, seen = course_of(arm, going)
     at = lambda s: round(math.degrees(course[min(len(course) - 1, round(s * 30))]), 1)
-    row.update(turns_deg=at(99), after_half_s=at(.5), after_one_s=at(1.), closes_after_s=round(len(course) / 30, 2), kind=last['kind'],
+    row.update(turns_deg=at(99), rolls_deg=round(math.degrees(float(seen[len(course) - 1][4]) - rolled), 1), after_half_s=at(.5), after_one_s=at(1.), closes_after_s=round(len(course) / 30, 2), kind=last['kind'],
                went_mm=[round(float(np.linalg.norm(arm.site(seen[min(len(course) - 1, k)])[:3] - hand[:3])) * 1e3, 1) for k in (15, 30, len(course) - 1)])
+    if args.three and args.two:  # As it is counted afterwards: what is meant to stay turns the roll at most 8 degrees, the other at least 15.
+        if (abs(row['rolls_deg']) > 8) if abs(more['wanted']) <= 5 else (abs(row['rolls_deg']) < 15):
+            return dict(row, result='neither stays nor turns')
     if abs(row['turns_deg'] - row['least_deg']) > 15:
         return dict(row, result='not the least turn')
     facts, = judged(dict(name=name, decision=0, tick=tick, time_s=0., target=target, success=True, kind=last['kind'], why=None, tries=tries, stage='before contact', moved_mm=0.), going, arm)
@@ -229,6 +233,11 @@ def group(args, arm, job):
                     side = draw.choice([-1., 1.])
                     wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
                     wanted = [wanted[0], side * draw.uniform(18, 37 if both else 75)] if args.two else wanted
+            if args.three:
+                to_go, sign = roll_to_go(arm, scene, target, np.asarray(recorder.q[-1], float))
+                if to_go is None:
+                    return [dict(result='no grasp fits')]
+                needed, wanted = sign * to_go, [sign * degrees for degrees in wanted]
             continue
         others = [i for i in range(len(poses)) if i != target]
         begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
@@ -302,10 +311,11 @@ def three_hands(args, arm, job):
             both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)
             wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
             wanted = [wanted[0], side * draw.uniform(18, 37 if both else 75)] if args.two else wanted
-            more = joints + np.r_[0., 0., 0., 0., .02, 0.]
-            sign = 1. if signed(now, closing_way(planner.rotation(arm.site(more)[3:]))) > 0 else -1.
+            needed, _ = roll_to_go(arm, scene, target, joints)
+            if needed is None:
+                return [dict(result='no grasp fits')]
             continue
-        rolls = [sign * math.radians(needed - wanted[number - 1] + half) for half in (0., -180., 180.)]  # Half a turn is the same grip.
+        rolls = [math.radians(needed - wanted[number - 1] + half) for half in (0., -180., 180.)]  # Half a turn is the same grip.
         rolls = [roll for roll in rolls if trial.limits[4, 0] + .05 < begin[4] + roll < trial.limits[4, 1] - .05 and abs(roll) < math.radians(120)]
         about = dict(both=both, wanted=wanted[number - 1], scene='free' if lies_free(scene, target) else 'heap')
         if not rolls:
@@ -319,6 +329,19 @@ def three_hands(args, arm, job):
         stand(trial, 6 + int(draw.integers(0, 24)))
         rows.append(answer(args, arm, trial, trajectory, dict(job, turned=None, turned_hand=dict(id=job['name'], angle_deg=round(math.degrees(roll), 3), source=job['recording'], piece=int(target), lies=about['scene'])), f"{job['name']}-{number}", dict(about, roll=round(math.degrees(roll), 1))))
     return rows
+
+
+def roll_to_go(arm, scene, target, joints):
+    """``(degrees, sign)``: how far the wrist roll is from the one at the nearest fitting grasp, within half a turn, or None; and whether more roll turns the jaws' closing way on (1) or back (-1), seen from above.
+    On its way the arm swings, and the roll makes up for it; the closing way alone misses that by up to 15 degrees for a hand 60 mm beside the piece."""
+    hand, obstacles = arm.site(joints), continuation.Obstacles(scene, target)
+    more = joints + np.r_[0., 0., 0., 0., .02, 0.]
+    sign = 1. if signed(closing_way(planner.rotation(hand[3:])), closing_way(planner.rotation(arm.site(more)[3:]))) > 0 else -1.
+    for option in continuation.nearest_grasps(arm, scene, target, hand, joints):
+        found = continuation.fit(arm, obstacles, option, joints)
+        if found is not None:
+            return (math.degrees(float(found['at'][4]) - joints[4]) + 90) % 180 - 90, sign
+    return None, sign
 
 
 def any_piece(args, arm, job):
