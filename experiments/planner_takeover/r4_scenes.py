@@ -72,7 +72,8 @@ def main():
             with np.load(path / 'motion.npz') as motion:
                 begin, told, phases, joints = doc['correction']['decision_tick'], motion['requested_joint_targets_rad'], motion['tick_phase'], motion['tick_joint_positions_rad']
             close = begin + int(np.flatnonzero(phases[begin:] == 'close')[0])
-            scenes[row['set'], row['pile'], doc['correction']['turned']['id'], row['target']].append((row, dict(id=row['id'], folder=folder, stay=row['start_turn'] <= STAY, need_deg=round(float(np.degrees(told[close, 4] - joints[begin][4])), 1), angle_deg=doc['correction']['turned']['angle_deg'], closes_s=round(row['closes_s'], 2), pixels=pixels[folder], in_view=True)))
+            made = doc['correction'].get('turned') or doc['correction']['turned_hand']
+            scenes[row['set'], row['pile'], made['id'], row['target']].append((row, dict(id=row['id'], folder=folder, stay=row['start_turn'] <= STAY, need_deg=round(float(np.degrees(told[close, 4] - joints[begin][4])), 1), angle_deg=made['angle_deg'], turned='hand' if doc['correction'].get('turned_hand') else 'piece', closes_s=round(row['closes_s'], 2), pixels=pixels[folder], in_view=True)))
     good = []
     for (name, pile, scene, target), some in sorted(scenes.items()):
         if len({entry['stay'] for _, entry in some}) < 2:
