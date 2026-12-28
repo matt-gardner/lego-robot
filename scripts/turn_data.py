@@ -315,6 +315,9 @@ def three_hands(args, arm, job):
             needed, _ = roll_to_go(arm, scene, target, joints)
             if needed is None:
                 return [dict(result='no grasp fits')]
+            if args.two:  # Rolled towards the middle of the wrist's range in 9 of 10 scenes: else the joint alone would tell which way to turn, as a hand far from the middle would have been rolled there.
+                right = math.degrees(joints[4]) + needed
+                wanted[1] = math.copysign(wanted[1], right if draw.random() < .9 else -right)
             continue
         rolls = [math.radians(needed - wanted[number - 1] + half) for half in (0., -180., 180.)]  # Half a turn is the same grip.
         rolls = [roll for roll in rolls if trial.limits[4, 0] + .05 < begin[4] + roll < trial.limits[4, 1] - .05 and abs(roll) < math.radians(120)]
@@ -327,7 +330,7 @@ def three_hands(args, arm, job):
         for k in range(1, ticks + 1):
             u = k / ticks
             trial._tick(begin + np.r_[0., 0., 0., 0., roll * u * u * (3 - 2 * u), 0.])
-        stand(trial, 6 + int(draw.integers(0, 24)))
+        stand(trial, 18 + int(draw.integers(0, 18)))  # Both answers alike, and long enough that nothing of the roll is left in what a policy sees of the past.
         rows.append(answer(args, arm, trial, trajectory, dict(job, turned=None, turned_hand=dict(id=job['name'], angle_deg=round(math.degrees(roll), 3), source=job['recording'], piece=int(target), lies=about['scene'])), f"{job['name']}-{number}", dict(about, roll=round(math.degrees(roll), 1))))
     return rows
 
