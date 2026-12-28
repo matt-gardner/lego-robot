@@ -44,6 +44,7 @@ SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; m
 SEEN, TIE = int(os.environ.get('SEEN_PIXELS', 200)), 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
 WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
 MOST_TURN = 62.  # With --two; for more there is often a shorter way to another grip.
+INSIDE = .8  # Share of the piece that must lie inside the wrist picture, with --three: cut off by its edge the lie cannot be read.
 ROLL_SPEED = math.radians(120)
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
 AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
@@ -131,6 +132,16 @@ def course_of(arm, going):
     return np.cumsum([0., *(signed(a, b) for a, b in zip(ways, ways[1:]))]), seen
 
 
+def in_view(arm, scene, target, joints, poses):
+    """``(pixels of the piece in a 640x480 wrist picture, share of its surface inside the picture's edges, hidden or not)``."""
+    def ask(view):
+        pixels = view.seen(joints, poses)[target]  # Also puts the camera where it is.
+        local = (scene.clouds[target] - view.data.cam_xpos[view.camera]) @ view.data.cam_xmat[view.camera].reshape(3, 3)
+        ahead, half = -local[:, 2], math.tan(math.radians(view.model.cam_fovy[view.camera]) / 2)
+        return json.dumps([int(pixels), float(np.mean((ahead > 0) & (np.abs(local[:, 1]) < half * ahead) & (np.abs(local[:, 0]) < half * ahead * 4 / 3)))])
+    return json.loads(planner.WristViewAside(arm, scene).answer(ask))
+
+
 def answer(args, arm, trial, trajectory, job, name, more):
     """What the planner does from here, saved if it may be used, and how much of its turn is done when."""
     recorder, target, tick = trial.demo.recorder, trial.demo.target, len(trial.demo.recorder.requested)
@@ -145,8 +156,9 @@ def answer(args, arm, trial, trajectory, job, name, more):
         return dict(row, result='no grasp fits')
     least = min(ways, key=abs)
     other = min((abs(way) for way in ways if way * least < 0 and between(way, least) > math.radians(15)), default=math.pi)  # The best one the other way round.
-    row.update(least_deg=round(math.degrees(least), 1), tie_deg=round(math.degrees(other - abs(least)), 1), pixels=int(planner.WristViewAside(arm, scene).seen(joints, poses)[target]))
-    if row['pixels'] < SEEN:
+    pixels, share = in_view(arm, scene, target, joints, poses)
+    row.update(least_deg=round(math.degrees(least), 1), tie_deg=round(math.degrees(other - abs(least)), 1), pixels=pixels, inside=round(share, 2))
+    if row['pixels'] < SEEN or args.three and share < INSIDE:
         return dict(row, result='piece not in view')
     if row['tie_deg'] < TIE:
         return dict(row, result='both ways round are nearly equal')
