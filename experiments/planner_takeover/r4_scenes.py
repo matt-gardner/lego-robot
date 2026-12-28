@@ -3,7 +3,7 @@
 --part K/N first: asks the pixels of its share of the usable recordings, into AUDIT_DIR/pixels-K.jsonl (goes on where it stopped). Without it: joins all.
 scenes     {set, pile, scene, target, recordings: [{id, folder, stay (true, or false for turn), need_deg (signed, change of the wrist roll the answer makes until its jaws close), angle_deg (how the piece lies turned), closes_s, pixels, in_view}]}
 stay       the answer turns the wrist at most 8 degrees until it closes; turn: at least 15. What is between is dropped, as neither.
-A scene stays only with one stay and one turn answer, all in view (150 pixels of 320x240 at the decision).
+A scene stays only with one stay and one turn answer, all in view (150 pixels of 320x240 at the decision). With --turns: with two answers at least 15 degrees apart, stay or not.
 """
 from collections import Counter, defaultdict
 import json
@@ -21,7 +21,7 @@ STAY, TURN, SEEN = 8., 15., 150
 
 
 def main():
-    words = sys.argv[1:]
+    words = [word for word in sys.argv[1:] if word != '--turns']
     part = words[words.index('--part') + 1] if '--part' in words else None
     if part:
         del words[words.index('--part'):words.index('--part') + 2]
@@ -76,7 +76,13 @@ def main():
             scenes[row['set'], row['pile'], made['id'], row['target']].append((row, dict(id=row['id'], folder=folder, stay=row['start_turn'] <= STAY, need_deg=round(float(np.degrees(told[close, 4] - joints[begin][4])), 1), angle_deg=made['angle_deg'], turned='hand' if doc['correction'].get('turned_hand') else 'piece', closes_s=round(row['closes_s'], 2), pixels=pixels[folder], in_view=True)))
     good = []
     for (name, pile, scene, target), some in sorted(scenes.items()):
-        if len({entry['stay'] for _, entry in some}) < 2:
+        if '--turns' in sys.argv:  # Without a stay: at least two answers that turn 15 degrees apart.
+            turns = [entry['need_deg'] for _, entry in some]
+            if max(turns) - min(turns) < TURN:
+                for row, entry in some:
+                    drop(row, 'its scene has no second, different answer left')
+                continue
+        elif len({entry['stay'] for _, entry in some}) < 2:
             for row, entry in some:
                 drop(row, 'its scene has no ' + ('turn' if entry['stay'] else 'stay') + ' answer left')
             continue
