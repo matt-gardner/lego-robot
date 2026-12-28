@@ -57,6 +57,7 @@ FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
 EXTRA = os.environ.get('EXTRA') == '1'  # Its "last free" besides the others, for a held-up closing, if no other attempt waits.
 RIGHT = int(os.environ.get('RIGHT', 0))  # So many moments of ``right_already`` besides the others; with ONLY_RIGHT=1 nothing else.
 ONLY_RIGHT = os.environ.get('ONLY_RIGHT') == '1'
+SKIP = os.environ.get('SKIP')  # With RANKS: a folder ``states`` of a set that is handed over; what it has is not done again.
 SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
 AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was too slow in the round's own corrections.
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
@@ -425,10 +426,11 @@ def main():
             if not RANKS:
                 yield whole, name, seed
                 continue
+            ranks = [rank for rank in range(1, RANKS + 1) if not (SKIP and (Path(SKIP) / f"{name.replace('/', '-')}-{rank}.json").exists())]
             with lock:
-                for rank in range(1, RANKS + 1):
+                for rank in ranks:
                     heapq.heappush(waiting, (rank, number, name))
-            for rank in range(1, RANKS + 1):
+            for rank in ranks:
                 yield whole, f'ticket-{number}', rank
     if args.watch:
         pool = commands.ThreadPool
