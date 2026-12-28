@@ -47,6 +47,7 @@ MOST_TURN = 62.  # With --two; for more there is often a shorter way to another 
 SMALL = 6., 14.  # With --small.
 INSIDE = .8  # Share of the piece that must lie inside the wrist picture, with --three: cut off by its edge the lie cannot be read.
 ROLL_SPEED = math.radians(120)
+ALIKE, APART = .002, .030  # Metres: two pieces whose three sides differ by no more are of one outline; between a further piece of a pile and those used already.
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
 AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
 
@@ -365,6 +366,18 @@ def roll_to_go(arm, scene, target, joints):
     return None, sign
 
 
+def is_another(scene, target, taken):
+    """Whether ``target`` is a new lesson beside the pieces ``taken`` in the same pile: of another outline than each of them, and ``APART`` from each."""
+    size = lambda i: np.sort(np.ptp(planner.surface_points(scene.parts[i]), axis=0))
+    return all(np.abs(size(target) - size(i)).max() > ALIKE and np.linalg.norm(scene.centre(target) - scene.centre(i)) >= APART for i in taken)
+
+
+def scenes_of(out, pile):
+    """The pieces of ``pile`` that have a whole scene in ``out`` already."""
+    jobs = [json.loads(path.read_text()) for path in (out / 'states').glob(f'{pile}-*.json')]
+    return [int(job['target']) for job in jobs if sum(bool(row.get('saved')) for row in job['rows']) >= 2]
+
+
 def any_piece(args, arm, job):
     """The job with a moment and a piece to turn, 25 to 150 mm from the hand: any that lies free and is seen, whatever the hand was sent for, before anything has moved."""
     rng, trajectory = np.random.default_rng(zlib.crc32(job['name'].encode())), load_trajectory(args.data / 'trajectories' / job['recording'])
@@ -385,6 +398,8 @@ def any_piece(args, arm, job):
         away = np.array([np.linalg.norm(arm.site(joints[k])[:3] - low) for k in frames])
         fits = frames[(away > args.from_mm[0] / 1e3) & (away < args.from_mm[1] / 1e3) & (ticks[frames] < closes - 12)]
         if (pile, int(target)) in used or not (args.hands_three or lies_free(scene, target)) or not len(fits):
+            return dict(job, none=True)
+        if args.further_pieces and (lies_free(scene, target) or not is_another(scene, int(target), {i for name, i in used if name == pile} | set(scenes_of(args.out, pile)))):
             return dict(job, none=True)
         near = away[np.isin(frames, fits)]
         frame, stands = int(fits[np.abs(near - rng.uniform(near.min(), near.max())).argmin()]), rng.random() < .5  # Every distance as often, not every moment: hands rest above the piece.
@@ -454,7 +469,7 @@ def check(job):
     args, job = job
     began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
     pile = job['recording'].split('/')[0]
-    if args.three and not args.more_pieces and any(sum(bool(row.get('saved')) for row in json.loads(other.read_text())['rows']) >= 2 for other in (args.out / 'states').glob(f'{pile}-*.json')):
+    if args.three and not args.more_pieces and len(scenes_of(args.out, pile)) >= (args.further_pieces or 1):
         return job['name'], ['this pile has its scene'], 0  # Nothing is written, so that another run may still take it.
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
@@ -551,7 +566,10 @@ def main():
     parser.add_argument('--not-piles', type=Path, help='piles that --wide leaves out, separated by blanks')
     parser.add_argument('--again', type=int, default=1, help='moments from each recording, where there are few recordings')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
+    parser.add_argument('--further-pieces', type=int, default=0, metavar='MOST', help='with --hands-three and --used: up to this many more scenes from a pile, each with a piece in the heap that has another outline than all used pieces of that pile and lies 30 mm or more from them')
     args = parser.parse_args()
+    if args.further_pieces and not (args.hands_three and args.used):
+        parser.error('--further-pieces needs --hands-three and --used')
     if args.wide and args.evaluation and args.attempts:
         parser.error('no attempts on validation piles')
     args.corrections = args.out / 'all'
