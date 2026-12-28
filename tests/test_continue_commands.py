@@ -9,6 +9,8 @@ import re
 import signal
 import subprocess
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -84,6 +86,45 @@ def test_an_attempt_cut_off_in_the_middle_goes_on_with_what_is_missing(tmp_path,
     result = json.loads(path.read_text())
     assert explored == ['a-2'] and [state['id'] for state in result['states']] == ['a-1', 'a-2'] and 'error' not in result
     assert result['states'][0]['rows'] == [dict(saved='kept')] and driver.is_done(path)
+
+
+def test_every_attempt_gets_one_state_before_any_gets_its_second(tmp_path):
+    (tmp_path / 'states').mkdir()
+    args, order, here, seen = SimpleNamespace(out=tmp_path), [], threading.Lock(), []
+    wanted = dict(a=3, b=1, c=2, d=3)
+
+    def run(job):
+        args, name, seed = job
+        with here:
+            order.append((name, args.this_time))
+            seen.append(1)
+        time.sleep(.05)
+        path = driver.state_file(*job)
+        done = len(driver.begun_states(path) or [])
+        now = min(wanted[name], done + (args.this_time or 9))
+        driver.write_result(path, dict(states=[{}] * now, **({'part': True} if now < wanted[name] else {})))
+        with here:
+            seen.pop()
+        return name, ''
+    jobs = [(args, name, 7) for name in wanted]
+    results = list(driver.each_once_first(iter(jobs), 3, lambda: 1, run))
+    assert order == [('a', 1), ('b', 1), ('c', 1), ('d', 1), ('a', None), ('c', None), ('d', None)] and len(results) == 7
+    assert all(driver.is_done(driver.state_file(*job)) and len(json.loads(driver.state_file(*job).read_text())['states']) == wanted[job[1]] for job in jobs)
+
+
+def test_an_attempt_stops_after_the_states_of_this_time(tmp_path, monkeypatch):
+    (tmp_path / 'states').mkdir()
+    args = SimpleNamespace(out=tmp_path, data=tmp_path, validation=False, patience=1., remake=None, early=None, attempts=tmp_path, live=tmp_path / 'CLOSED', this_time=1)
+    monkeypatch.setattr(driver.demo_recorder, 'engine', lambda **_: None)
+    monkeypatch.setattr(driver.planner, 'Arm', lambda _: None)
+    monkeypatch.setattr(driver, 'policy_states', lambda *_: ((None, None, dict(id=f'a-{k}'), None, None) for k in (1, 2, 3)))
+    monkeypatch.setattr(driver, 'explore', lambda args, arm, recording, trial, state, *_: dict(state, rows=[]))
+    path = driver.state_file(args, 'attempts/a', 7)
+    driver.work((args, 'attempts/a', 7))
+    assert [state['id'] for state in driver.begun_states(path)] == ['a-1']
+    args.this_time = None
+    driver.work((args, 'attempts/a', 7))
+    assert driver.is_done(path) and [state['id'] for state in json.loads(path.read_text())['states']] == ['a-1', 'a-2', 'a-3']
 
 
 def test_moments_near_the_goal_are_held_up_or_set_down_and_let_go(tmp_path):

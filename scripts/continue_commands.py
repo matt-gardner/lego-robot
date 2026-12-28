@@ -12,6 +12,7 @@ has a file for each state with everything tried, so a run can be continued. DATA
 """
 import argparse
 import hashlib
+import heapq
 import itertools
 import json
 import math
@@ -19,6 +20,7 @@ import multiprocessing
 from multiprocessing.pool import ThreadPool
 import os
 from pathlib import Path
+import queue
 import sys
 import threading
 import time
@@ -68,7 +70,7 @@ LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --l
 # millimetres off its goal that a piece may end at most; metres from the recording's own goal within which moments are taken.
 END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5., 50.), (3., 15.), 3., (5., 16.5, 35.), 4., .06
 # With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; how far that may be when it is out of the hand; from its goal within which opened jaws mean to let it go there; moments of one attempt.
-PICKED, CAUGHT, OUT_OF_HAND, NEAR_GOAL, AFTER_PICK_MOST = .005, .012, .02, .05, 3
+PICKED, CAUGHT, OUT_OF_HAND, NEAR_GOAL = .005, .012, .02, .05
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -739,7 +741,7 @@ def policy_states(args, arm, name, seed, rng):
     elif args.after_pick:
         with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
             shown = np.searchsorted(file['time_s'], np.array([tick for tick, _ in taken]) * DT - 1e-6)
-            wrong = dict(after_pick(arm, file['joint_positions_rad'], file['body_poses_xyz_wxyz'], recording, taken, shown))
+            wrong = dict(after_pick(arm, file['joint_positions_rad'], file['body_poses_xyz_wxyz'], recording, taken, shown, args.decisions))
         chosen, groups = list(wrong), ()
     elif args.hanging:
         with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
@@ -769,8 +771,8 @@ def policy_states(args, arm, name, seed, rng):
         yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
 
 
-def after_pick(arm, joints, bodies, recording, taken, shown):
-    """What went wrong after a place attempt had lifted its piece, as ``[(decision, what)]``: at most ``AFTER_PICK_MOST`` decisions, a second or more apart.
+def after_pick(arm, joints, bodies, recording, taken, shown, most):
+    """What went wrong after a place attempt had lifted its piece, as ``[(decision, what)]``: at most ``most`` decisions, a second or more apart.
 
     ``held`` in the hand but not where it should be; ``not let go`` at its goal with the jaws still shut; ``let go beside`` its goal; ``lost`` on the way, the jaws still shut or the
     piece still far off. One of each kind comes first, soon after it began for the last two; then more of ``held``, the nearest to the goal first.
@@ -808,9 +810,9 @@ def after_pick(arm, joints, bodies, recording, taken, shown):
             found.append((first, name))
     for name in ('held', 'lost', 'let go beside', 'not let go'):
         for k in chosen[name]:
-            if len(found) < AFTER_PICK_MOST and apart(k):
+            if len(found) < most and apart(k):
                 found.append((k, name))
-    return sorted(found[:AFTER_PICK_MOST])
+    return sorted(found[:most])
 
 
 def asked_again(args, row):
@@ -1080,6 +1082,7 @@ def work(job):
     path = state_file(args, name, seed)
     began, states, words = time.time(), begun_states(path) or [], ''
     finished = {state['id'] for state in states}  # The same states are found again, as ``seed`` draws them.
+    most = getattr(args, 'this_time', None)
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S * args.patience
         demo_recorder.engine(wheels=args.data / 'engine')
@@ -1087,6 +1090,8 @@ def work(job):
         for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
             if finished and found[2]['id'] in finished:
                 continue
+            if most and len(states) - len(finished) >= most:
+                return name, words + 'more later'  # What is done is written, as a part.
             states.append(explore(args, arm, *found, rng))
             words += ' '.join(f"{row['command']}:{row['kind'] if row['success'] else '-' if row['tries'] and not row['tries'][-1].get('no_plan') else 'x'}" for row in states[-1]['rows']) + ' | '
             if args.live:  # A round may be cut off at any time: what is done counts.
@@ -1126,6 +1131,56 @@ def arriving(args):
                 print(left, 'attempts whose files cannot be read', flush=True)
             return
         time.sleep(5)
+
+
+def each_once_first(jobs, processes, allowed, run=in_own_process):
+    """Work on live ``jobs`` so that every attempt gets one state answered before any gets its second. Yields what ``run`` returns.
+
+    ``allowed`` says how many may be worked on right now. A job that ends as a part comes back behind all fresh ones and is then finished.
+    """
+    waiting, results, lock, state = [], queue.Queue(), threading.Lock(), dict(busy=0, more=True)
+
+    def feed():
+        try:
+            for number, (args, name, seed) in enumerate(jobs):
+                with lock:
+                    heapq.heappush(waiting, (0, number, (argparse.Namespace(**{**vars(args), 'this_time': 1}), name, seed)))
+        except Exception as error:
+            results.put(error)
+        finally:
+            state['more'] = False
+
+    def serve():
+        while True:
+            with lock:
+                over = not state['more'] and not waiting and not state['busy']
+                turn, number, job = heapq.heappop(waiting) if waiting and state['busy'] < allowed() else (None, None, None)
+                state['busy'] += job is not None
+            if over:
+                return results.put(None)
+            if job is None:
+                time.sleep(.5)
+                continue
+            try:
+                result = run(job)
+            except Exception as error:
+                result = error
+            with lock:
+                state['busy'] -= 1
+                if turn == 0 and begun_states(state_file(*job)) is not None:
+                    heapq.heappush(waiting, (1, number, (argparse.Namespace(**{**vars(job[0]), 'this_time': None}), *job[1:])))
+            results.put(result)
+    for target in [feed] + [serve] * processes:
+        threading.Thread(target=target, daemon=True).start()
+    ended = 0
+    while ended < processes:
+        result = results.get()
+        if isinstance(result, Exception):
+            raise result
+        if result is None:
+            ended += 1
+        else:
+            yield result
 
 
 def main():
@@ -1169,6 +1224,7 @@ def main():
     parser.add_argument('--endings', action='store_true', help='places with the piece in the hand 5 to 50 mm up: one goal right below it and one 5 to 35 mm away on each of two opposite sides; kept only if it ends within 4 mm')
     parser.add_argument('--up-mm', type=float, nargs=2, default=END_UP_MM, help='with --endings: lowest and highest that the piece is held')
     parser.add_argument('--after-pick', action='store_true', help='with --attempts: failed places, from what went wrong after the piece had been lifted, at most 3 decisions of each')
+    parser.add_argument('--each-once-first', action='store_true', help='with --live: one state of every attempt before the second of any')
     parser.add_argument('--live', type=Path, help='with --attempts: take attempts as they are written, until this file is there')
     parser.add_argument('--failed-only', action='store_true', help='with --live: nothing from attempts that succeeded')
     parser.add_argument('--whole', type=Path, help='a file with recordings (pile/trajectory): do their own tasks again from the very start; needs --own-only')
@@ -1254,6 +1310,10 @@ def main():
             jobs = [(args, name, args.seed * 10000 + number) for number, (_, name, _) in enumerate(jobs)]
     if args.skip:  # Finished there already.
         jobs = [job for job in jobs if not any(state_file(argparse.Namespace(out=out), *job[1:]).exists() for out in args.skip)]
+    if args.each_once_first:
+        for name, words in each_once_first(jobs, args.processes, lambda: int(args.limit.read_text()) if args.limit else args.processes):
+            print(time.strftime('%H:%M:%S'), name, words, flush=True)
+        return
     busy, lock = [0], threading.Lock()
 
     def when_free(job):
