@@ -328,9 +328,15 @@ class CorrectionWindows:
         # ``swap``: dict(sets, count, limit, at_decision, kinds). The batch is drawn as if these sets did not exist; then up to ``count`` of its single
         # windows give way to windows of these sets of the same command and kind, so every kind keeps its share. See ``_swapped``.
         self.swap = instead['swap'] if isinstance(instead, dict) and 'swap' in instead else None
+        # ``scenes``, beside ``swap``: dict(sets, count, lies). ``count`` more scenes in every batch, whose lies differ only in how the piece lies: always one at
+        # which the hand is right already and up to ``lies`` - 1 for which it turns. They are drawn in no other way; the rest of the batch is what it is without them.
+        self.more = instead.get('scenes') if self.swap is not None else None
         self.used, self.kinds = Counter(), {}
+        if self.more is not None and (set(self.more) != {'sets', 'count', 'lies'} or not self.more['sets'] or set(self.more['sets']) & {reserved, *self.swap['sets']} or self.more['count'] < 1 or not 2 <= self.more['lies'] <= TARGETS):
+            raise ValueError('scenes need sets of their own, a count, and two lies or more')
+        self.lies, self.lies_rng = defaultdict(lambda: ([], [])), np.random.default_rng([seed, 3])  # By scene: the windows at which the hand stays, and those for which it turns.
         if self.swap is not None:
-            if set(instead) != {'swap'} or set(self.swap) - {'skip'} != {'sets', 'count', 'limit', 'at_decision', 'kinds'} or not self.swap['sets'] or min(self.swap['count'], self.swap['limit']) < 1 or reserved in self.swap['sets'] or turned:
+            if set(instead) - {'scenes'} != {'swap'} or set(self.swap) - {'skip'} != {'sets', 'count', 'limit', 'at_decision', 'kinds'} or not self.swap['sets'] or min(self.swap['count'], self.swap['limit']) < 1 or reserved in self.swap['sets'] or turned:
                 raise ValueError('swap stands alone and needs sets, count, limit, at_decision and kinds, without turned scenes')
             self.kinds = json.loads(Path(self.swap['kinds']).read_text())
         self.apart = bool(self.portions or self.swap)  # Sets that are no rule for one command.
@@ -391,6 +397,13 @@ class CorrectionWindows:
                     self.kept[entry['same_state']].append(key)
                     self.state_of[key] = entry['same_state']
                 continue
+            if self.more is not None and entry.get('newest') in self.more['sets']:
+                if not entry.get('turned') or 'stay' not in entry:
+                    raise ValueError(f'{rid} is no marked lie of a turned scene')
+                if frame == entry['decision_frame']:
+                    self.lies[entry['turned']][0 if entry['stay'] else 1].append(key)
+                    self.state_of[key] = f"turned {entry['turned']}"
+                continue
             if instead is not None:
                 self.from_set[key] = entry.get('newest')
                 if entry.get('newest') in self.rule_of:
@@ -427,6 +440,9 @@ class CorrectionWindows:
                 raise ValueError(f'this set has no states with several targets named {reserved!r}')
         if missing := set(self.rule_of) - set(self.stock):
             raise ValueError(f'the view has no newest sets named {sorted(missing)}')
+        self.lies = {scene: tuple(map(sorted, sides)) for scene, sides in sorted(self.lies.items()) if all(sides)}  # One that lost a side would teach only to turn, or only to stay.
+        if self.more is not None and len(self.lies) < self.more['count']:
+            raise ValueError('too few scenes with both sides')
         self.recording = {key: snapshot.segments[segment][0]['recording_id'] for key, (_, _, segment, _, _) in snapshot.data.items()} if self.swap else {}
         self.of_kind = defaultdict(lambda: defaultdict(lambda: ([], [])))  # The windows of the swapped sets by command and kind, then recording: those of the decision, and later ones.
         if self.swap:
@@ -436,10 +452,10 @@ class CorrectionWindows:
                         for key in keys:
                             self.of_kind[self.command[key], self.kind_of(key)][rid][side].append(key)
             batches, size = self.swap.get('skip', (0, 1))  # What the run before drew from the same set with the same seed; the draw goes on from there instead of beginning again.
-            swap, self.swap = self.swap, None
+            swap, self.swap, more, self.more = self.swap, None, self.more, None
             for _ in range(batches):
                 self.draw(size)
-            self.swap = swap
+            self.swap, self.more = swap, more
 
     def kind_of(self, key):
         """What a window shows, by its own first frame: the last kind of its recording that has begun. ``kinds``: ``{recording id: [[first frame, name], ...]}``, in order."""
@@ -577,6 +593,13 @@ class CorrectionWindows:
         """``count`` different windows; those of one state stand together."""
         if count > len(self.where):
             raise ValueError(f'there are only {len(self.where)} windows')
+        if self.more is not None:
+            more, self.more = self.more, None
+            try:
+                usual = self.draw(count - more['count'] * more['lies'])
+            finally:
+                self.more = more
+            return usual + self._more_scenes(count - len(usual))
         chosen, taken = [] if self.reserved is None else self._reserved()[:count], set()
         if any(name == 'group' or name.startswith('group newest') for name in self.pools):
             for _ in range(20 * self.groups):  # A state may come up twice; a small set may have too few.
@@ -608,6 +631,22 @@ class CorrectionWindows:
             return self._give_way(chosen, singles)
         return self._with_turned(chosen) if self.turned else chosen
 
+    def _more_scenes(self, room):
+        """Exactly ``room`` windows of whole scenes, the least used first. A scene with fewer lies than asked for leaves its room to one more scene; the last one may lose lies for which the hand turns, never the one at which it stays."""
+        own, taken = [], set()
+        while len(own) < room:
+            left = room - len(own)
+            free = [scene for scene in self.lies if scene not in taken and (left != 3 or self.more['lies'] < 3 or len(self.lies[scene][1]) > 1)] or [scene for scene in self.lies if scene not in taken]
+            least = min(self.used[f'turned {scene}'] for scene in free)
+            free = [scene for scene in free if self.used[f'turned {scene}'] == least]
+            scene = free[self.lies_rng.integers(len(free))]
+            taken.add(scene)
+            stay, turn = ([side[i] for i in self.lies_rng.permutation(len(side))] for side in self.lies[scene])
+            most = min(self.more['lies'], 1 + len(turn), left)
+            own += [stay[0], *turn[:most - 1 - (left - most == 1 and most > 2)]]  # No single window is left at the end.
+            self.used[f'turned {scene}'] += 1
+        return own
+
     def _one_of_each(self, keys):
         """Of a turned scene whose lies are marked: one at which the hand stays and one for which it turns. Without marks, or with one kind only, all of ``keys``."""
         sides = [next((key for key in keys if self.stay.get(key) is side), None) for side in (True, False)]
@@ -638,6 +677,8 @@ class CorrectionWindows:
             state['instead'] = dict(settings=self.instead, rng=self.stock_rng.bit_generator.state, rounds={name: list(left) for name, left in self.rounds.items()})
             if self.swap:
                 state['instead']['used'] = dict(self.used)
+            if self.more is not None:
+                state['instead']['lies_rng'] = self.lies_rng.bit_generator.state
         return state if self.reserved is None else dict(state, reserved=dict(name=self.reserved, rng=self.own_rng.bit_generator.state, order=list(self.order)))
 
     def restore(self, state):
@@ -650,6 +691,8 @@ class CorrectionWindows:
         if self.instead is not None:
             self.stock_rng.bit_generator.state, self.rounds = state['instead']['rng'], {name: list(left) for name, left in state['instead']['rounds'].items()}
             self.used = Counter(state['instead'].get('used', {}))
+            if self.more is not None:
+                self.lies_rng.bit_generator.state = state['instead']['lies_rng']
         self.rng.bit_generator.state, self.queue = state['rng'], {name: list(queue) for name, queue in state['queue'].items()}
         if self.reserved is not None:
             self.own_rng.bit_generator.state, self.order = state['reserved']['rng'], list(state['reserved']['order'])

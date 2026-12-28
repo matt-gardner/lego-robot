@@ -410,3 +410,16 @@ def test_single_windows_left_out_are_counted_in_the_view(lego_data):
     first = min(spec['range'][0] + spec['offsets'][0] for spec in view.report['segments'].values())
     assert not skipped and view.report['jumping_windows']['c1'] >= 1 and first > DECISION
 
+
+@pytest.mark.parametrize('lies, room', [(2, 12), (3, 12), (3, 10), (4, 7)])
+def test_more_scenes_come_whole_with_the_lie_at_which_the_hand_stays_and_the_least_used_first(lies, room):
+    windows = CorrectionWindows.__new__(CorrectionWindows)
+    windows.more, windows.used, windows.lies_rng = dict(sets=['turns'], count=room // lies, lies=lies), Counter(), np.random.default_rng(3)
+    windows.lies = {f's{i}': ([f's{i} stay'], [f's{i} turn {k}' for k in range(1 + i % 3)]) for i in range(30)}
+    for _ in range(40):
+        own = windows._more_scenes(room)
+        sides = Counter(key.split()[0] for key in own)
+        assert len(own) == len(set(own)) == room and all(f'{scene} stay' in own and 2 <= n <= lies for scene, n in sides.items())
+    if lies == 2:  # Every scene gives one of each, so all come equally often.
+        assert max(windows.used.values()) - min(windows.used.values()) <= 1 and len(windows.used) == 30
+
