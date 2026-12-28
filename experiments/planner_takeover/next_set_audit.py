@@ -7,7 +7,8 @@ moves another    another piece moves over 3 mm before the jaws close
 through itself   an ordered way leads through the arm itself
 behind           a joint over 20 degrees behind its order
 not up first     a held-up hand (C, and own attempts that stand on something) goes over 1.5 mm level before it has risen 3 mm
-long way round   the hand's way is over 1.4 times the straight one, where that is over 15 mm; not for held-up hands, which must go up first (the coordinator's rule of 27 Dec, for every set from here on)
+long way round   the hand's way is over 1.4 times the straight one, where that is over 15 mm; not for held-up hands, which must go up first (the coordinator's rule of 27 Dec).
+                 Over 1.4 is still fine (28 Dec) for "over, then down": at most 1.6 times the straight way, at most 1.15 times (level + height distance), no reversal in height over 3 mm, at most 6 mm beside the straight line seen from above
 larger turn      the wrist rolls over 20 degrees more than it would to the same grasp with the jaws the other way round, although that lies within its limits: the one rule for the side is the smaller turn from where the hand is
 waits            part E only: after its first 0.3 s the hand is nearly still (under 5 mm/s and 5 degrees/s) for over 0.5 s before the jaws close. Recordings stop for 0.2 to 0.3 s over the piece
 reserved         a pile kept for validation or evaluation
@@ -36,6 +37,17 @@ from so101.trajectory_data import load_trajectory
 RULES = 'out of place', 'early', 'moves another', 'through itself', 'behind', 'not up first', 'long way round', 'larger turn', 'waits', 'reserved'
 
 
+def way_shape(way, detour):
+    """What the way rule asks beyond 1.4. ``way``: positions of the hand in mm from the decision to the closing; ``detour``: its length over the straight one."""
+    steps = way - way[-1]
+    straight, level, height, z = np.linalg.norm(steps[0]), np.linalg.norm(steps[0, :2]), abs(steps[0, 2]), way[:, 2]
+    rise, fall = (z - np.minimum.accumulate(z)).max(), (np.maximum.accumulate(z) - z).max()
+    corner, reversal = detour * straight / max(1e-9, level + height), min(rise, fall)
+    sideways = np.abs(steps[:, 0] * steps[0, 1] - steps[:, 1] * steps[0, 0]).max() / max(1e-9, level)
+    fails = [name for name, bad in (('corner', corner > 1.15), ('reversal', reversal > 3), ('1.6', detour > 1.6), ('sideways', sideways > 6)) if bad]
+    return dict(corner=float(corner), reversal=float(reversal), sideways=float(sideways), rise=float(rise), level=float(level), height=float(height), fails=fails)
+
+
 def study(job):
     folder = Path(job['folder'])
     recording = load_trajectory(folder, piles=place_error.DATA / 'piles', robots=place_error.DATA / 'robot')
@@ -45,6 +57,7 @@ def study(job):
     close = begin + int(np.flatnonzero(phases[begin:] == 'close')[0])
     way, down = manners(recording, begin, close, Judge(recording, target), len(phases) - 1), early(dict(folder=str(folder), set='', early=False))
     sites = np.array([arm.site(q)[:3] for q in recording['tick_joint_positions_rad'][begin:close + 1:5].astype(float)])
+    shape = way_shape(np.array([arm.site(q)[:3] for q in recording['tick_joint_positions_rad'][begin:close + 1:10].astype(float)]) * 1e3, way['detour'] or 0)
     away = np.flatnonzero(np.linalg.norm(sites[:, :2] - sites[0, :2], axis=1) > .0015)
     up = not len(away) or sites[:away[0] + 1, 2].max() - sites[0, 2] >= .003
     held = note.get('held_up') or note.get('part') == 'C'
@@ -53,8 +66,8 @@ def study(job):
     names, hashes = other_targets.reserved_piles(place_error.DATA)
     named = [rule for rule, test in zip(RULES, (
         way['off_level'] is not None and (np.hypot(way['off_level'], way['off_high']) > 4 or way['off_turn'] > 10), down['start_up'] >= 10 and (down['turn_3'] > 10 or down['level_3'] > 8) or down['piece'] > 3, down['others'] > 3,
-        not arm.passes_itself(recording['requested_joint_targets_rad'][begin::25].astype(float)), report.get('behind_deg', 0) > 20, bool(held) and not up, not held and (way['detour'] or 0) > 1.4, other is not None and abs(turn) - abs(other) >= EVEN, note.get('part') == 'E' and way['pause'] > .5, doc['pile_id'] in names or doc['pile_sha256'] in hashes)) if test]
-    return dict(job, id=doc['recording_id'], sha256=doc['recording_sha256'], named=named, made=entry['made'], kind=entry['kind'], note=note, no_grasp_known=way['off_level'] is None, closes_s=way['closes_s'], detour=way['detour'], pause=way['pause'],
+        not arm.passes_itself(recording['requested_joint_targets_rad'][begin::25].astype(float)), report.get('behind_deg', 0) > 20, bool(held) and not up, not held and (way['detour'] or 0) > 1.4 and bool(shape['fails']), other is not None and abs(turn) - abs(other) >= EVEN, note.get('part') == 'E' and way['pause'] > .5, doc['pile_id'] in names or doc['pile_sha256'] in hashes)) if test]
+    return dict(job, id=doc['recording_id'], sha256=doc['recording_sha256'], named=named, made=entry['made'], kind=entry['kind'], note=note, no_grasp_known=way['off_level'] is None, closes_s=way['closes_s'], detour=way['detour'], shape=shape, pause=way['pause'],
                 start_side=down['start_level'], start_high=down['start_up'], start_turn=abs(turn), others=down['others'], pieces=len(recording.pile.part_bytes), pile=doc['pile_id'], target=target, start=[doc['correction']['recording'], begin, target])
 
 

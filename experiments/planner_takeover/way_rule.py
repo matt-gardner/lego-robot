@@ -2,6 +2,7 @@
 
 Coordinator's version of 28 Dec: the hand's way from the decision to the closing is at most 1.15 times (level + height distance), AND it has no reversal in height over 3 mm (up and down again, or down and up again), AND it is never over
 1.6 times the straight one. "Over at one height, then straight down" is by geometry already up to 1.41 times the straight way.
+After the pictures of the 19 it let in (of 62): AND at most 6 mm beside the straight line seen from above, which leaves 17. That limit is fitted to those 19.
 reversal   the smaller of the largest rise after a low point and the largest fall after a high point, mm
 OUT_DIR: way-rule.json (all, with ``lets_in``), ways-<n>.png (from above, from the side, speed) and pictures-<n>.png of those that would come in
 """
@@ -17,6 +18,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import hand_sheets
+from next_set_audit import way_shape
 from so101 import pose_picture
 from so101.trajectory_data import load_trajectory
 
@@ -26,12 +28,7 @@ def measure(row, data):
     phases, joints, begin = recording['tick_phase'], recording['tick_joint_positions_rad'].astype(float), recording.doc['correction']['decision_tick']
     close = begin + int(np.flatnonzero(phases[begin:] == 'close')[0])
     way = np.array([arm.site(q)[:3] for q in joints[begin:close + 1:10]]) * 1e3
-    straight, level, height = np.linalg.norm(way[-1] - way[0]), np.linalg.norm(way[-1, :2] - way[0, :2]), abs(way[-1, 2] - way[0, 2])
-    z = way[:, 2]
-    rise, fall = (z - np.minimum.accumulate(z)).max(), (np.maximum.accumulate(z) - z).max()
-    length = row['detour'] * straight  # The audit's own length, so that both rules measure alike.
-    corner, reversal = length / (level + height), min(rise, fall)
-    return dict(row, corner=float(corner), reversal=float(reversal), rise=float(rise), level=float(level), height=float(height), fails=[name for name, bad in (('corner', corner > 1.15), ('reversal', reversal > 3), ('1.6', row['detour'] > 1.6)) if bad], way=way)
+    return dict(row, **way_shape(way, row['detour']), way=way)  # The audit's own length and measure, so that both speak of the same.
 
 
 def main():
@@ -43,7 +40,7 @@ def main():
     for folder in map(Path, sys.argv[3:]):
         some = [json.loads(line) for line in (folder / 'rows.jsonl').read_text().splitlines()]
         some = [measure(dict(row, round=folder.name), data) for row in some if row.get('named') == ['long way round'] and 'held up' not in row['made']]
-        print(f"{folder.name}: way only {len(some)}, would come in {sum(not row['fails'] for row in some)}; the others fail by", {name: sum(name in row['fails'] for row in some) for name in ('corner', 'reversal', '1.6')})
+        print(f"{folder.name}: way only {len(some)}, would come in {sum(not row['fails'] for row in some)}; the others fail by", {name: sum(name in row['fails'] for row in some) for name in ('corner', 'reversal', '1.6', 'sideways')})
         rows += some
     rows.sort(key=lambda row: (bool(row['fails']), row['detour']))
     chosen = [row for row in rows if not row['fails']]
