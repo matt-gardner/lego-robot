@@ -188,8 +188,12 @@ def stand(trial, frames):
 
 def group(args, arm, job):
     """The scene as recorded is only looked at: from it follow the angles by which the piece must lie turned so that the hand still has to turn by ``WANTED``."""
-    rows, first = [], None
+    rows, first, wanted = [], None, [None] * 4
     for number in range(5):
+        if number > len(wanted):
+            break
+        if args.three and number > 1 and not any(row.get('saved') for row in rows):
+            break  # Without its lie to stay at a scene is not used.
         angle = wanted[number - 1] - needed if number else 0.
         trajectory, trial = episode(args, arm, job, math.radians(angle))
         if trial is None:
@@ -216,6 +220,9 @@ def group(args, arm, job):
                 draw = np.random.default_rng(zlib.crc32(job['name'].encode()))
                 wanted = [degrees + shift for degrees, shift in zip(wanted, draw.uniform(*((-3, 3) if both else (-8, 8)), 4))]
                 wanted[draw.integers(4)] = draw.uniform(-4, 4)
+                if args.three:  # Stay, a middle turn and a large one, either way round; where across and along both fit, over 37 would be a tie.
+                    side = draw.choice([-1., 1.])
+                    wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
             continue
         others = [i for i in range(len(poses)) if i != target]
         begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
@@ -327,10 +334,10 @@ def wide_jobs(args):
     for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
         if kept(doc := json.loads(path.read_bytes())) and (not args.near or doc['command']['phrase'] in ('grasp', 'place')):
             recordings.append(dict(name=path.parent.name[5:17], recording=f'{path.parent.parent.name}/{path.parent.name}', late=None))
-    jobs = []
+    jobs, without = [], set(args.not_piles.read_text().split()) if args.not_piles else set()
     for job in attempts + [recordings[k] for k in rng.permutation(len(recordings))]:
         pile = job['recording'].split('/')[0]
-        if len(jobs) < args.wide and used.get(pile, 0) < args.moments:
+        if len(jobs) < args.wide and used.get(pile, 0) < args.moments and pile not in without:
             jobs.append(dict(job, what='W', nth=used.get(pile, 0), name=f"{pile}-turnW{args.seed}-{job['name']}"))
             used[pile] = used.get(pile, 0) + 1
     jobs += [dict(job, name=f"{job['name']}-m{more}", nth=job['nth'] + more * args.moments) for more in range(1, args.again) for job in jobs]
@@ -344,6 +351,9 @@ def wide_jobs(args):
 def check(job):
     args, job = job
     began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
+    pile = job['recording'].split('/')[0]
+    if args.three and any(sum(bool(row.get('saved')) for row in json.loads(other.read_text())['rows']) >= 2 for other in (args.out / 'states').glob(f'{pile}-*.json')):
+        return job['name'], ['this pile has its scene'], 0  # Nothing is written, so that another run may still take it.
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
         demo_recorder.engine(wheels=args.data / 'engine')
@@ -428,6 +438,8 @@ def main():
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
+    parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
+    parser.add_argument('--not-piles', type=Path, help='piles that --wide leaves out, separated by blanks')
     parser.add_argument('--again', type=int, default=1, help='moments from each recording, where there are few recordings')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
     args = parser.parse_args()

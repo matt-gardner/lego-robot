@@ -67,7 +67,7 @@ def study(job):
     named = [rule for rule, test in zip(RULES, (
         way['off_level'] is not None and (np.hypot(way['off_level'], way['off_high']) > 4 or way['off_turn'] > 10), down['start_up'] >= 10 and (down['turn_3'] > 10 or down['level_3'] > 8) or down['piece'] > 3, down['others'] > 3,
         not arm.passes_itself(recording['requested_joint_targets_rad'][begin::25].astype(float)), report.get('behind_deg', 0) > 20, bool(held) and not up, not held and (way['detour'] or 0) > 1.4 and bool(shape['fails']), other is not None and abs(turn) - abs(other) >= EVEN, note.get('part') == 'E' and way['pause'] > .5, doc['pile_id'] in names or doc['pile_sha256'] in hashes)) if test]
-    return dict(job, id=doc['recording_id'], sha256=doc['recording_sha256'], named=named, made=entry['made'], kind=entry['kind'], note=note, no_grasp_known=way['off_level'] is None, closes_s=way['closes_s'], detour=way['detour'], shape=shape, pause=way['pause'],
+    return dict(job, id=doc['recording_id'], sha256=doc['recording_sha256'], named=named, made=entry.get('made') or ('piece turned' if entry.get('turned') else entry['moment']), kind=entry['kind'], note=note, no_grasp_known=way['off_level'] is None, closes_s=way['closes_s'], detour=way['detour'], shape=shape, pause=way['pause'],
                 start_side=down['start_level'], start_high=down['start_up'], start_turn=abs(turn), others=down['others'], pieces=len(recording.pile.part_bytes), pile=doc['pile_id'], target=target, start=[doc['correction']['recording'], begin, target])
 
 
@@ -87,6 +87,9 @@ def main():
     args = parser.parse_args()
     args.results.mkdir(parents=True, exist_ok=True)
     jobs = [dict(folder=row['saved'], set=one_set.name) for one_set in args.sets for path in sorted((one_set / 'states').glob('*.json')) for state in json.loads(path.read_text())['states'] for row in state.get('rows', ()) if row.get('saved')]
+    for one_set in args.sets:
+        if not (one_set / 'states').exists():  # A published set: only its recordings.
+            jobs += [dict(folder=str(path.parent), set=one_set.name) for path in sorted((one_set / 'trajectories').glob('*/*/trajectory.json'))]
     log = args.results / 'rows.jsonl'
     done = {row['folder']: row for line in (log.read_text().splitlines() if log.exists() else ()) for row in [json.loads(line)] if 'error' not in row}
     with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (args.data,)) as pool, log.open('a') as file:
