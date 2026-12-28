@@ -116,6 +116,29 @@ def surface_points(raw, spacing=0.002):
     return points
 
 
+@lru_cache(maxsize=512)
+def dense_points(raw, spacing=.003):
+    """``surface_points`` and more, so that no face of a convex hull has a hole wider than ``spacing``. Of a large plate ``surface_points`` has only the rim and a few points in between."""
+    points = [surface_points(raw)]
+    for shape in json.loads(raw)['shapes']:
+        if shape['kind'] != 'convex_hull':
+            continue
+        corners = np.asarray(shape['vertices_m'], float).reshape(-1, 3)
+        try:
+            faces = corners[ConvexHull(corners).simplices]
+        except QhullError:
+            continue
+        for a, b, c in faces:
+            parts = math.ceil(max(np.linalg.norm(b - a), np.linalg.norm(c - a), np.linalg.norm(c - b)) / spacing)
+            u, v = (grid.ravel() / parts for grid in np.meshgrid(np.arange(parts + 1), np.arange(parts + 1)))
+            inside = u + v <= 1 + 1e-9
+            local = a + np.outer(u[inside], b - a) + np.outer(v[inside], c - a)
+            points.append(np.asarray(shape['pose']['xyz'], float) + local @ rotation(shape['pose']['quat']).T)
+    points = np.vstack(points)
+    points.flags.writeable = False
+    return points
+
+
 def box_centre(points):
     """Middle of the points' bounding box along the robot's axes. This is where a piece is: catalog origins may lie centimetres off."""
     return (points.min(0) + points.max(0)) / 2
@@ -428,16 +451,34 @@ def target_order(clouds, command, rng):
     return [int(i) for i in np.argsort(rng.exponential(size=len(clouds)) / weight)]
 
 
+def lies_on(scene, other, target, reach=.003):
+    """Whether ``other`` lies on ``target``: its middle is over it, and it is above its surface wherever the two overlap. One that only leans on it or reaches over its edge does not.
+
+    Compared point by point, as the target may be tilted.
+    """
+    mine, its = (dense_points(scene.parts[i]) @ rotation(scene.poses[i][3:]).T + scene.poses[i][:3] for i in (target, other))
+    tree = cKDTree(mine[:, :2])
+    if tree.query(box_centre(its)[:2])[0] > reach:
+        return False
+    near = tree.query_ball_point(its[:, :2], reach)
+    above = np.array([z - mine[n, 2].max() for n, z in zip(near, its[:, 2]) if n])
+    return len(above) > 0 and bool(above.max() > .001 and (above > -.001).mean() > .8)
+
+
 def covered(scene, target):
     """How many other pieces have material directly above the target. Recorded, never a reason to refuse."""
     cloud = scene.clouds[target]
     over = cKDTree(cloud[:, :2])
+    low, high = cloud[:, :2].min(0), cloud[:, :2].max(0)
     count = 0
     for i, other in enumerate(scene.clouds):
         if i != target:
             gap, nearest = over.query(other[:, :2], distance_upper_bound=.002)
             near = np.isfinite(gap)
-            count += bool((other[near, 2] > cloud[nearest[near], 2] + .001).any() and other[near, 2].max() > cloud[:, 2].max() - .001)
+            above = bool((other[near, 2] > cloud[nearest[near], 2] + .001).any() and other[near, 2].max() > cloud[:, 2].max() - .001)
+            middle = box_centre(other)[:2]
+            # The points of a large plate are too sparse to notice a small piece in its middle.
+            count += above or bool((middle > low).all() and (middle < high).all() and other[:, 2].max() > cloud[:, 2].min() + .001 and lies_on(scene, i, target))
     return count
 
 

@@ -96,6 +96,15 @@ def test_pieces_above_are_counted_but_do_not_forbid_a_target():
     assert [planner.covered(scene, i) for i in range(3)] == [1, 0, 0]
 
 
+def test_small_pieces_in_the_middle_of_a_large_tilted_plate_lie_on_it():
+    found = json.loads((Path(__file__).parent / 'fixtures/plate_with_two_pieces_on_it.json').read_text())  # Recorded: the first is the plate.
+    parts, poses = tuple(json.dumps(part) for part in found['parts']), np.array(found['poses'])
+    assert [planner.covered(planner.Scene(parts, poses, []), i) for i in range(3)] == [2, 0, 0]
+    beside = poses.copy()
+    beside[1:, 0] += .15
+    assert planner.covered(planner.Scene(parts, beside, []), 0) == 0
+
+
 @pytest.fixture(scope='module')
 def arm():
     from so101 import demo_recorder
