@@ -1,7 +1,7 @@
 """The first decisive error of every attempt at a grasp. usage: first_error.py run DATA OUT.jsonl NAME=FOLDER [NAME=FOLDER ...] [--command grasp] [--kind whole] [--processes 1]     goes on where it stopped
                                                                 first_error.py table OUT.jsonl [--level 4] [--turn 10] [--high 4]
 
-FOLDER is a collection (attempts.jsonl, motion, decisions). No simulation, no image: what is in the picture is asked by rays. Everything up to the first order to shut the jaws (below grasping.SHUT), or up to the end without one.
+FOLDER is a collection (attempts.jsonl, motion, decisions) of training piles, never a test: what fails there must not choose the next corrections. No simulation, no image: what is in the picture is asked by rays. Everything up to the first order to shut the jaws (below grasping.SHUT), or up to the end without one.
 Fixed on 28 Dec before any row was seen, in this order; the first that fits counts:
 e  grasped and lost      the piece's lowest point rises 5 mm over where it lay
 b  not seen              at no decision 150 pixels (320x240) of the piece; or lost: fewer in each of the last 3 decisions, and the hand is no longer than 15/15 mm from a fitting grasp in none of them
@@ -18,6 +18,7 @@ from collections import Counter
 import json
 import multiprocessing
 from pathlib import Path
+import signal
 import traceback
 
 import place_error
@@ -31,6 +32,21 @@ from so101.demo_recorder import DT
 from so101.trajectory_data import load_trajectory
 
 PIXELS = 600  # Of 640x480: 150 of 320x240.
+
+
+def limited(judge, now, q, seconds=20.):
+    """``judge``, or 'slow': where no grasp fits, one look can take minutes."""
+    def enough(*_):
+        raise TimeoutError
+    before = signal.signal(signal.SIGPROF, enough)
+    signal.setitimer(signal.ITIMER_PROF, seconds)
+    try:
+        return judge(now, q)
+    except TimeoutError:
+        return 'slow'
+    finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
+        signal.signal(signal.SIGPROF, before)
 
 
 def study(job):
@@ -48,26 +64,30 @@ def study(job):
     begins = [first + int(k) for k in np.flatnonzero(shut & ~np.r_[False, shut[:-1]])]
     until = begins[0] if begins else len(told) - 1
     ticks = [round(float(start) / DT) for start in starts]
-    known = [k for k, tick in enumerate(ticks) if tick <= until]
+    known, slow = [k for k, tick in enumerate(ticks) if tick <= until], []
 
     def against(tick, q):
         now = poses[frame(tick)]
         cloud = surface @ planner.rotation(now[target, 3:]).T + now[target, :3]
         if np.linalg.norm(cloud - arm.site(q)[:3], axis=1).min() > .07:
             return None
-        at = judge(now, q)
-        return at and {key: round(float(at[key]), 1) for key in ('level', 'high', 'turn', 'away')}
+        at = limited(judge, now, q)
+        slow.append(at == 'slow')
+        return at and at != 'slow' and {key: round(float(at[key]), 1) for key in ('level', 'high', 'turn', 'away')} or None
     seen = planner.WristViewAside(arm, planner.Scene(recording.pile.part_bytes, poses[frame(first)], recording.static_boxes)).each_pixels([(joints[ticks[k]], poses[frame(ticks[k])]) for k in known], target)
-    looks = []
-    for k, pixels in zip(known, seen):
-        row = grasping.shut(ways[k])
-        looks.append(dict(k=k, s=round((ticks[k] - first) * DT, 2), pixels=int(pixels) // 4, shuts=None if row is None else int(row), hand=against(ticks[k], joints[ticks[k]]), aim=against(ticks[k], ways[k][-1 if row is None else row]), roll_to=round(float(np.degrees(ways[k][-1 if row is None else row, 4])), 1), roll=round(float(np.degrees(joints[ticks[k], 4])), 1),
+    looks, shuts = [], [grasping.shut(ways[k]) for k in known]
+    judged = set(range(len(known)))
+    if job['quick']:  # First with the piece in view, two later, the best seen plan that shuts, the last three; without a closing also every third.
+        sees = [n for n, pixels in enumerate(seen) if pixels >= PIXELS]
+        judged = {*sees[:1], *(n + 2 for n in sees[:1] if n + 2 < len(known)), *range(max(0, len(known) - 3), len(known)), *sorted((n for n in sees if shuts[n] is not None), key=lambda n: -seen[n])[:1], *(() if begins else range(0, len(known), 3))}
+    for n, (k, pixels, row) in enumerate(zip(known, seen, shuts)):
+        looks.append(dict(k=k, s=round((ticks[k] - first) * DT, 2), pixels=int(pixels) // 4, judged=n in judged, shuts=None if row is None else int(row), hand=against(ticks[k], joints[ticks[k]]) if n in judged else None, aim=against(ticks[k], ways[k][-1 if row is None else row]) if n in judged else None, roll_to=round(float(np.degrees(ways[k][-1 if row is None else row, 4])), 1), roll=round(float(np.degrees(joints[ticks[k], 4])), 1),
                           held=held_up(arm, told, joints, ticks[k])))
     where = poses[:, target, :3]
     lifted = lift_tick(motion, part, target)
     return dict(run=job['run'], attempt=line['attempt'], start=line['start'], repeat=line['repeat'], kind=line['kind'], command=line['command'], pile=line['pile'], target=target, success=bool(line['success']), furthest=line['outcome']['furthest'], pieces=poses.shape[1], closings=len(begins), first_close=round((until - first) * DT, 2) if begins else None,
                 length=round((len(told) - first) * DT, 1), close=against(until, joints[until]) if begins else None, held=held_up(arm, told, joints, until), held_second=bool(np.mean([held_up(arm, told, joints, tick) for tick in range(max(first, until - 500), until + 1, 50)]) > .5),
-                pushed=round(float(np.linalg.norm(where[frame(until)] - where[frame(first)]) * 1e3), 1), lifted=None if lifted is None else round((lifted - first) * DT, 2), looks=looks)
+                pushed=round(float(np.linalg.norm(where[frame(until)] - where[frame(first)]) * 1e3), 1), lifted=None if lifted is None else round((lifted - first) * DT, 2), slow=sum(slow), looks=looks)
 
 
 def one(job):
@@ -137,6 +157,7 @@ def main():
     parser.add_argument('--command')
     parser.add_argument('--kind', help='only starts whose kind has this word')
     parser.add_argument('--only', type=Path, help='attempts, one a line')
+    parser.add_argument('--quick', action='store_true', help='measure the hand and the plan only at the decisions the tables need')
     parser.add_argument('--processes', type=int, default=1)
     parser.add_argument('--level', type=float, default=4.)
     parser.add_argument('--turn', type=float, default=10.)
@@ -152,7 +173,7 @@ def main():
     for name, folder in (item.split('=', 1) for item in args.paths[2:]):
         for line in map(json.loads, (Path(folder) / 'attempts.jsonl').read_text().rpartition('\n')[0].splitlines()):
             if args.command in (None, line['command']) and (args.kind or '') in line['kind'] and line.get('motion', True) and (name, line['attempt']) not in done and (not only or line['attempt'] in only):
-                jobs.append(dict(run=name, folder=folder, line=line))
+                jobs.append(dict(run=name, folder=folder, line=line, quick=args.quick))
     print(len(jobs), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, place_error.begin, (data,), maxtasksperchild=40) as pool, out.open('a') as file:
         for row in pool.imap_unordered(one, jobs):
