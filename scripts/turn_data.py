@@ -228,6 +228,7 @@ def group(args, arm, job):
                 if args.three:  # Stay, a middle turn and a large one, either way round; where across and along both fit, over 37 would be a tie.
                     side = draw.choice([-1., 1.])
                     wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
+                    wanted = [wanted[0], side * draw.uniform(18, 37 if both else 75)] if args.two else wanted
             continue
         others = [i for i in range(len(poses)) if i != target]
         begun = np.asarray(trajectory['body_poses_xyz_wxyz'][0, target], float)
@@ -277,6 +278,8 @@ def three_hands(args, arm, job):
     draw, rows, needed = np.random.default_rng(zlib.crc32(job['name'].encode())), [], None
     side, wanted = draw.choice([-1., 1.]), None
     for number in range(4):
+        if number > len(wanted or [None]):
+            break
         if number > 1 and not any(row.get('saved') for row in rows):
             break
         if number and time.time() - began > args.enough_s:
@@ -298,6 +301,7 @@ def three_hands(args, arm, job):
             needed = math.degrees(min(ways, key=abs))
             both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)
             wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
+            wanted = [wanted[0], side * draw.uniform(18, 37 if both else 75)] if args.two else wanted
             more = joints + np.r_[0., 0., 0., 0., .02, 0.]
             sign = 1. if signed(now, closing_way(planner.rotation(arm.site(more)[3:]))) > 0 else -1.
             continue
@@ -406,7 +410,7 @@ def check(job):
     args, job = job
     began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
     pile = job['recording'].split('/')[0]
-    if args.three and any(sum(bool(row.get('saved')) for row in json.loads(other.read_text())['rows']) >= 2 for other in (args.out / 'states').glob(f'{pile}-*.json')):
+    if args.three and not args.more_pieces and any(sum(bool(row.get('saved')) for row in json.loads(other.read_text())['rows']) >= 2 for other in (args.out / 'states').glob(f'{pile}-*.json')):
         return job['name'], ['this pile has its scene'], 0  # Nothing is written, so that another run may still take it.
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
@@ -493,6 +497,8 @@ def main():
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
+    parser.add_argument('--two', action='store_true', help='with --three: only the lie to stay at and one to turn 18 to 75 degrees for, so that more scenes come in the same time')
+    parser.add_argument('--more-pieces', action='store_true', help='with --three: a pile may give several scenes, each with another piece, but every pile one before any a second')
     parser.add_argument('--most-pieces', type=int, help='with --wide: no larger piles; their simulation takes many times as long')
     parser.add_argument('--enough-s', type=float, default=10 ** 9, help='with --hands-three: no further answer of a scene is begun after so many seconds')
     parser.add_argument('--hands-three', action='store_true', help='with --wide --near --three: the hand is rolled three ways instead of the piece, so that heaps can be used')
