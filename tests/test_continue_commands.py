@@ -137,12 +137,32 @@ def test_a_lost_piece_gives_one_moment_as_long_as_it_does_not_move(rolls, expect
     joints[:, :3] = [.2, 0., REST]
     joints[30:60, 2] += .03
     joints[60:, 2] += .1  # The hand goes on without it, its jaws shut.
-    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], np.zeros(3)])
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], 1., 0., 0., 0.])
     recording = SimpleNamespace(command=dict(target_index=0, goal_xy=[.2, -.2]), pile=SimpleNamespace(part_bytes=(BRICK,)))
     shown = np.arange(0, 180, 15)
-    taken = [(int(frame / 30 / driver.DT), None) for frame in shown]
+    taken = [(int(frame / 30 / driver.DT), np.tile(joints[frame], (50, 1))) for frame in shown]
     found = driver.after_pick(arm, joints, bodies, recording, taken, shown, 5)
     assert [name for _, name in found].count('lost') == expected
+
+
+@pytest.mark.parametrize('beside, most, expected', [(.012, 5, 2), (.012, 3, 1), (.003, 5, 0)])
+def test_a_plan_that_lets_go_beside_the_goal_is_answered_before_it_does(beside, most, expected):
+    frames = np.arange(240)  # Lifted after 1 s, carried along y from 2 to 4 s, let go after 6 s.
+    along = np.clip((frames - 60) / 60, 0, 1) * .1
+    bodies = np.tile(np.array([.2, 0., REST, *FLAT]), (240, 1, 1))
+    bodies[30:180, 0, 2] += .03
+    bodies[:, 0, 1] = along
+    joints = np.zeros((240, 6))
+    joints[:, 0], joints[:, 1], joints[:, 2] = .2, along, REST
+    joints[30:180, 2] += .03
+    joints[180:, 5] = .5
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], 1., 0., 0., 0.])
+    recording = SimpleNamespace(command=dict(target_index=0, goal_xy=[.2, .1 + beside]), pile=SimpleNamespace(part_bytes=(BRICK,)))
+    shown = np.arange(0, 240, 15)
+    taken = [(int(frame / 30 / driver.DT), joints[np.minimum(frame + np.arange(75), 239)]) for frame in shown]
+    found = driver.after_pick(arm, joints, bodies, recording, taken, shown, most)
+    before = [shown[k] for k, name in found if name == 'about to let go beside']
+    assert len(before) == expected and len(found) <= most and all(120 <= frame < 180 for frame in before) and np.all(np.diff(before) >= 30)
 
 
 def test_moments_near_the_goal_are_held_up_or_set_down_and_let_go(tmp_path):

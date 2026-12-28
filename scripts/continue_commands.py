@@ -72,6 +72,7 @@ END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5.,
 # With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; how far that may be when it is out of the hand; from its goal within which opened jaws mean to let it go there. Out of the hand it must have moved so far, in metres, to count as another situation.
 PICKED, CAUGHT, OUT_OF_HAND, NEAR_GOAL = .005, .012, .02, .05
 OUT, MOVED = ('lost', 'let go beside'), .010
+OPENS_OFF, LAST_S = .005, 2.  # And metres from its goal, at least, at which a plan is about to let the piece go, and seconds before the piece is out of the hand in which such plans count.
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -776,7 +777,8 @@ def after_pick(arm, joints, bodies, recording, taken, shown, most):
     """What went wrong after a place attempt had lifted its piece, as ``[(decision, what)]``: at most ``most`` decisions, a second or more apart.
 
     ``held`` in the hand but not where it should be; ``not let go`` at its goal with the jaws still shut; ``let go beside`` its goal; ``lost`` on the way, the jaws still shut or the
-    piece still far off. One of each kind comes first, soon after it began for the last two; then more of ``held``, the nearest to the goal first.
+    piece still far off. ``about to let go beside``: still in the hand, but the plan opens the jaws where the piece would lie beside its goal.
+    That kind comes first, twice where there are four moments or more; then one of each other kind, soon after it began for the last two; then more of ``held``, the nearest to the goal first.
     """
     piece, goal = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float)
     cloud, poses = planner.surface_points(recording.pile.part_bytes[piece]), bodies[:, piece].astype(float)
@@ -792,11 +794,25 @@ def after_pick(arm, joints, bodies, recording, taken, shown, most):
     out_of_hand = (near > OUT_OF_HAND) | (joints[:, 5] > shut + LET_GO)  # A held piece may shift; it is out of the hand when it is no longer at the jaws, or they have opened.
     gone = np.flatnonzero(out_of_hand & (np.arange(len(near)) > picked))
     lost = int(gone[0]) if len(gone) else len(near)
-    chosen = {name: [] for name in ('not let go', 'let go beside', 'lost', 'held')}
+    chosen, soon = {name: [] for name in ('not let go', 'let go beside', 'lost', 'held')}, []
+
+    def lets_go_off(k, frame):
+        """Metres from the goal at which the plan opens the jaws, if the piece stays in the hand as it is until then; 0 if they stay shut.
+
+        From where the arm really stands: its orders are some millimetres off that.
+        """
+        opens = np.flatnonzero(taken[k][1][:, 5] > joints[frame, 5] + LET_GO)
+        if not len(opens):
+            return 0.
+        now, then = sites[frame], arm.site(taken[k][1][opens[0]])
+        middle = then[:3] + planner.rotation(then[3:]) @ planner.rotation(now[3:]).T @ (planner.box_centre(points[frame]) - now[:3])
+        return float(np.linalg.norm(middle[:2] - goal))
     for k, frame in enumerate(shown):
         if frame <= picked or frame >= len(near):
             continue
         if frame < lost:
+            if joints[frame, 5] < shut + LET_GO / 2 and lost - frame <= LAST_S * 30 and lets_go_off(k, frame) > OPENS_OFF:
+                soon.append(k)
             if joints[frame, 5] < shut + LET_GO / 2:
                 chosen['not let go' if off[frame] <= .008 and up[frame] < SET_DOWN / 2 else 'held'].append(k)
         elif frame > lost + 9 and off[frame] > .010 and out_of_hand[frame]:  # 0.3 s later, and not caught again.
@@ -811,6 +827,9 @@ def after_pick(arm, joints, bodies, recording, taken, shown, most):
         """A second or more from the others, and once the piece is out of the hand not again while it lies where it lay: that would be the same situation."""
         lies = lambda j: poses[shown[j], :3]
         return all(abs(taken[k][0] - taken[j][0]) * DT >= 1. and not (name in OUT and other in OUT and np.linalg.norm(lies(k) - lies(j)) < MOVED) for j, other in found)
+    for k in soon:  # From the first on, so that a second one fits in.
+        if len(found) < (2 if most > 3 else 1) and apart(k, 'about to let go beside'):
+            found.append((k, 'about to let go beside'))
     for name in chosen:
         if (first := next((k for k in chosen[name] if apart(k, name)), None)) is not None:
             found.append((first, name))
