@@ -39,6 +39,7 @@ import numpy as np
 from collect_trajectories import ROBOT, reserved_piles
 import displaced_hands
 from from_rest import Judge
+from guard import guard_piles
 from look_first_replan import of_machine, patient, with_engine
 import place_error
 from planner_takeover import advance, at_decision
@@ -239,6 +240,7 @@ def state_of(args, arm, name, seed, rng):
     line = next(row for row in failed(folder) if row['attempt'] == attempt)
     recording = commands.load_trajectory(args.data / 'trajectories' / line['trajectory'])
     names, hashes = reserved_piles(args.data)
+    names = names | guard_piles(args.data)
     if recording.doc['pile_id'] in names or recording.doc['pile_sha256'] in hashes:
         raise ValueError('a reserved pile')
     motion, taken = files(folder, attempt)

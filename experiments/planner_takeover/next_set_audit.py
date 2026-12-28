@@ -31,6 +31,7 @@ import numpy as np
 from audit_early import one as early
 from audit_rows import manners
 from from_rest import Judge
+from guard import guard_piles
 from side_rule import EVEN, verdict
 from so101.trajectory_data import load_trajectory
 
@@ -64,6 +65,7 @@ def study(job):
     low, high = np.degrees(np.asarray(arm.world.arm_limits(), float)[4])
     turn, other = verdict(*(float(np.degrees(recording['requested_joint_targets_rad'][tick, 4])) for tick in (begin - 1, close)), low, high)
     names, hashes = other_targets.reserved_piles(place_error.DATA)
+    names = names | guard_piles(place_error.DATA)
     named = [rule for rule, test in zip(RULES, (
         way['off_level'] is not None and (np.hypot(way['off_level'], way['off_high']) > 4 or way['off_turn'] > 10), down['start_up'] >= 10 and (down['turn_3'] > 10 or down['level_3'] > 8) or down['piece'] > 3, down['others'] > 3,
         not arm.passes_itself(recording['requested_joint_targets_rad'][begin::25].astype(float)), report.get('behind_deg', 0) > 20, bool(held) and not up, not held and (way['detour'] or 0) > 1.4 and bool(shape['fails']), other is not None and abs(turn) - abs(other) >= EVEN, note.get('part') == 'E' and way['pause'] > .5, doc['pile_id'] in names or doc['pile_sha256'] in hashes)) if test]
