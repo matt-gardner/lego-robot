@@ -169,6 +169,8 @@ def answer(args, arm, trial, trajectory, job, name, more):
     extra = dict(moment=facts['moment'], state_repeats=True, policy_plan_rad=None, attempt=name, source_state='attempt' if job.get('motion') else 'recording')
     if job['turned']:
         extra['turned'] = job['turned']
+    if job.get('turned_hand'):
+        extra['turned_hand'] = job['turned_hand']
     if args.evaluation:
         extra['use'] = 'evaluation only'
     saved = keep_correction(args, dict(name=name, recording=job['recording'], late=job['late'], weights=job.get('weights')), trajectory, dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going, policy,
@@ -266,6 +268,45 @@ def hand(args, arm, job):
     return [answer(args, arm, trial, trajectory, dict(job, turned=None), job['name'], dict(roll=round(math.degrees(job['roll']), 1), moving=job['moving']))]
 
 
+def three_hands(args, arm, job):
+    """One moment, 20 to 120 mm from the recording's own grasp, wherever the piece lies, also in a heap; the hand is rolled so that it is right already, or has to turn by 30 to 45 or by 60 to 75 degrees. The arm differs, so
+    ``correction.turned_hand`` names the scene. Where the jaws point tells nothing about the turn that is needed: that follows from the piece in the picture alone."""
+    draw, rows, needed = np.random.default_rng(zlib.crc32(job['name'].encode())), [], None
+    side, wanted = draw.choice([-1., 1.]), None
+    for number in range(4):
+        if number > 1 and not any(row.get('saved') for row in rows):
+            break
+        trajectory, trial = episode(args, arm, job)
+        recorder, target = trial.demo.recorder, trial.demo.target
+        begin = recorder.request.copy()
+        if not number:
+            joints, poses = np.asarray(recorder.q[-1], float), np.asarray(trial.demo.world.poses(), float)
+            scene, now = planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls), closing_way(planner.rotation(arm.site(joints)[3:]))
+            ways = [signed(now, way) for _, _, way in fitting(arm, scene, target, arm.site(joints), joints)]
+            if not ways:
+                return [dict(result='no grasp fits')]
+            needed = math.degrees(min(ways, key=abs))
+            both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)
+            wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
+            more = joints + np.r_[0., 0., 0., 0., .02, 0.]
+            sign = 1. if signed(now, closing_way(planner.rotation(arm.site(more)[3:]))) > 0 else -1.
+            continue
+        rolls = [sign * math.radians(needed - wanted[number - 1] + half) for half in (0., -180., 180.)]  # Half a turn is the same grip.
+        rolls = [roll for roll in rolls if trial.limits[4, 0] + .05 < begin[4] + roll < trial.limits[4, 1] - .05 and abs(roll) < math.radians(120)]
+        about = dict(both=both, wanted=wanted[number - 1], scene='free' if lies_free(scene, target) else 'heap')
+        if not rolls:
+            rows.append(dict(about, result='wrist cannot turn so far'))
+            continue
+        roll = min(rolls, key=abs)
+        ticks = max(1, round(abs(roll) / ROLL_SPEED / DT))
+        for k in range(1, ticks + 1):
+            u = k / ticks
+            trial._tick(begin + np.r_[0., 0., 0., 0., roll * u * u * (3 - 2 * u), 0.])
+        stand(trial, 6 + int(draw.integers(0, 24)))
+        rows.append(answer(args, arm, trial, trajectory, dict(job, turned=None, turned_hand=dict(id=job['name'], angle_deg=round(math.degrees(roll), 3), source=job['recording'], piece=int(target), lies=about['scene'])), f"{job['name']}-{number}", dict(about, roll=round(math.degrees(roll), 1))))
+    return rows
+
+
 def any_piece(args, arm, job):
     """The job with a moment and a piece to turn, 25 to 150 mm from the hand: any that lies free and is seen, whatever the hand was sent for, before anything has moved."""
     rng, trajectory = np.random.default_rng(zlib.crc32(job['name'].encode())), load_trajectory(args.data / 'trajectories' / job['recording'])
@@ -285,7 +326,7 @@ def any_piece(args, arm, job):
         low = arm.site(trajectory['tick_joint_positions_rad'][closes])[:3]
         away = np.array([np.linalg.norm(arm.site(joints[k])[:3] - low) for k in frames])
         fits = frames[(away > args.from_mm[0] / 1e3) & (away < args.from_mm[1] / 1e3) & (ticks[frames] < closes - 12)]
-        if not lies_free(scene, target) or not len(fits):
+        if not (args.hands_three or lies_free(scene, target)) or not len(fits):
             return dict(job, none=True)
         near = away[np.isin(frames, fits)]
         frame, stands = int(fits[np.abs(near - rng.uniform(near.min(), near.max())).argmin()]), rng.random() < .5  # Every distance as often, not every moment: hands rest above the piece.
@@ -359,7 +400,7 @@ def check(job):
         demo_recorder.engine(wheels=args.data / 'engine')
         arm = planner.Arm(str(args.data / 'robot' / ROBOT))
         job = job if job['what'] != 'W' else any_piece(args, arm, job)
-        rows = [dict(result='no piece to turn')] if job.get('none') else (hand if job['what'] == 'B' else group)(args, arm, job)
+        rows = [dict(result='no piece to turn')] if job.get('none') else (hand if job['what'] == 'B' else three_hands if args.hands_three else group)(args, arm, job)
     except Exception as error:
         rows = [dict(result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc())]
     path.write_text(json.dumps(dict(job, rows=rows, seconds=round(time.time() - began, 1)), default=float, indent=1))
@@ -439,6 +480,7 @@ def main():
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
+    parser.add_argument('--hands-three', action='store_true', help='with --wide --near --three: the hand is rolled three ways instead of the piece, so that heaps can be used')
     parser.add_argument('--not-piles', type=Path, help='piles that --wide leaves out, separated by blanks')
     parser.add_argument('--again', type=int, default=1, help='moments from each recording, where there are few recordings')
     parser.add_argument('--used', type=Path, help='a JSON list of [pile, piece] that --wide leaves out')
