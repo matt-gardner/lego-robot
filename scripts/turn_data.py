@@ -393,7 +393,7 @@ def wide_jobs(args):
     many = functools.cache(lambda pile: len(json.loads((args.data / 'piles' / pile / 'pile.json').read_text())['plan']))
     for job in attempts + [recordings[k] for k in rng.permutation(len(recordings))]:
         pile = job['recording'].split('/')[0]
-        if len(jobs) < args.wide and used.get(pile, 0) < args.moments and pile not in without and (not args.most_pieces or many(pile) <= args.most_pieces):
+        if len(jobs) < args.wide and used.get(pile, 0) < args.moments and pile not in without and args.parity in (None, int(pile.split('_')[1]) % 2) and (not args.most_pieces or many(pile) <= args.most_pieces):
             jobs.append(dict(job, what='W', nth=used.get(pile, 0), name=f"{pile}-turnW{args.seed}-{job['name']}"))
             used[pile] = used.get(pile, 0) + 1
     jobs += [dict(job, name=f"{job['name']}-m{more}", nth=job['nth'] + more * args.moments) for more in range(1, args.again) for job in jobs]
@@ -499,6 +499,7 @@ def main():
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')
     parser.add_argument('--two', action='store_true', help='with --three: only the lie to stay at and one to turn 18 to 75 degrees for, so that more scenes come in the same time')
     parser.add_argument('--more-pieces', action='store_true', help='with --three: a pile may give several scenes, each with another piece, but every pile one before any a second')
+    parser.add_argument('--parity', type=int, choices=(0, 1), help='with --wide: only piles with an even (0) or odd (1) number, so that two can share the work')
     parser.add_argument('--most-pieces', type=int, help='with --wide: no larger piles; their simulation takes many times as long')
     parser.add_argument('--enough-s', type=float, default=10 ** 9, help='with --hands-three: no further answer of a scene is begun after so many seconds')
     parser.add_argument('--hands-three', action='store_true', help='with --wide --near --three: the hand is rolled three ways instead of the piece, so that heaps can be used')
