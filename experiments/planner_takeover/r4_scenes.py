@@ -4,6 +4,7 @@
 scenes     {set, pile, scene, target, recordings: [{id, folder, stay (true, or false for turn), need_deg (signed, change of the wrist roll the answer makes until its jaws close), angle_deg (how the piece lies turned), closes_s, pixels, in_view}]}
 stay       the answer turns the wrist at most 8 degrees until it closes; turn: at least 15. What is between is dropped, as neither.
 A scene stays only with one stay and one turn answer, all in view (150 pixels of 320x240 at the decision, and at least 80% of its surface points inside the picture). With --turns: with two answers at least 15 degrees apart, stay or not.
+With --small (turn_data.py --small, a hand that is nearly right): nothing is dropped as neither; stay is at most 4 degrees; a scene needs two answers at least 6 degrees apart, at least one of them a turn.
 """
 from collections import Counter, defaultdict
 import json
@@ -20,10 +21,11 @@ from so101 import arm_planner as planner
 from so101.trajectory_data import load_trajectory
 
 STAY, TURN, SEEN = 8., 15., 150
+SMALL_STAY, SMALL_APART = 4., 6.
 
 
 def main():
-    words = [word for word in sys.argv[1:] if word != '--turns']
+    words = [word for word in sys.argv[1:] if word not in ('--turns', '--small')]
     part = words[words.index('--part') + 1] if '--part' in words else None
     if part:
         del words[words.index('--part'):words.index('--part') + 2]
@@ -71,19 +73,25 @@ def main():
             drop(row, 'piece not in view at the decision')
         elif inside(load_trajectory(path, piles=data / 'piles', robots=data / 'robot'), doc['correction']['decision_tick'], row['target']) < LEAST:
             drop(row, 'piece cut off by the edge of the picture')
-        elif STAY < row['start_turn'] < TURN:
+        elif '--small' not in sys.argv and STAY < row['start_turn'] < TURN:
             drop(row, 'neither stay nor turn (8 to 15 degrees)')
         else:
             with np.load(path / 'motion.npz') as motion:
                 begin, told, phases, joints = doc['correction']['decision_tick'], motion['requested_joint_targets_rad'], motion['tick_phase'], motion['tick_joint_positions_rad']
             close = begin + int(np.flatnonzero(phases[begin:] == 'close')[0])
             made = doc['correction'].get('turned') or doc['correction']['turned_hand']
-            scenes[row['set'], row['pile'], made['id'], row['target']].append((row, dict(id=row['id'], folder=folder, stay=row['start_turn'] <= STAY, need_deg=round(float(np.degrees(told[close, 4] - joints[begin][4])), 1), angle_deg=made['angle_deg'], turned='hand' if doc['correction'].get('turned_hand') else 'piece', closes_s=round(row['closes_s'], 2), pixels=pixels[folder], in_view=True)))
+            scenes[row['set'], row['pile'], made['id'], row['target']].append((row, dict(id=row['id'], folder=folder, stay=row['start_turn'] <= (SMALL_STAY if '--small' in sys.argv else STAY), need_deg=round(float(np.degrees(told[close, 4] - joints[begin][4])), 1), angle_deg=made['angle_deg'], turned='hand' if doc['correction'].get('turned_hand') else 'piece', closes_s=round(row['closes_s'], 2), pixels=pixels[folder], in_view=True)))
     good = []
     for (name, pile, scene, target), some in sorted(scenes.items()):
         if '--turns' in sys.argv:  # Without a stay: at least two answers that turn 15 degrees apart.
             turns = [entry['need_deg'] for _, entry in some]
             if max(turns) - min(turns) < TURN:
+                for row, entry in some:
+                    drop(row, 'its scene has no second, different answer left')
+                continue
+        elif '--small' in sys.argv:
+            turns = [entry['need_deg'] for _, entry in some]
+            if all(entry['stay'] for _, entry in some) or max(turns) - min(turns) < SMALL_APART:
                 for row, entry in some:
                     drop(row, 'its scene has no second, different answer left')
                 continue
