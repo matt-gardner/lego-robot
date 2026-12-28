@@ -373,6 +373,12 @@ def stand_mid_stroke(arm, recording, number, rng):
     raise ValueError('no moment from which the hand can be shifted')
 
 
+def several_goals(scene, piece, hand, own, rng):
+    """Goals in clearly different directions for a piece that a hand is about to come down at, with the recording's own if it goes with one that suits the hand."""
+    own = [float(v) for v in own] if own is not None and math.dist(own, scene.centre(piece)[:2]) > TO_GO else None
+    return own and continuation.pushes_apart(scene, piece, hand, own, rng) or continuation.pushes_apart(scene, piece, hand, None, rng)
+
+
 def stand_before_push(arm, recording, rng):
     """An episode of a recorded push from when the hand, before it has touched the piece, is close by it: as recorded, or carried aside so that it is about to come down at another place. ``(trial, late, shift)``."""
     piece, ticks, phases = recording.command['target_index'], recording.observation_ticks, recording['tick_phase']
@@ -382,15 +388,20 @@ def stand_before_push(arm, recording, rng):
     pose = recording['body_poses_xyz_wxyz'][0, piece].astype(float)
     tree = cKDTree(cloud @ planner.rotation(pose[3:]).T + pose[:3])
     joints = recording['tick_joint_positions_rad']
+    scene = planner.Scene(tuple(recording.pile.part_bytes), recording['body_poses_xyz_wxyz'][0].astype(float), [])
+    if planner.covered(scene, piece):
+        raise ValueError('something lies on the piece')
     usable = [int(tick) for tick in ticks if max(settled, 300) + BLEND < tick < first and CLOSE_BY[0] <= tree.query(blade(arm, joints[tick].astype(float)))[0] <= CLOSE_BY[1] + .02]
     if not usable:
         raise ValueError('the hand is never close by before it touches')
-    for _ in range(30):
+    for _ in range(60):
         tick = int(rng.choice(usable))
         late, orders = moment_of(recording, tick), recording['requested_joint_targets_rad'][tick - 1]
         angle, shift = rng.uniform(0, 2 * math.pi), rng.uniform(*ASIDE_MM)
         moved = move_hand(arm, orders, np.array([math.cos(angle) * shift, math.sin(angle) * shift, rng.uniform(*HIGHER_MM)]) / 1e3)
         if moved is None or not CLOSE_BY[0] <= tree.query(blade(arm, np.r_[moved, orders[5]]))[0] <= CLOSE_BY[1]:
+            continue
+        if not several_goals(scene, piece, blade(arm, np.r_[moved, orders[5]]), recording.command['goal_xy'], rng):  # Only where some goal suits the hand.
             continue
         late['joint_offset'] = [*(moved - orders[:5]).tolist(), 0.]
         return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, shift
@@ -1088,7 +1099,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             gap = float(np.linalg.norm(scene.clouds[own[1]] - blade(arm, joints), axis=1).min())
             pieces = [i for i in pieces if i == own[1]] if not touched and not pressed and CLOSE_BY[0] <= gap <= CLOSE_BY[1] else []
             for piece in pieces:
-                goals = continuation.pushes_apart(scene, piece, blade(arm, joints), own[2] if own[0] == 'push' and math.dist(own[2], scene.centre(piece)[:2]) > TO_GO else None, rng)
+                goals = several_goals(scene, piece, blade(arm, joints), own[2] if own[0] == 'push' else None, rng)
                 listed = [(len(goals), [('push', piece, goal, 'own' if goal == own[2] else 'opposite goal') for goal in goals])] if goals else []
             pieces = []
         elif args.far:  # On its way: any piece that it is not down beside yet, the recording's own first. From rest the wrist camera sees hardly any, in recordings too.
