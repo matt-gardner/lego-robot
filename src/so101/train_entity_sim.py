@@ -31,7 +31,7 @@ from so101.control_model.modeling_entity_smolvla import (
     prepare_history_images,
     save_entity_checkpoint,
 )
-from so101.control_model.blind_grasps import first_good_frames, taught_joints
+from so101.control_model.blind_grasps import ROLL, first_good_frames, taught_joints
 from so101.control_model.mask_head import MaskTraining, mask_losses, mask_target, picture_weights, share_now
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
@@ -148,7 +148,7 @@ def resume_training_log(saved: dict, requested_config: dict, step: int,
     execution_defaults = {"gradient_accumulation": False, "micro_batch_size": 16, "off_path": 0., "box_to_base": 0., "depth_beta": DEPTH[0], "depth_weight": DEPTH[1], "hide_past": 0.,
                           "corrections": None, "corrections_batch": 0, "corrections_weight": 0., "corrections_groups": 0,
                           "corrections_closing": None, "corrections_at_decision": .5, "corrections_turned": 0, "same_state": None,
-                          "corrections_newest": 0., "corrections_reserved": None, "corrections_instead": None, "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0,
+                          "corrections_newest": 0., "corrections_reserved": None, "corrections_instead": None, "learning_rate_fall": None, "rate_hold": 0., "average_last": 0, "image_layers": None, "image_rate": None, "image_warmup": 0, "picture_path": 1.,
                           "mask_weight": 0., "mask_to_base": 0., "mask_rate": None, "mask_far": 1., "mask_to_images": None, "seen_command": None, "goal_mask_weight": 0., "blind_grasps": None}
     if (requested_config.get('pile_sampler',{}).get('mode')=='parallel' and previous_config.get('batch_size')==1 and requested_config.get('batch_size')==8 and previous_config.get('pile_sampler')==requested_config['pile_sampler'] and saved.get('pile_consumed_cursor')==step):
         execution_defaults['batch_size']=1  # recorded boundary migration, not an optimizer reset
@@ -381,6 +381,8 @@ def supervised_batch_losses(
     else:
         noise = policy.model.sample_noise(actions.shape, actions.device)
         flow_time = policy.model.sample_time(batch_size, actions.device)
+        if 'noisy' in batch:
+            flow_time = noisier(flow_time, batch['noisy'])
         if 'noise_of' in batch:
             noise, flow_time = noise[batch['noise_of'].to(noise.device)], flow_time[batch['noise_of'].to(flow_time.device)]
     inputs = (
@@ -473,6 +475,32 @@ def supervised_loss_normalizers(batch, input_entity_mask, device):
     }
 
 
+def picture_side(policy):
+    """What the action part asks of the pictures and the other inputs, and what it makes of their answers: the questions, keys and values of its layers that look only at those."""
+    expert = policy.model.vlm_with_expert
+    every = expert.self_attn_every_n_layers
+    return [p for k, layer in enumerate(expert.lm_expert.layers) if every > 0 and k % every for part in (layer.self_attn.q_proj, layer.self_attn.k_proj, layer.self_attn.v_proj) for p in part.parameters()]
+
+
+def step_apart(optimizer, quick, times):
+    """One step in which ``quick`` learn at ``times`` the rate. The optimizer's own groups, and with them the order of what it saves, stay as they are."""
+    groups, apart = optimizer.param_groups, {id(p) for p in quick}
+    split = [dict(group, params=[p for p in group['params'] if (id(p) in apart) == fast], lr=group['lr'] * (times if fast else 1)) for group in groups for fast in (False, True)]
+    if sum(len(group['params']) for group in split[1::2]) != len(apart):
+        raise ValueError('the optimizer does not hold every weight that is to learn quickly')
+    try:
+        optimizer.param_groups = [group for group in split if group['params']]
+        optimizer.step()
+    finally:
+        optimizer.param_groups = groups
+
+
+def noisier(times, share):
+    """``times`` of the flow, 1 is pure noise, with that ``share`` of each window's draws moved to 0.8 and above: there the noised actions no longer tell how the hand turns."""
+    high = torch.rand(len(times), device=times.device) < share.to(times.device)
+    return torch.where(high, .8 + .199 * torch.rand(len(times), device=times.device), times).to(times.dtype)
+
+
 def supervised_loss_terms(
     outputs, batch, input_entity_mask, device, action_coefficient,
     box_coefficient, offscreen_center_coefficient, normalizers=None, depth=DEPTH,
@@ -482,7 +510,10 @@ def supervised_loss_terms(
     action_mask, taught = valid_steps[:, :, None], taught_joints(batch, valid_steps)
     action_denominator = (taught.sum().clamp_min(1)
                           if normalizers is None else normalizers["action"])
-    action_loss = (action_losses[:, :, :6] * taught).sum() / action_denominator
+    weight = 1. if "roll_weight" not in batch else torch.ones_like(action_losses[:, :, :6])
+    if "roll_weight" in batch:  # More for the roll of some windows; what the other joints and windows count stays as it is.
+        weight[..., ROLL] = batch["roll_weight"].to(weight)
+    action_loss = (action_losses[:, :, :6] * taught * weight).sum() / action_denominator
     # The action vector has more values than the arm has joints. The pretrained weights know that the others
     # are zero. Without this term fine-tuning forgets it, and they drift and disturb the joints while sampling.
     unused = action_losses[:, :, 6:]
@@ -661,6 +692,7 @@ def train(
     image_layers: int | None = None,
     image_rate: float = 1e-5,
     image_warmup: int = 0,
+    picture_path: float = 1.,
     mask_weight: float = 0.,
     mask_to_base: float = 0.,
     mask_rate: float = 5e-4,
@@ -920,7 +952,7 @@ def train(
             "box_to_base": box_to_base, "depth_beta": depth_beta, "depth_weight": depth_weight, "hide_past": hide_past, "corrections": str(corrections) if corrections is not None else None,
             "corrections_batch": corrections_batch, "corrections_weight": corrections_weight, "corrections_groups": corrections_groups,
             "corrections_closing": corrections_closing, "corrections_at_decision": corrections_at_decision, "corrections_turned": corrections_turned, "corrections_newest": corrections_newest, "corrections_reserved": corrections_reserved, "corrections_instead": corrections_instead,
-            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup,
+            "learning_rate_fall": list(learning_rate_fall) if learning_rate_fall is not None else None, "rate_hold": rate_hold, "average_last": average_last, "image_layers": image_layers, "image_rate": image_rate if image_layers is not None else None, "image_warmup": image_warmup, "picture_path": picture_path,
             "mask_weight": mask_weight, "mask_to_base": mask_to_base, "mask_rate": mask_rate if mask_weight else None, "mask_far": mask_far, "mask_to_images": mask_to_images,
             "same_state": str(same_state) if same_state is not None else None,
         },
@@ -1236,7 +1268,10 @@ def train(
         if not math.isfinite(gradient_norm):
             raise FloatingPointError("Non-finite supervised gradients; previous checkpoint preserved")
         if dense_provider is not None: anchor=policy.model.action_out_proj.weight.detach().clone()
-        optimizer.step()
+        if picture_path == 1:
+            optimizer.step()
+        else:
+            step_apart(optimizer, picture_side(policy), picture_path)
         if images is not None:
             image_gradient = images.step(current_lr / learning_rate_fall[0] if learning_rate_fall is not None else 1.)
             images.zero_grad()
@@ -1447,6 +1482,7 @@ def main() -> None:
     parser.add_argument("--panels", nargs="*", default=(), metavar="NAME=FILE", help="Scenes rendered beforehand by scripts/render_panel.py, scored at every validation")
     parser.add_argument("--image-layers", type=int, help="Train the image connector (0) and the last N layers of the image encoder as well; frozen without it")
     parser.add_argument("--rate-hold", type=float, default=0., help="Share of the round in which --learning-rate-fall stays at its first value")
+    parser.add_argument("--picture-path", type=float, default=1., metavar="TIMES", help="How many times the main rate the action part's questions, keys and values for the other inputs learn at")
     parser.add_argument("--image-warmup", type=int, default=0, help="Steps over which their rate rises at the beginning")
     parser.add_argument("--mask-weight", type=float, default=0., help="Also predict which pixels of the picture show the told piece, with this weight in the loss; for training only")
     parser.add_argument("--mask-to-base", type=float, default=0., help="Share of the mask's gradient that trains the action part and the open image parts")
@@ -1587,7 +1623,7 @@ def main() -> None:
         box_to_base=args.box_to_base, depth_beta=args.depth_beta, depth_weight=args.depth_weight, hide_past=args.hide_past, corrections=args.corrections, corrections_batch=args.corrections_batch, corrections_weight=args.corrections_weight, corrections_groups=args.corrections_groups, corrections_closing=args.corrections_closing, corrections_at_decision=args.corrections_at_decision, corrections_turned=args.corrections_turned, corrections_workers=args.corrections_workers, same_state=args.same_state,
         stop_at=args.stop_at, validation_from=args.validation_from, keep_states=tuple(args.keep_states),
         corrections_newest=args.corrections_newest, corrections_reserved=args.corrections_reserved, corrections_instead=args.corrections_instead, learning_rate_fall=tuple(args.learning_rate_fall) if args.learning_rate_fall else None, rate_hold=args.rate_hold, average_last=args.average_last,
-        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, mask_weight=args.mask_weight, mask_to_base=args.mask_to_base, mask_rate=args.mask_rate, mask_far=args.mask_far, mask_to_images=args.mask_to_images, stop_if_worse=args.stop_if_worse,
+        mps_limit_gb=args.mps_limit_gb, renderer_restart_gb=args.renderer_restart_gb, panels=tuple(args.panels), image_layers=args.image_layers, image_rate=args.image_rate, image_warmup=args.image_warmup, picture_path=args.picture_path, mask_weight=args.mask_weight, mask_to_base=args.mask_to_base, mask_rate=args.mask_rate, mask_far=args.mask_far, mask_to_images=args.mask_to_images, stop_if_worse=args.stop_if_worse,
         stop_if_grasps_worse=args.stop_if_grasps_worse, stop_if_unsteady=args.stop_if_unsteady, stop_on_average=args.stop_on_average,
     )
 

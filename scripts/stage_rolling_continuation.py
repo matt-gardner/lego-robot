@@ -182,6 +182,7 @@ def main():
     parser.add_argument('--image-layers', type=int, metavar='N', help='from here on also train the image connector (0) and the last N encoder layers')
     parser.add_argument('--image-rate', type=float, help='their learning rate')
     parser.add_argument('--rate-hold', type=float, metavar='SHARE', help='share of the round before the learning rate begins to fall')
+    parser.add_argument('--picture-path', type=float, metavar='TIMES', help="how many times the main rate the action part's questions, keys and values for the other inputs learn at from here on; 1 without it")
     parser.add_argument('--image-warmup', type=int, metavar='N', help='steps over which it rises')
     parser.add_argument('--mask-weight', type=float, help="also predict the told piece's pixels from here on, with this weight in the loss")
     parser.add_argument('--mask-to-base', type=float, metavar='SHARE', help='share of its gradient that trains the action part and the open image parts')
@@ -281,7 +282,7 @@ def main():
         settings['--corrections-at-decision'] = str(args.corrections_at_decision)
     if args.corrections_turned is not None:
         settings['--corrections-turned'] = str(args.corrections_turned)
-    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--mask-weight': args.mask_weight, '--mask-to-base': args.mask_to_base, '--mask-rate': args.mask_rate, '--mask-far': args.mask_far, '--mask-to-images': args.mask_to_images, '--seen-command': None if args.seen_command is None else json.dumps(asdict(args.seen_command)), '--goal-mask-weight': args.goal_mask_weight, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--corrections-reserved': args.corrections_reserved, '--corrections-instead': args.corrections_instead and json.dumps(args.corrections_instead), '--average-last': args.average_last,
+    settings.update({'--rate-hold': args.rate_hold, '--image-layers': args.image_layers, '--image-rate': args.image_rate, '--image-warmup': args.image_warmup, '--picture-path': args.picture_path, '--mask-weight': args.mask_weight, '--mask-to-base': args.mask_to_base, '--mask-rate': args.mask_rate, '--mask-far': args.mask_far, '--mask-to-images': args.mask_to_images, '--seen-command': None if args.seen_command is None else json.dumps(asdict(args.seen_command)), '--goal-mask-weight': args.goal_mask_weight, '--stop-if-worse': args.stop_if_worse, '--stop-if-grasps-worse': args.stop_if_grasps_worse, '--stop-if-unsteady': args.stop_if_unsteady, '--micro-batch-size': args.micro_batch_size, '--render-workers': args.render_workers, '--corrections-newest': args.corrections_newest, '--corrections-reserved': args.corrections_reserved, '--corrections-instead': args.corrections_instead and json.dumps(args.corrections_instead), '--average-last': args.average_last,
                      '--mps-limit-gb': args.mps_limit_gb, '--renderer-restart-gb': args.renderer_restart_gb})
     if args.panels:
         argv += ['--panels', *args.panels]

@@ -29,6 +29,7 @@ EVALUATION = 'evaluation only'
 COMMANDS = {'grasp': .5, 'place': .2, 'push': .2, 'view': .1}
 LARGEST = 8.  # Most a target may differ from the one applied before it, in the usual spreads of its row. The error is squared, so one far beyond would rule its batch.
 TARGETS = 4  # Most targets of one state in a batch.
+SHUT = -.1  # An order to the jaws below this closes them.
 CLOSING = {'in place': True, 'open beside': False}  # The states of a twin that stand at the same moment with open jaws, and whether the hand is right already.
 HOLDING = {'holds': True, 'moving': True, 'missed': False, 'dropped': False}  # The same after closing or pushing: the piece came along, so go on, or it did not, so try again.
 SETTLED, STAYS = 1e-6, 1e-4  # Metres and parts of a quaternion: what the other pieces of a turned scene may differ, and its target move.
@@ -330,9 +331,11 @@ class CorrectionWindows:
         self.swap = instead['swap'] if isinstance(instead, dict) and 'swap' in instead else None
         # ``scenes``, beside ``swap``: dict(sets, count, lies). ``count`` more scenes in every batch, whose lies differ only in how the piece lies: always one at
         # which the hand is right already and up to ``lies`` - 1 for which it turns. They are drawn in no other way; the rest of the batch is what it is without them.
+        # ``noisy``: the share of these scenes whose noised actions are nearly pure noise, so that the turn can only be read from the picture. ``roll``: how much
+        # more the wrist's roll counts in them until the jaws close.
         self.more = instead.get('scenes') if self.swap is not None else None
         self.used, self.kinds = Counter(), {}
-        if self.more is not None and (set(self.more) != {'sets', 'count', 'lies'} or not self.more['sets'] or set(self.more['sets']) & {reserved, *self.swap['sets']} or self.more['count'] < 1 or not 2 <= self.more['lies'] <= TARGETS):
+        if self.more is not None and (not {'sets', 'count', 'lies'} <= set(self.more) <= {'sets', 'count', 'lies', 'noisy', 'roll'} or not 0 <= self.more.get('noisy', 0) <= 1 or not 1 <= self.more.get('roll', 1) <= 20 or not self.more['sets'] or set(self.more['sets']) & {reserved, *self.swap['sets']} or self.more['count'] < 1 or not 2 <= self.more['lies'] <= TARGETS):
             raise ValueError('scenes need sets of their own, a count, and two lies or more')
         self.lies, self.lies_rng = defaultdict(lambda: ([], [])), np.random.default_rng([seed, 3])  # By scene: the windows at which the hand stays, and those for which it turns.
         if self.swap is not None:
@@ -754,7 +757,19 @@ class CorrectionBatches:
         # Windows of one state get the same noise, so only the target tells their answers apart.
         states = [self.windows.state_of.get(key, key) for key in keys]
         batch['noise_of'] = torch.tensor([states.index(state) for state in states])
+        more = self.windows.more or {}
+        if 'noisy' in more or 'roll' in more:  # How the scenes that differ only in how the piece lies are taught, see ``CorrectionWindows``.
+            scene = [i >= len(keys) - more['count'] * more['lies'] for i in range(len(keys))]
+            batch['noisy'] = torch.tensor([more.get('noisy', 0.) * there for there in scene])
+            batch['roll_weight'] = torch.stack([torch.where(torch.arange(batch['actions'].shape[1]) <= self.closes(key), float(more.get('roll', 1.)), 1.) if there else torch.ones(batch['actions'].shape[1]) for key, there in zip(keys, scene)])
         return batch
+
+    def closes(self, key):
+        """The step of the window at which the jaws are told to close, or its length."""
+        rid, frame = self.snapshot.segments[self.snapshot.data[key][2]][0]['recording_id'], int(key.rsplit(':', 1)[1])
+        trajectory = self.snapshot.view.trajectory(self.snapshot.view.report['recordings'][rid]['trajectory'])
+        shut = np.flatnonzero(np.asarray(trajectory['requested_joint_targets_rad'])[trajectory.observation_ticks[frame:frame + 50], 5] < SHUT)
+        return int(shut[0]) if len(shut) else 50
 
     def close(self):
         self.pool.close()
