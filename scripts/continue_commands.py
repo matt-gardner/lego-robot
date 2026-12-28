@@ -69,8 +69,9 @@ LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --l
 # With --endings: a held piece's height above the table; how far aside half of the hands are carried; goals this near count as right below, the others are this far off;
 # millimetres off its goal that a piece may end at most; metres from the recording's own goal within which moments are taken.
 END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5., 50.), (3., 15.), 3., (5., 16.5, 35.), 4., .06
-# With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; how far that may be when it is out of the hand; from its goal within which opened jaws mean to let it go there; moments of one attempt.
+# With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; how far that may be when it is out of the hand; from its goal within which opened jaws mean to let it go there. Out of the hand it must have moved so far, in metres, to count as another situation.
 PICKED, CAUGHT, OUT_OF_HAND, NEAR_GOAL = .005, .012, .02, .05
+OUT, MOVED = ('lost', 'let go beside'), .010
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -804,13 +805,18 @@ def after_pick(arm, joints, bodies, recording, taken, shown, most):
     chosen['held'].sort(key=lambda k: off[shown[k]] + up[shown[k]])
     if len(carried) > 2:  # Then one from the middle of the carrying: the nearest ones often lie side by side at the very end.
         chosen['held'].insert(1, carried[len(carried) // 2])
-    found, apart = [], lambda k: all(abs(taken[k][0] - taken[j][0]) * DT >= 1. for j, _ in found)
+    found = []
+
+    def apart(k, name):
+        """A second or more from the others, and once the piece is out of the hand not again while it lies where it lay: that would be the same situation."""
+        lies = lambda j: poses[shown[j], :3]
+        return all(abs(taken[k][0] - taken[j][0]) * DT >= 1. and not (name in OUT and other in OUT and np.linalg.norm(lies(k) - lies(j)) < MOVED) for j, other in found)
     for name in chosen:
-        if (first := next((k for k in chosen[name] if apart(k)), None)) is not None:
+        if (first := next((k for k in chosen[name] if apart(k, name)), None)) is not None:
             found.append((first, name))
     for name in ('held', 'lost', 'let go beside', 'not let go'):
         for k in chosen[name]:
-            if len(found) < most and apart(k):
+            if len(found) < most and apart(k, name):
                 found.append((k, name))
     return sorted(found[:most])
 

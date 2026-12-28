@@ -127,6 +127,24 @@ def test_an_attempt_stops_after_the_states_of_this_time(tmp_path, monkeypatch):
     assert driver.is_done(path) and [state['id'] for state in json.loads(path.read_text())['states']] == ['a-1', 'a-2', 'a-3']
 
 
+@pytest.mark.parametrize('rolls, expected', [(0., 1), (.02, 4)])  # A second apart, 15 to 105 frames after the drop.
+def test_a_lost_piece_gives_one_moment_as_long_as_it_does_not_move(rolls, expected):
+    frames = np.arange(180)  # 30 a second: lifted after 1 s, dropped after 2 s, then it lies still or rolls on.
+    bodies = np.tile(np.array([.2, 0., REST, *FLAT]), (180, 1, 1))
+    bodies[30:60, 0, 2] += .03
+    bodies[60:, 0, 1] = .1 + rolls * (frames[60:] - 60) / 30
+    joints = np.zeros((180, 6))
+    joints[:, :3] = [.2, 0., REST]
+    joints[30:60, 2] += .03
+    joints[60:, 2] += .1  # The hand goes on without it, its jaws shut.
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], np.zeros(3)])
+    recording = SimpleNamespace(command=dict(target_index=0, goal_xy=[.2, -.2]), pile=SimpleNamespace(part_bytes=(BRICK,)))
+    shown = np.arange(0, 180, 15)
+    taken = [(int(frame / 30 / driver.DT), None) for frame in shown]
+    found = driver.after_pick(arm, joints, bodies, recording, taken, shown, 5)
+    assert [name for _, name in found].count('lost') == expected
+
+
 def test_moments_near_the_goal_are_held_up_or_set_down_and_let_go(tmp_path):
     poses, joints = np.zeros((6, 2, 7)), np.zeros((6, 6))
     poses[:, 1, 0] = .1, .2, .28, .28, .28, .28
