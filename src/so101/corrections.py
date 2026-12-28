@@ -32,6 +32,7 @@ TARGETS = 4  # Most targets of one state in a batch.
 SHUT = -.1  # An order to the jaws below this closes them.
 CLOSING = {'in place': True, 'open beside': False}  # The states of a twin that stand at the same moment with open jaws, and whether the hand is right already.
 HOLDING = {'holds': True, 'moving': True, 'missed': False, 'dropped': False}  # The same after closing or pushing: the piece came along, so go on, or it did not, so try again.
+ELSEWHERE = .002  # Radians: what the other joints may differ where only the hand was rolled.
 SETTLED, STAYS = 1e-6, 1e-4  # Metres and parts of a quaternion: what the other pieces of a turned scene may differ, and its target move.
 NEEDED = ('attempt', 'decision', 'decision_tick', 'kind')
 
@@ -158,6 +159,21 @@ def turned_difference(first, other):
     return block and block_difference(one.astype(float), two.astype(float), target, block) or ''
 
 
+def hand_difference(first, other):
+    """Why two recordings are not one untouched pile with only the hand rolled differently at the decision, or ''. For heaps, where no piece can be turned."""
+    if any('turned' in t.doc['correction'] or 'turned_hand' not in t.doc['correction'] for t in (first, other)):
+        return 'its scene turns a piece and a hand'
+    if (first.command, first.doc['pile_sha256']) != (other.command, other.doc['pile_sha256']):
+        return 'another command or pile than the others of its turned scene'
+    (here, one), (there, two) = ((frame, t['body_poses_xyz_wxyz'][:frame + 1]) for t in (first, other) for frame in [decision_frame(t)])
+    if one.shape[1:] != two.shape[1:] or np.abs(one[-1] - two[-1]).max() > SETTLED:
+        return 'its pile differs from the others of its turned scene'
+    if any(np.abs(poses[:, first.command['target_index']] - poses[0, first.command['target_index']]).max() > STAYS for poses in (one, two)):
+        return 'its target moves before the decision'
+    apart = np.abs(first['joint_positions_rad'][here] - other['joint_positions_rad'][there])
+    return 'more than the roll of its hand differs from the others of its turned scene' if np.delete(apart, 4).max() > ELSEWHERE else ''
+
+
 def block_difference(one, two, target, block):
     """Why the pieces ``block`` and ``target`` are not one rigid body that was turned about the vertical between the poses ``one`` and ``two`` ([frame, body, 7]), or ''."""
     if any(np.abs(poses[:, block] - poses[:1, block]).max() > STAYS for poses in (one, two)):
@@ -261,13 +277,14 @@ def publish_corrections(root, main, evaluation=False, newest=(), set_weights=Non
         state = (doc.get('correction') or {}).get('same_state')
         if not reason and state and states.setdefault(state['id'], beginning(trajectory)) != beginning(trajectory):
             reason = 'its beginning differs from the others of the same state'
-        turned = ((doc.get('correction') or {}).get('turned') or {}).get('id')
+        hand = ((doc.get('correction') or {}).get('turned_hand') or {}).get('id')
+        turned = ((doc.get('correction') or {}).get('turned') or {}).get('id') or hand
         closing = (doc.get('correction') or {}).get('closing') or {}
         twin, side = twin_of(doc.get('correction') or {})
         if not reason and twin:
             reason = 'a twin cannot also be a turned scene' if turned else twin_difference(scenes.setdefault(twin, trajectory), trajectory)
         if not reason and turned:
-            reason = 'it belongs to a state with several targets and to a turned scene' if state else turned_difference(scenes.setdefault(turned, trajectory), trajectory)
+            reason = 'it belongs to a state with several targets and to a turned scene' if state else (hand_difference if hand else turned_difference)(scenes.setdefault(turned, trajectory), trajectory)
         added = {}
         if not reason:
             frame = decision_frame(trajectory)

@@ -54,6 +54,30 @@ def test_only_the_targets_turn_may_differ(lego_data, changes, reason):  # noqa: 
     assert not skipped if reason is None else reason in next(iter(skipped.values()))
 
 
+def test_a_rolled_hand_over_an_untouched_pile_is_a_scene_too():
+    from types import SimpleNamespace
+
+    from so101.corrections import hand_difference
+
+    def made(roll, elbow=0., piece=0., pile='p', what='turned_hand'):
+        poses, joints = np.zeros((4, 3, 7)), np.zeros((4, 6))
+        poses[:, 1, 0], joints[:, 4], joints[:, 2] = piece, roll, elbow
+        doc = dict(pile_sha256=pile, correction={what: dict(id='s'), 'decision_tick': 3})
+        return SimpleNamespace(doc=doc, command=dict(target_index=0), observation_ticks=np.arange(4), channels=dict(body_poses_xyz_wxyz=poses, joint_positions_rad=joints))
+
+    class Recording:
+        def __init__(self, made):
+            self.__dict__.update(vars(made))
+
+        def __getitem__(self, name):
+            return self.channels[name]
+
+    first = Recording(made(0.))
+    for other, reason in ((made(1.), ''), (made(1., elbow=.01), 'more than the roll'), (made(1., piece=1e-3), 'its pile differs'), (made(1., pile='q'), 'another command or pile'), (made(1., what='turned'), 'a piece and a hand')):
+        found = hand_difference(first, Recording(other))
+        assert reason in found and bool(reason) == bool(found)
+
+
 def test_a_scene_replaces_singles_of_its_command_and_shares_its_noise(lego_data, monkeypatch):  # noqa: F811
     monkeypatch.setattr('so101.corrections.moment_near_goal', lambda trajectory: None)  # These pieces have no shape.
     for name in 'st':
