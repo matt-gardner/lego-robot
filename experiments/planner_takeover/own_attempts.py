@@ -23,10 +23,13 @@ import argparse
 from collections import Counter
 import functools
 import hashlib
+import heapq
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+import threading
 import time
 import types
 
@@ -54,6 +57,8 @@ FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
 EXTRA = os.environ.get('EXTRA') == '1'  # Its "last free" besides the others, for a held-up closing, if no other attempt waits.
 RIGHT = int(os.environ.get('RIGHT', 0))  # So many moments of ``right_already`` besides the others; with ONLY_RIGHT=1 nothing else.
 ONLY_RIGHT = os.environ.get('ONLY_RIGHT') == '1'
+SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
+RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
 
 
 def right_already(arm, recording, motion, ticks, first, not_these, most):
@@ -66,18 +71,28 @@ def right_already(arm, recording, motion, ticks, first, not_these, most):
     known = [k for k, tick in enumerate(ticks) if first <= tick < (len(told) if lifted is None else lifted) and k not in not_these and told[max(0, tick - 1), 5] > grasping.SHUT and not held_up(arm, told, joints, tick)]
     seed = int(hashlib.sha256(motion['requested_joint_targets_rad'].tobytes()).hexdigest()[8:16], 16)
     found = []
-    for k in np.random.default_rng(seed).permutation(known):
-        k = int(k)
-        if len(found) == most:
-            break
-        if any(abs(ticks[k] - ticks[j]) < APART for j in found):
-            continue
-        now = poses[min(len(poses) - 1, int(np.searchsorted(motion['time_s'], ticks[k] * DT - 1e-6)))]
-        if np.linalg.norm(cloud @ planner.rotation(now[target, 3:]).T + now[target, :3] - arm.site(joints[ticks[k]])[:3], axis=1).min() > .07:
-            continue
-        at = judge(now, joints[ticks[k]])
-        if at and at['level'] <= 15 and at['high'] <= 15 and abs(at['turn']) <= 5:
-            found.append(k)
+    def enough(*_):
+        raise TimeoutError
+    before = signal.signal(signal.SIGPROF, enough)
+    signal.setitimer(signal.ITIMER_PROF, SEARCH_S * SLOW)  # Where no grasp fits, one look can take minutes.
+    try:
+        for k in np.random.default_rng(seed).permutation(known):
+            k = int(k)
+            if len(found) == most:
+                break
+            if any(abs(ticks[k] - ticks[j]) < APART for j in found):
+                continue
+            now = poses[min(len(poses) - 1, int(np.searchsorted(motion['time_s'], ticks[k] * DT - 1e-6)))]
+            if np.linalg.norm(cloud @ planner.rotation(now[target, 3:]).T + now[target, :3] - arm.site(joints[ticks[k]])[:3], axis=1).min() > .07:
+                continue
+            at = judge(now, joints[ticks[k]])
+            if at and at['level'] <= 15 and at['high'] <= 15 and abs(at['turn']) <= 5:
+                found.append(k)
+    except TimeoutError:
+        pass
+    finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
+        signal.signal(signal.SIGPROF, before)
     return found
 
 
@@ -162,7 +177,44 @@ def moments(arm, motion, ticks, first, target, command, part):
     others = sorted((k for k in chosen if chosen[k] != 'closing'), key=lambda k: ('missed', 'wandering', 'hover', 'blocked', 'elsewhere').index(chosen[k]))
     turn = int(hashlib.sha256(motion['requested_joint_targets_rad'].tobytes()).hexdigest()[:8], 16) % max(1, len(others))
     kept = [k for k in chosen if chosen[k] == 'closing'] + others[turn:] + others[:turn]
+    if RANKS:  # More of the same kinds later on, 2 s from the others and the hand 10 mm or 10 degrees from where it was at each of them.
+        roll = lambda k: abs(np.degrees(joints[ticks[k], 4]))
+        fresh = lambda k: all(abs(ticks[j] - ticks[k]) >= 2 * APART and (np.linalg.norm(hands[j] - hands[k]) >= .010 or abs(roll(j) - roll(k)) >= 10) for j in chosen)
+        for shut in begins:
+            missed = next((k for k in known if ticks[k] >= shut + GAP), None)
+            if missed is not None and closed[shut:ticks[missed]].all() and missed not in chosen and fresh(missed):
+                chosen[missed] = 'missed'
+                kept.append(missed)
+        for k in known:
+            if ticks[k] - 750 >= first and .015 <= beside[k] <= .060 and .010 <= hands[k][2] - pieces[k][2] <= .070 and not closed[ticks[k] - 750:ticks[k]].any() and fresh(k) \
+                    and max(np.linalg.norm(arm.site(joints[t])[:3] - hands[k]) for t in range(ticks[k] - 750, ticks[k], 50)) < .020:
+                chosen[k] = 'wandering'
+                kept.append(k)
     return {k: chosen[k] for k in kept[:MOST]}
+
+
+def ranked(args, arm, recording, line, motion, ticks, first, rank):
+    """``{decision: name}`` with the one moment of this rank, or nothing. Rank 1 is the first of ``moments`` whose hand is not held up; the others: one of ``right_already``, the rest of ``moments``, "last free" if the
+    closing was held up, and more of ``right_already``. So every attempt can get its first answer before any gets its second, and one that is broken off loses one moment only."""
+    told, joints, target = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), recording.command['target_index']
+    known = moments(arm, motion, ticks, first, target, recording.command['phrase'], recording.pile.part_bytes[target])
+    held = [k for k, name in known.items() if name != 'missed' and held_up(arm, told, joints, ticks[k])] if not HELD else []
+    usual = [(k, name) for k, name in known.items() if k not in held]
+    if rank == 1:
+        args.lost += [dict(moment=known[k], why='held up, not used now') for k in held]
+        return dict(usual[:1])
+    path = args.out / 'chosen' / f"{line['attempt']}.json"
+    if path.exists():
+        rows = json.loads(path.read_text())
+    else:
+        right = [(k, 'right already') for k in right_already(arm, recording, motion, ticks, first, known, 3)]
+        free = [(k, name) for closing in held if known[closing] == 'closing' for k, name in before_held(line, ticks, closing).items() if name == 'last free']
+        rows = right[:1] + usual[1:] + [row for row in free if all(abs(ticks[row[0]] - ticks[k]) >= APART for k, _ in usual + right)] + right[1:]
+        path.parent.mkdir(exist_ok=True)
+        partial = path.with_suffix(f'.{os.getpid()}')
+        partial.write_text(json.dumps(rows))
+        partial.rename(path)
+    return dict(rows[rank - 2:rank - 1])
 
 
 def files(folder, attempt):
@@ -196,8 +248,15 @@ def state_of(args, arm, name, seed, rng):
     told, joints = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float)
     first, ticks = line['outcome']['late_start']['tick'], [tick for tick, _ in taken]
     commands.TRY_S[command], commands.ANSWER_S[command] = LIMITS[command]
-    chosen = moments(arm, motion, ticks, first, target, command, recording.pile.part_bytes[target])
-    if FREE:
+    if RANKS:
+        chosen = ranked(args, arm, recording, line, motion, ticks, first, seed)
+        if not chosen and seed > 1:
+            return
+    else:
+        chosen = moments(arm, motion, ticks, first, target, command, recording.pile.part_bytes[target])
+    if RANKS:
+        pass
+    elif FREE:
         held = next((k for k, name in chosen.items() if name == 'closing' and held_up(arm, told, joints, ticks[k])), None)
         chosen = {} if held is None else before_held(line, ticks, held)
     elif EXTRA and (held := next((k for k, name in chosen.items() if name == 'closing' and held_up(arm, told, joints, ticks[k])), None)) is not None:
@@ -205,7 +264,7 @@ def state_of(args, arm, name, seed, rng):
         if sum(commands.state_file(args, f"{folder.name}/{row['attempt']}", seed).name not in done for row in failed(folder)) <= args.processes:  # Nothing waits but what is under way.
             free = [k for k, name in before_held(line, ticks, held).items() if name == 'last free']
             chosen.update({k: 'last free' for k in free if all(abs(ticks[k] - ticks[j]) >= APART for j in chosen if j != held)})
-    if RIGHT:
+    if RIGHT and not RANKS:
         if ONLY_RIGHT:  # What has a correction already is left alone.
             kept = [state['decision'] for path in folder.parent.glob(f'before-*/states/attempts*-{attempt}-*.json') for state in json.loads(path.read_text())['states'] if any(row.get('saved') for row in state['rows'])]
             chosen = {}
@@ -290,9 +349,12 @@ def count(data, folder):
 
 
 def table(out):
+    seconds = Counter()
+    for path in (out / 'states').glob('*.json'):  # One file an attempt, or one a moment.
+        seconds[path.stem.rpartition('-')[0]] += json.loads(path.read_text()).get('seconds', 0)
     results = [json.loads(path.read_text()) for path in (out / 'states').glob('*.json')]
     rows = [(state, row) for result in results for state in result['states'] for row in state.get('rows', ())]
-    print(len(results), 'attempts,', len(rows), 'moments,', sum(bool(row.get('saved')) for _, row in rows), 'recordings; process seconds per attempt, mean and 50/90/100%', round(float(np.mean([r['seconds'] for r in results] or [0]))), np.percentile([r['seconds'] for r in results] or [0], [50, 90, 100]).round().tolist())
+    print(len(seconds), 'attempts,', len(rows), 'moments,', sum(bool(row.get('saved')) for _, row in rows), 'recordings; process seconds per attempt, mean and 50/90/100%', round(float(np.mean([*seconds.values()] or [0]))), np.percentile([*seconds.values()] or [0], [50, 90, 100]).round().tolist())
     print('errors:', Counter(str(r['error'])[:90] for r in results if 'error' in r).most_common(6))
     print('begun from:', dict(Counter(row[0] for r in results for row in r.get('spent', ()))))
     print('left out:', Counter((m['moment'], m['why']) for r in results for m in r.get('left_moments', ())).most_common())
@@ -343,18 +405,34 @@ def main():
         if of_machine(path):
             path.unlink()
     in_own_process = commands.in_own_process
+    waiting, lock = [], threading.Lock()
 
     def started(job):
+        if RANKS:  # Only now that there is room for it, the most urgent job is taken.
+            with lock:
+                rank, _, name = heapq.heappop(waiting)
+            job = job[0], name, rank
         job[0].own_attempts = args.attempts.resolve()
         return in_own_process(job, own_work)
     commands.in_own_process, commands.write_result = started, patient(commands.write_result)
+
+    def tickets(whole, seed):
+        for number, name in enumerate(arriving(args.attempts)):
+            if not RANKS:
+                yield whole, name, seed
+                continue
+            with lock:
+                for rank in range(1, RANKS + 1):
+                    heapq.heappush(waiting, (rank, number, name))
+            for rank in range(1, RANKS + 1):
+                yield whole, f'ticket-{number}', rank
     if args.watch:
         pool = commands.ThreadPool
 
         class Watching(pool().__class__):
             def imap_unordered(self, function, jobs, chunksize=1):
                 whole, _, seed = jobs[0]
-                return super().imap_unordered(function, ((whole, name, seed) for name in arriving(args.attempts)), chunksize)
+                return super().imap_unordered(function, tickets(whole, seed), chunksize)
         commands.ThreadPool = Watching
     sys.argv = ['continue_commands.py', str(args.data), str(args.out), '--whole', str(listed), '--own-only', '--processes', str(args.processes), *(['--limit', str(args.limit)] if args.limit else [])]
     commands.main()
