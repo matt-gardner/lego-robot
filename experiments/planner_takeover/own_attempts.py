@@ -58,6 +58,7 @@ EXTRA = os.environ.get('EXTRA') == '1'  # Its "last free" besides the others, fo
 RIGHT = int(os.environ.get('RIGHT', 0))  # So many moments of ``right_already`` besides the others; with ONLY_RIGHT=1 nothing else.
 ONLY_RIGHT = os.environ.get('ONLY_RIGHT') == '1'
 SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
+AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was too slow in the round's own corrections.
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
 
 
@@ -264,6 +265,9 @@ def state_of(args, arm, name, seed, rng):
         if sum(commands.state_file(args, f"{folder.name}/{row['attempt']}", seed).name not in done for row in failed(folder)) <= args.processes:  # Nothing waits but what is under way.
             free = [k for k, name in before_held(line, ticks, held).items() if name == 'last free']
             chosen.update({k: 'last free' for k in free if all(abs(ticks[k] - ticks[j]) >= APART for j in chosen if j != held)})
+    if AGAIN:  # Only what ran out of time before.
+        chosen = {state['decision']: state['moment'] for path in folder.parent.glob(f'before-lift*/states/attempts*-{attempt}-*.json') for state in json.loads(path.read_text())['states'] for row in state['rows']
+                  if not row.get('saved') and 'too slow' in str(row.get('left_out') or row.get('why'))}
     if RIGHT and not RANKS:
         if ONLY_RIGHT:  # What has a correction already is left alone.
             kept = [state['decision'] for path in folder.parent.glob(f'before-*/states/attempts*-{attempt}-*.json') for state in json.loads(path.read_text())['states'] if any(row.get('saved') for row in state['rows'])]
