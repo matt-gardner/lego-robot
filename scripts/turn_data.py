@@ -43,6 +43,7 @@ from turned_near_piece import between, closing_way, fitting
 SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; metres free around a turned piece; metres and turn that count as at rest.
 SEEN, TIE = int(os.environ.get('SEEN_PIXELS', 200)), 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
 WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
+MOST_TURN = 62.  # With --two; for more there is often a shorter way to another grip.
 ROLL_SPEED = math.radians(120)
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
 AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
@@ -232,7 +233,7 @@ def group(args, arm, job):
                 if args.three:  # Stay, a middle turn and a large one, either way round; where across and along both fit, over 37 would be a tie.
                     side = draw.choice([-1., 1.])
                     wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
-                    wanted = [wanted[0], side * draw.uniform(18, 37 if both else 75)] if args.two else wanted
+                    wanted = [wanted[0], side * draw.uniform(18, 37 if both else MOST_TURN)] if args.two else wanted
             if args.three:
                 to_go, sign = roll_to_go(arm, scene, target, np.asarray(recorder.q[-1], float))
                 if to_go is None:
@@ -310,7 +311,7 @@ def three_hands(args, arm, job):
             needed = math.degrees(min(ways, key=abs))
             both = any(between(way, min(ways, key=abs)) > math.radians(60) for way in ways)
             wanted = [draw.uniform(-4, 4), side * draw.uniform(28, 37), -side * draw.uniform(28, 37)] if both else [draw.uniform(-4, 4), side * draw.uniform(30, 45), draw.choice([-1., 1.]) * draw.uniform(60, 75)]
-            wanted = [wanted[0], side * draw.uniform(18, 37 if both else 75)] if args.two else wanted
+            wanted = [wanted[0], side * draw.uniform(18, 37 if both else MOST_TURN)] if args.two else wanted
             needed, _ = roll_to_go(arm, scene, target, joints)
             if needed is None:
                 return [dict(result='no grasp fits')]
