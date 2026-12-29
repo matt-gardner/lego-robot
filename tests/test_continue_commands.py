@@ -245,7 +245,7 @@ def test_a_push_that_comes_down_wrong_is_answered_before_it_does():
 
 
 def test_goals_in_different_directions_include_one_that_suits_the_hand():
-    pile, rng, several = scene(), np.random.default_rng(1), 0
+    pile, rng, several, round_it = scene(), np.random.default_rng(1), 0, 0
     turned = lambda a, b: abs((a - b + np.pi) % (2 * np.pi) - np.pi)
     for piece in range(5):
         centre = pile.centre(piece)[:2]
@@ -260,7 +260,10 @@ def test_goals_in_different_directions_include_one_that_suits_the_hand():
                 assert all(turned(a, b) >= np.radians(60) - 1e-6 for a, b in itertools.combinations(ways, 2))
                 assert own is None or goals[0] == own
                 several += 1
-    assert several > 20
+            goals = driver.several_goals(pile, piece, hand, [.2, -.2], rng, 120.)
+            assert not goals or max(driver.off_course(hand, pile.centre(piece), goal) for goal in goals) >= np.radians(120)
+            round_it += bool(goals)
+    assert several > 20 and round_it > 5
 
 
 def test_goals_for_the_end_of_a_place_are_below_the_piece_and_on_both_sides():

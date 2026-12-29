@@ -373,13 +373,20 @@ def stand_mid_stroke(arm, recording, number, rng):
     raise ValueError('no moment from which the hand can be shifted')
 
 
-def several_goals(scene, piece, hand, own, rng):
-    """Goals in clearly different directions for a piece that a hand is about to come down at, with the recording's own if it goes with one that suits the hand."""
+def several_goals(scene, piece, hand, own, rng, round_deg=0.):
+    """Goals in clearly different directions for a piece that a hand is about to come down at, with the recording's own if it goes with one that suits the hand.
+
+    With ``round_deg`` one of them lies at least so far off the direction that suits the hand, which then has to go round the piece; [] if none does.
+    """
     own = [float(v) for v in own] if own is not None and math.dist(own, scene.centre(piece)[:2]) > TO_GO else None
-    return own and continuation.pushes_apart(scene, piece, hand, own, rng) or continuation.pushes_apart(scene, piece, hand, None, rng)
+    for first in (own, None):
+        goals = continuation.pushes_apart(scene, piece, hand, first, rng)
+        if goals and max(off_course(hand, scene.centre(piece), goal) for goal in goals) >= math.radians(round_deg):
+            return goals
+    return []
 
 
-def stand_before_push(arm, recording, rng):
+def stand_before_push(arm, recording, rng, round_deg=0.):
     """An episode of a recorded push from when the hand, before it has touched the piece, is close by it: as recorded, or carried aside so that it is about to come down at another place. ``(trial, late, shift)``."""
     piece, ticks, phases = recording.command['target_index'], recording.observation_ticks, recording['tick_phase']
     first = int(np.flatnonzero(phases == 'push')[0])
@@ -401,7 +408,7 @@ def stand_before_push(arm, recording, rng):
         moved = move_hand(arm, orders, np.array([math.cos(angle) * shift, math.sin(angle) * shift, rng.uniform(*HIGHER_MM)]) / 1e3)
         if moved is None or not CLOSE_BY[0] <= tree.query(blade(arm, np.r_[moved, orders[5]]))[0] <= CLOSE_BY[1]:
             continue
-        if not several_goals(scene, piece, blade(arm, np.r_[moved, orders[5]]), recording.command['goal_xy'], rng):  # Only where some goal suits the hand.
+        if not several_goals(scene, piece, blade(arm, np.r_[moved, orders[5]]), recording.command['goal_xy'], rng, round_deg):  # Only where some goal suits the hand.
             continue
         late['joint_offset'] = [*(moved - orders[:5]).tolist(), 0.]
         return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, shift
@@ -688,7 +695,7 @@ def recorded_state(args, arm, name, seed, rng):
         if args.mid_stroke:
             trial, late, shift, made = stand_mid_stroke(arm, recording, seed, rng)
         elif args.before_push:
-            trial, late, shift = stand_before_push(arm, recording, rng)
+            trial, late, shift = stand_before_push(arm, recording, rng, args.go_round)
         else:
             trial, late, shift = lowered(arm, recording, seed, rng) if args.lowering else ending(arm, recording, seed, rng, args.up_mm) if args.endings else hanging(arm, recording, seed, rng) if args.hanging else stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now, args.low, args.close_goals)
     still = 0
@@ -1099,7 +1106,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             gap = float(np.linalg.norm(scene.clouds[own[1]] - blade(arm, joints), axis=1).min())
             pieces = [i for i in pieces if i == own[1]] if not touched and not pressed and CLOSE_BY[0] <= gap <= CLOSE_BY[1] else []
             for piece in pieces:
-                goals = several_goals(scene, piece, blade(arm, joints), own[2] if own[0] == 'push' else None, rng)
+                goals = several_goals(scene, piece, blade(arm, joints), own[2] if own[0] == 'push' else None, rng, args.go_round)
                 listed = [(len(goals), [('push', piece, goal, 'own' if goal == own[2] else 'opposite goal') for goal in goals])] if goals else []
             pieces = []
         elif args.far:  # On its way: any piece that it is not down beside yet, the recording's own first. From rest the wrist camera sees hardly any, in recordings too.
@@ -1120,6 +1127,8 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             if wanted and room and time.time() - began < STATE_S * args.patience:
                 row = answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice)
                 state['rows'].append(row)
+                if args.before_push and args.around and 'too slow' in str(row.get('why')):
+                    return state  # A pile whose physics is too slow for one goal is so for the others.
                 wanted -= bool(row.get('saved'))
                 room -= bool(row.get('saved')) or choice[3] == 'own'  # The recording's own command takes its place even if it fails.
     return state
@@ -1365,6 +1374,7 @@ def main():
     parser.add_argument('--after-pick', action='store_true', help='with --attempts: failed places, from what went wrong after the piece had been lifted, at most 3 decisions of each')
     parser.add_argument('--before-push', action='store_true', help='with --attempts: failed pushes, from some seconds before the hand first meets the piece at a wrong place, from where it hesitates behind the piece, and from its wrong side. '
                         'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
+    parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
     parser.add_argument('--each-once-first', action='store_true', help='with --live: one state of every attempt before the second of any')
     parser.add_argument('--live', type=Path, help='with --attempts: take attempts as they are written, until this file is there')
     parser.add_argument('--failed-only', action='store_true', help='with --live: nothing from attempts that succeeded')
