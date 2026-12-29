@@ -21,12 +21,14 @@ E = Path('/mnt/data/lego-planner-takeover')
 DISTANCES, REST_LATE = (1.5, 4., 6.), dict(phase='approach', offset_s=.034, occurrence=0)
 
 
-def variants(row, trajectory, why):
+def variants(row, trajectory, why, distances=DISTANCES, given=True):
     phases, told, target = trajectory['tick_phase'], trajectory['requested_joint_targets_rad'][:, 5], row['target']
     closes = int((np.flatnonzero((phases[1:] == 'close') & (phases[:-1] != 'close')) + 1)[row['late']['occurrence']])
     rest, poses = start_tick(trajectory, **REST_LATE), trajectory['body_poses_xyz_wxyz'][:, target].astype(float)
     first = int(np.searchsorted(trajectory['time_s'], .5))
-    wanted = [('1.5', dict(row['late'], offset_s=-1.5)), ('given', row['late']), ('4', dict(row['late'], offset_s=-4.)), ('6', dict(row['late'], offset_s=-6.)), ('rest', REST_LATE)]
+    wanted = [(f'{before:g}', dict(row['late'], offset_s=-before)) for before in distances] + [('rest', REST_LATE)]
+    if given:
+        wanted.insert(1, ('given', row['late']))
     for distance, late in wanted:
         if distance not in ('given', 'rest') and closes + late['offset_s'] / DT < rest + .3 / DT:
             why[distance, 'the recording begins later'] += 1
