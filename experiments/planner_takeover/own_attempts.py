@@ -42,7 +42,7 @@ from from_rest import Judge
 from guard import guard_piles
 from look_first_replan import of_machine, patient, with_engine
 import place_error
-from planner_takeover import advance, at_decision
+from planner_takeover import advance, at_decision, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation, demo_recorder
 from so101 import grasp_continuation as grasping
@@ -258,7 +258,12 @@ def files(folder, attempt):
     with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
         motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s')}
     with np.load(folder / 'decisions' / f'{attempt}.npz', allow_pickle=False) as file:
-        return motion, [(round(float(t) / DT), np.asarray(plan, float)) for t, plan in zip(file['time_s'], file['plan_rad'])]
+        ticks = [round(float(t) / DT) for t in file['time_s']]
+        try:
+            plans = file['plan_rad']
+        except ValueError:  # Attempts of reinforcement learning keep no plans (an array of None): what was ordered from there on stands for them, as far ahead as a plan goes.
+            plans = [at_frames(motion['requested_joint_targets_rad'], tick, 50) for tick in ticks]
+        return motion, [(tick, np.asarray(plan, float)) for tick, plan in zip(ticks, plans)]
 
 
 def failed(folder):
