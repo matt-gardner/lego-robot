@@ -4,7 +4,7 @@
 usage: side_scenes.py DATA OUT --attempts FOLDER [FOLDER ...] --not-piles FILE [--pieces 40 170] [--processes 4] [--seed 1] [--count 400]     goes on where it stopped; OUT/states/NAME.json and OUT/all/trajectories
 
 Two sources, in turns, one scene a pile (a file with two saved answers takes its pile):
-own        a failed attempt of a model (whole grasp, or whole place before the first lift): its last decision before the first closing, up to 10 back, with the jaws open, nothing touched, the told piece still where it lay,
+own        a failed attempt of a model (whole grasp, or whole place before the first lift): its last decision before the first closing, up to 10 back, with the jaws open, nothing touched, the told piece at rest (also where the hand has pushed it),
            and the hand 5 to 35 mm beside the nearest fitting grasp and at most 25 mm over it. One answer goes on from exactly there; the others are the right place and the other side, at the same height.
 recording  a moment on the way down to a recording's own grasp.
 The way to the side is ``across`` the jaws' closing or ``along`` the piece, by turns of a coin, up to 25 degrees off; which side is near is a coin's too. The height is the lowest of HEIGHTS at which arm and fingers are free of all
@@ -126,7 +126,8 @@ def own_moment(args, arm, job):
     touched = lambda tick: next((bool(on) for start, on in reversed(rows) if start <= tick), False)
     for tick in [int(tick) for tick in ticks if first < tick < until][:-BACK - 1:-1]:
         now = min(len(poses) - 1, int(np.searchsorted(times, tick * DT - 1e-6)))
-        if shut[tick - 1] or touched(tick) or np.abs(poses[:now + 1, target] - poses[0, target]).max() > turning.LAIN:
+        before = max(0, now - 3)  # Three camera frames, a tenth of a second.
+        if shut[tick - 1] or touched(tick) or np.abs(poses[before:now + 1, target] - poses[now, target]).max() > turning.LAIN:
             continue
         scene = planner.Scene(recording.pile.part_bytes, poses[now], recording.static_boxes)
         if np.linalg.norm(scene.clouds[target] - arm.site(joints[tick])[:3], axis=1).min() > .06:
