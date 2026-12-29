@@ -259,6 +259,26 @@ def test_a_push_that_comes_down_wrong_is_answered_before_it_does():
     assert 'before a wrong touch' not in names and names.count('hesitates') == 1
 
 
+def test_a_push_goes_on_after_a_stroke_that_fell_short():
+    frames = np.arange(300)
+    x = .2 + .02 * np.clip((frames - 100) / 30, 0, 1) + .02 * np.clip((frames - 200) / 30, 0, 1)  # Two strokes of 20 mm, 60 mm short of the goal.
+    bodies = np.tile(np.array([.2, 0., REST, *FLAT]), (300, 1, 1))
+    bodies[:, 0, 0] = x
+    half = np.ptp(planner.surface_points(BRICK), axis=0)[0] / 2
+    joints = np.zeros((300, 6))
+    joints[:, :3] = np.c_[x - half - .006 - .03 * np.clip((frames - 135) / 20, 0, 1) * np.clip((185 - frames) / 20, 0, 1), np.zeros(300), np.full(300, REST)]
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], 1., 0., 0., 0.])
+    recording = SimpleNamespace(command=dict(target_index=0, goal_xy=[.3, 0.]), pile=SimpleNamespace(part_bytes=(BRICK,)))
+    shown = np.arange(0, 300, 10)
+    taken = [(int(frame / 30 / driver.DT), joints[np.minimum(frame + np.arange(50), 299)]) for frame in shown]
+    found = driver.stroke_moments(arm, joints, bodies, recording, taken, shown, 8)
+    after, at = ([int(shown[k]) for k, name in found if name == kind] for kind in ('after a stroke', 'at the piece'))
+    assert len(after) == 2 and 130 <= after[0] <= 150 and 230 <= after[1] <= 250
+    assert at and all(frame < 100 or 180 <= frame < 200 for frame in at)
+    again = driver.stroke_moments(arm, joints, bodies, recording, taken, shown, 8, used=[k for k, _ in found])
+    assert not {k for k, _ in again} & {k for k, _ in found}
+
+
 def test_goals_in_different_directions_include_one_that_suits_the_hand():
     pile, rng, several, round_it = scene(), np.random.default_rng(1), 0, 0
     turned = lambda a, b: abs((a - b + np.pi) % (2 * np.pi) - np.pi)
