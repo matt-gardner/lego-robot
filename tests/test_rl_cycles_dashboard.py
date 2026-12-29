@@ -52,5 +52,17 @@ def test_a_round_is_shown_from_its_first_try_to_its_log(run):
     json.dumps(rl_page(run.parent), allow_nan=False)
 
 
+def test_how_far_back_the_tries_start(run):
+    began = int(time.time()) - 500
+    late = dict(kind='late', late=dict(phase='close', offset_s=-2.))
+    add(run / 'attempts/attempts.jsonl', dict(kept(f'u1-0-0-{began}', True, 'grasp', 39), recording_id='a', **late), dict(kept(f'u1-0-1-{began}', False, 'grasp', 80), recording_id='a', kind='whole', late=dict(phase='approach', offset_s=.03)),
+        dict(kept(f'u1-1-0-{began}', True, 'grasp', 80), recording_id='unknown', **late))
+    add(run / 'log.jsonl', LOG)
+    assert rl_page(run.parent)['steps'][0]['way'] == {'all': 1., '80 and more': 1.}  # Without the lengths only whole tasks are known.
+    (run / 'rest-seconds.json').write_text('{"a": 4.0}')
+    step, = rl_page(run.parent)['steps']
+    assert step['way'] == {'all': .75, 'under 40': .5, '80 and more': 1.} and step['by_start'] == dict(rest=[0, 1], later=[1, 1])
+
+
 def test_without_any_run_the_older_page_answers(tmp_path):
     assert rl_page(tmp_path) == {'run': None} and newest_rl(tmp_path, time.time()) is None

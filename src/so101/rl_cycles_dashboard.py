@@ -36,7 +36,7 @@ class RunAttempts(EpisodeLogs):
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         return dict(kind='practice', update=update, group=group, each=each, began=began, success=row.get('success'), start=row.get('start'), command=row.get('command'), pieces=row.get('pieces'),
-                    seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
+                    recording=row.get('recording_id'), whole=row.get('kind') == 'whole', late=row.get('late') or {}, seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
 
 
 FINISHED = RunAttempts()
@@ -87,7 +87,33 @@ def _losses(row, source):
     return {part: {name: row.get(f'{part} {name}') for name in LOSSES} for part in ('ordinary', 'corrections')}
 
 
-def _step(row, attempts):
+def _way(attempt, lengths):
+    """How much of the way a try does itself: 0 as the gripper closes, 1 from the beginning of the recording. None if unknown."""
+    if attempt['whole']:
+        return 1.
+    late, length = attempt['late'], lengths.get(attempt['recording'])
+    if late.get('phase') != 'close' or not isinstance(late.get('offset_s'), (int, float)) or not isinstance(length, (int, float)) or length <= 0:
+        return None
+    return min(1., max(0., -late['offset_s'] / length))
+
+
+def _lengths(run):
+    """Seconds from the beginning of each recording until its gripper closes."""
+    try:
+        found = json.loads((run / 'rest-seconds.json').read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _distances(attempts, lengths):
+    known = [(attempt, way) for attempt in attempts if (way := _way(attempt, lengths)) is not None]
+    groups = {'all': known, **{name: [(attempt, way) for attempt, way in known if attempt['pieces'] is not None and low <= attempt['pieces'] < high] for name, low, high in SIZES}}
+    return dict(way={name: sum(way for _, way in rows) / len(rows) for name, rows in groups.items() if rows},
+                by_start={name: count for name, rows in (('rest', [attempt for attempt, way in known if way >= .95]), ('later', [attempt for attempt, way in known if way < .95])) if (count := _shares(rows))})
+
+
+def _step(row, attempts, lengths):
     stages = {stage: 0 for stage in (*STAGES.values(), 'error')}
     for attempt in attempts:
         stages[attempt['stage']] += 1
@@ -98,7 +124,7 @@ def _step(row, attempts):
     known = [value for value in parts.values() if isinstance(value, (int, float))]
     parts['rest'] = max(0., row['update_s'] - sum(known)) if isinstance(row.get('update_s'), (int, float)) else None
     kinds = row.get('kinds') or {}
-    return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
+    return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, **_distances(attempts, lengths), groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
                 verdicts={KINDS[name]: kinds.get(name, 0) for name in KINDS} if kinds else None, change=row.get('change_mean'), outside=row.get('ratio_outside_clip'), learning_rate=row.get('learning_rate'),
                 applied=row.get('applied'), undone=row.get('undone'), tries=1, seconds=row.get('update_s'), play_s=row.get('collect_s'), learn_s=row.get('learn_s'), parts=parts,
                 attempts_an_hour=row.get('attempts_an_hour'), batch=row.get('mean_batch'), gpu_play=row.get('gpu_busy_in_play'), gpu_learn=row.get('gpu_busy_in_learning'),
@@ -112,7 +138,8 @@ def cycles(root, newest, logs=LOGS):
     by_round = {}
     for row in finished:
         by_round.setdefault(row['update'], []).append(row)
-    steps = {row['update']: _step(row, by_round.get(row['update'], [])) for row in _lines(run / 'log.jsonl') if isinstance(row.get('update'), int)}
+    lengths = _lengths(run)
+    steps = {row['update']: _step(row, by_round.get(row['update'], []), lengths) for row in _lines(run / 'log.jsonl') if isinstance(row.get('update'), int)}
     steps = [steps[update] for update in sorted(steps)]
     tests = {row['update']: dict(update=row['update'], counts=row.get('counts') or {}, regular_error=row.get('sft_error')) for row in _lines(run / 'evaluations.jsonl') if 'update' in row}
     done, groups = steps[-1]['update'] if steps else 0, next((step['groups'] for step in reversed(steps) if step['groups']), 16)
