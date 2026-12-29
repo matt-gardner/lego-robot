@@ -22,7 +22,7 @@ for row in marked:
                          **{key: row[key] for key in ('most_up_mm', 'level_mm', 'closes_s')}))
 near = [row for row in rows if row['side_mm'] < 8.5 and row['turn_deg'] < 5]
 print(len(rows), 'in the list;', len(near), 'of them stand within 8.5 mm and 5 degrees of their grasp; most up', sorted(row['most_up_mm'] for row in near))
-barred = json.loads((E / 'other-commands/dagger-7/barred-piles.json').read_text())
+barred = set(json.loads((E / 'other-commands/dagger-7/barred-piles.json').read_text())['barred'])
 guard = set((E / 'other-commands/short-winner/piles.txt').read_text().split())
-print('guard piles', [row['id'] for row in rows if row['id'].split('-')[0] in guard], '; barred', [row['id'] for row in rows if row['id'].split('-')[0] in json.dumps(barred)])
+print('guard piles', [row['id'] for row in rows if row['id'].split('-')[0] in guard], '; barred', [row['id'] for row in rows if row['id'].split('-')[0] in barred])
 Path(sys.argv[2]).write_text(json.dumps(rows, indent=1))
