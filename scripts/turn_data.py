@@ -181,6 +181,8 @@ def answer(args, arm, trial, trajectory, job, name, more):
                went_mm=[round(float(np.linalg.norm(arm.site(seen[min(len(course) - 1, k)])[:3] - hand[:3])) * 1e3, 1) for k in (15, 30, len(course) - 1)])
     if args.sinking and row['hand_above_mm'] >= 25 and row['went_mm'][0] < 4 and not (row['went_mm'][0] >= 2 and row['closes_after_s'] <= 1.6):  # A large turn low above the piece takes the first half second even at full speed.
         return dict(row, result='hardly comes nearer in the first half second')
+    if args.alone and abs(row['rolls_deg']) > 4:
+        return dict(row, result='does not stay')
     if args.three and args.small and abs(row['rolls_deg'] - more['wanted']) > 4:
         return dict(row, result='not the small turn that was meant')
     if args.three and args.two:  # As it is counted afterwards: what is meant to stay turns the roll at most 8 degrees, the other at least 15.
@@ -332,6 +334,8 @@ def three_hands(args, arm, job):
             wanted = [wanted[0], side * draw.uniform(18, 37 if both else MOST_TURN)] if args.two else wanted
             if args.small:  # A hand that is nearly right: a little to turn one way, as much the other way, or nothing.
                 wanted = [side * draw.uniform(*SMALL), -side * draw.uniform(*SMALL), draw.uniform(-3, 3)]
+            if args.alone:
+                wanted = [draw.uniform(-3, 3)]
             needed, _ = roll_to_go(arm, scene, target, joints)
             if needed is None:
                 return [dict(result='no grasp fits')]
@@ -374,10 +378,10 @@ def is_another(scene, target, taken):
     return all(np.abs(size(target) - size(i)).max() > ALIKE and np.linalg.norm(scene.centre(target) - scene.centre(i)) >= APART for i in taken)
 
 
-def scenes_of(out, pile):
-    """The pieces of ``pile`` that have a whole scene in ``out`` already."""
+def scenes_of(out, pile, least=2):
+    """The pieces of ``pile`` that have a whole scene, ``least`` answers, in ``out`` already."""
     jobs = [json.loads(path.read_text()) for path in (out / 'states').glob(f'{pile}-*.json')]
-    return [int(job['target']) for job in jobs if sum(bool(row.get('saved')) for row in job['rows']) >= 2]
+    return [int(job['target']) for job in jobs if sum(bool(row.get('saved')) for row in job['rows']) >= least]
 
 
 def any_piece(args, arm, job):
@@ -391,6 +395,9 @@ def any_piece(args, arm, job):
         joints, poses, time_s = trajectory['joint_positions_rad'], trajectory['body_poses_xyz_wxyz'].astype(float), trajectory['time_s']
         begins, first = start_tick(trajectory, 'approach') + 300, None
     ticks, moved = np.rint(time_s / DT).astype(int), np.abs(poses - poses[:1]).max((1, 2)) > 2e-4
+    if args.hands_three:  # Nothing is turned at the start, so others may settle; large heaps nearly always do. Only the told piece must lie where it lay.
+        target = trajectory.command['target_index']
+        moved = np.linalg.norm(poses[:, target, :3] - poses[0, target, :3], axis=1) > .001
     last = int(np.argmax(moved)) if moved.any() else len(ticks)
     frames, scene = np.flatnonzero((ticks > begins) & (np.arange(len(ticks)) < last - 2)), planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes)
     pile, used = job['recording'].split('/')[0], set(map(tuple, json.loads(args.used.read_text()))) if args.used else set()
@@ -471,7 +478,7 @@ def check(job):
     args, job = job
     began, path = time.time(), args.out / 'states' / f"{job['name']}.json"
     pile = job['recording'].split('/')[0]
-    if args.three and not args.more_pieces and len(scenes_of(args.out, pile)) >= (args.further_pieces or 1):
+    if args.three and not args.more_pieces and len(scenes_of(args.out, pile, 1 if args.alone else 2)) >= (args.further_pieces or 1):
         return job['name'], ['this pile has its scene'], 0  # Nothing is written, so that another run may still take it.
     try:
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
@@ -557,6 +564,7 @@ def main():
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--sinking', action='store_true', help='answers turn while they go down (grasp_continuation.Sinking) instead of turning at their height first')
+    parser.add_argument('--alone', action='store_true', help='with --hands-three, not with --two: only a hand that stands right already, one a pile')
     parser.add_argument('--small', action='store_true', help='with --hands-three, not with --two: the hand has to turn by 6 to 14 degrees, by as much the other way, or not at all')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')

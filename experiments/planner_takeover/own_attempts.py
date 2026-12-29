@@ -321,9 +321,18 @@ def state_of(args, arm, name, seed, rng):
 GOES = dict(up=False, right=None)
 
 
+class SinkingPlace(command_continuation.Place):
+    """A place whose grasp is reached as by ``grasp_continuation.Sinking``."""
+
+    straight_from, heights = grasping.Sinking.straight_from, grasping.Sinking.heights
+
+
+MAKES = dict(place=SinkingPlace, grasp=grasping.Sinking) if os.environ.get('SINK') else dict(place=command_continuation.Place, grasp=grasping.Early)  # SINK=1: a hand that hovers turns while it goes down.
+
+
 def goings(command, begin, **state):
     if GOES['right'] is not None:  # To the grasp nearest to the hand, not to where the policy was heading; it may close where it stands.
-        make = command_continuation.Place if command == 'place' else grasping.Early
+        make = MAKES['place' if command == 'place' else 'grasp']
         return ((report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going)
                 for report, going in grasping.corrections(begin, GOES['right'], 2, False, False, 3, make=make))
     displaced_hands.OFF['now'] = True

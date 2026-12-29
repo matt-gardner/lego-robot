@@ -387,7 +387,7 @@ class Continuation:
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
 
     near, ramps = NEAR, QUICK
-    low, heights = LOW, HEIGHTS  # From how high above the piece it goes straight, and where that way may bend.
+    straight_from, heights = LOW, HEIGHTS  # From how high above the piece it goes straight, and where that way may bend.
 
     def __init__(self, trial, toward, pressed=False):
         """``pressed``: both jaws press on the piece. The trial cannot tell, as a kept state does not include the last contact forces."""
@@ -693,7 +693,7 @@ class Sinking(Early):
     each new plan turns again and puts off the way down.
     """
 
-    low, heights = .06, (.01, .02, .03, .05)
+    straight_from, heights = .06, (.01, .02, .03, .05)
 
 
 def is_stuck(recorder, arm):
@@ -780,7 +780,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     kinds = ['carry on'] if pressed or closing and first.surrounds() or first.closes() or first.in_place() else []
     if first.touches:
         kinds += ['small move', 'back up']
-    elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points(), first.low):
+    elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points(), first.straight_from):
         kinds += ['straight', 'small move', 'back up']
     else:
         kinds.append('as recorded')  # Nothing else: like states must get like answers.
