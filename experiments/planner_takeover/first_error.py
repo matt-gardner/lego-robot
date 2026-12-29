@@ -24,6 +24,7 @@ import traceback
 import place_error
 import numpy as np
 
+from crowded import neighbour_touch
 from from_rest import Judge
 from own_attempts import held_up, lift_tick
 from so101 import arm_planner as planner
@@ -80,8 +81,13 @@ def study(job):
     if job['quick']:  # First with the piece in view, two later, the best seen plan that shuts, the last three; without a closing also every third.
         sees = [n for n, pixels in enumerate(seen) if pixels >= PIXELS]
         judged = {*sees[:1], *(n + 2 for n in sees[:1] if n + 2 < len(known)), *range(max(0, len(known) - 3), len(known)), *sorted((n for n in sees if shuts[n] is not None), key=lambda n: -seen[n])[:1], *(() if begins else range(0, len(known), 3))}
+        begun = neighbour_touch(line['outcome']['touches']['rows'], target, first, until, .25 / DT)
+        judged |= {n for n in range(len(known)) if begun is not None and ticks[known[n]] <= begun and (n + 2 >= len(known) or ticks[known[n + 2]] > begun)}  # The last two before a neighbour is touched for long.
+    def close_by(tick, q):
+        now = poses[frame(tick)]
+        return bool(np.linalg.norm(surface @ planner.rotation(now[target, 3:]).T + now[target, :3] - arm.site(q)[:3], axis=1).min() <= .07)
     for n, (k, pixels, row) in enumerate(zip(known, seen, shuts)):
-        looks.append(dict(k=k, s=round((ticks[k] - first) * DT, 2), pixels=int(pixels) // 4, judged=n in judged, shuts=None if row is None else int(row), hand=against(ticks[k], joints[ticks[k]]) if n in judged else None, aim=against(ticks[k], ways[k][-1 if row is None else row]) if n in judged else None, roll_to=round(float(np.degrees(ways[k][-1 if row is None else row, 4])), 1), roll=round(float(np.degrees(joints[ticks[k], 4])), 1),
+        looks.append(dict(k=k, s=round((ticks[k] - first) * DT, 2), pixels=int(pixels) // 4, judged=n in judged, near=close_by(ticks[k], joints[ticks[k]]), shuts=None if row is None else int(row), hand=against(ticks[k], joints[ticks[k]]) if n in judged else None, aim=against(ticks[k], ways[k][-1 if row is None else row]) if n in judged else None, roll_to=round(float(np.degrees(ways[k][-1 if row is None else row, 4])), 1), roll=round(float(np.degrees(joints[ticks[k], 4])), 1),
                           held=held_up(arm, told, joints, ticks[k])))
     where = poses[:, target, :3]
     lifted = lift_tick(motion, part, target)

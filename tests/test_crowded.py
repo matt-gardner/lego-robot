@@ -11,7 +11,7 @@ RIGHT, WRONG = dict(level=1., high=1., turn=2., away=2.), dict(level=1., high=1.
 
 
 def look(s, hand=RIGHT, aim=RIGHT, pixels=400):
-    return dict(s=s, hand=hand, aim=aim, pixels=pixels, held=False)
+    return dict(s=s, hand=hand, aim=aim, pixels=pixels, held=False, near=True)
 
 
 def row(looks, close=RIGHT, first_close=1.5, **more):

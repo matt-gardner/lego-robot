@@ -1,6 +1,6 @@
 """Why grasps fail in crowded piles: the first thing in time that goes wrong in every failed attempt, 80 pieces and more against fewer. usage: crowded.py NAME=ROWS.jsonl=ATTEMPTS_FOLDER [...] [--touch 0.25] [--level 4] [--turn 10] [--high 4]
 
-ROWS are first_error.py's, every decision measured (not --quick); training plays only. Whole grasps, and whole places up to the first closing. Limits fixed on 29 Dec before any row was seen. In the order of time:
+ROWS are first_error.py's, with --quick; training plays only. Whole grasps, and whole places up to the first closing. Limits fixed on 29 Dec before any row was seen. In the order of time:
 hidden      from when the hand is within 70 mm of the piece until it touches a neighbour, closes or ends, no decision shows 150 pixels (320x240) of it
 touch       before the first closing the hand touches another piece (not the table) for --touch s without a break. ``aim`` of the last plan before it: outside --level mm or --turn degrees of the nearest fitting grasp
             (touch, aim wrong) or inside (touch, aim right: only the way there was wrong)
@@ -60,7 +60,7 @@ def study(row, line, first, args):
     looks = row['looks']
     end = first + round((row['first_close'] if row['first_close'] is not None else row['length']) / DT)
     touch = neighbour_touch(touches, target, first, end, args.touch / DT)
-    arrived = next((look['s'] for look in looks if look['hand']), None)
+    arrived = next((look['s'] for look in looks if look['near']), None)
     until = (touch - first) * DT if touch is not None else (end - first) * DT
     near = [look for look in looks if arrived is not None and arrived <= look['s'] <= max(until, arrived)]
     hidden = bool(near) and all(look['pixels'] < PIXELS for look in near)
