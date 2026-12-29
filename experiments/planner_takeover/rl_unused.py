@@ -10,7 +10,7 @@ from pathlib import Path
 
 from new_starts import USE
 from rl_distances import variants
-from rl_starts import forbidden
+from rl_starts import ask_only, forbidden
 from rl_tasks import size
 from so101.trajectory_data import load_trajectory
 
@@ -36,6 +36,9 @@ for state in sorted((args.runs / 'states').glob('*.json')):
         run = Path(made['saved'])
         pile, doc = run.parent.name, json.loads((run / 'trajectory.json').read_bytes())
         if (pile, made['target']) in taken:
+            continue
+        if ask_only(pile):  # Practising there would teach.
+            why['left out: ask-only pile'] += 1
             continue
         assert doc['correction'] == dict(use=USE) and pile not in bad and doc['pile_sha256'] not in hashes and doc['success'], run
         assert not any((args.data / 'trajectories' / pile).glob('traj_*')), f'{pile} has ordinary recordings'
