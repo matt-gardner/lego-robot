@@ -348,7 +348,7 @@ class Play:
             state = self.physics('again')
         else:
             state = self.physics('begin', chosen['command'], chosen['target'], chosen['goal'])
-        self.state, self.stopping = state, False
+        self.state, self.stopping, self.newest = state, False, None
         play = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
         self.emit('begin', play=play, state=self._short(state), model=chosen['model'])
         self.runner = threading.Thread(target=self._run, args=(play, chosen['model']), daemon=True)

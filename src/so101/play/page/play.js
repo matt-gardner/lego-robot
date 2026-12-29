@@ -80,7 +80,11 @@ async function open() {
     await setScene(all.scene, all.state.bodies);
     running = all.state.running;
     begin(all.state);
-    if (all.picture && !running) showPicture(all.picture, "What the robot sees now");
+    film.live = running;  // A page opened during a try follows it from here on.
+    if (all.picture) {
+      if (running) film.pictures.push(all.picture);
+      showPicture(all.picture, running ? "What the robot sees" : "What the robot sees now");
+    }
   } else act("pile", {fewest: 15, most: 30});
   show();
 }
