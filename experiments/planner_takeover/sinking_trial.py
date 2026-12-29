@@ -45,6 +45,9 @@ def main():
     parser.add_argument('--scenes', type=int, default=12)
     parser.add_argument('--above', type=float, nargs=2, default=(25., 60.))
     parser.add_argument('--processes', type=int, default=1)
+    parser.add_argument('--lists', type=Path, nargs='*', help='only scenes with a rolled hand in these published lists')
+    parser.add_argument('--first', type=Path, help='little_way.py\'s file: the scenes it names come first')
+    parser.add_argument('--not-in', type=Path, help='a STATES_DIR of this script whose scenes are done already')
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
     args.three = args.two = args.sinking = True
@@ -58,7 +61,17 @@ def main():
         rows = [row for row in doc['rows'] if row.get('saved')]
         if all('rolls_deg' in row for row in rows) and any(abs(row['rolls_deg']) >= 15 and args.above[0] <= row['hand_above_mm'] <= args.above[1] for row in rows) and any(abs(row['rolls_deg']) <= 8 for row in rows):
             fits.append(path)
-    chosen = [fits[k] for k in np.random.default_rng(args.seed).permutation(len(fits))[:args.scenes]]
+    if args.lists:
+        named = {scene['scene'] for path in args.lists for scene in json.loads(path.read_text())['scenes'] if scene['recordings'][0]['turned'] == 'hand'}
+        fits = [path for path in fits if path.stem in named]
+    if args.not_in:
+        fits = [path for path in fits if not (args.not_in / path.name).exists()]
+    chosen = [fits[k] for k in np.random.default_rng(args.seed).permutation(len(fits))]
+    if args.first:
+        first = set(json.loads(args.first.read_text())['scenes'])
+        chosen.sort(key=lambda path: path.stem not in first)
+        print(sum(path.stem in first for path in chosen), 'of them first', flush=True)
+    chosen = chosen[:args.scenes]
     print(len(fits), 'scenes fit,', len(chosen), 'taken', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=1) as pool:
         for done in pool.imap_unordered(redo, [(args, path) for path in chosen]):

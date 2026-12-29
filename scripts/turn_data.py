@@ -179,6 +179,8 @@ def answer(args, arm, trial, trajectory, job, name, more):
     at = lambda s: round(math.degrees(course[min(len(course) - 1, round(s * 30))]), 1)
     row.update(turns_deg=at(99), rolls_deg=round(math.degrees(float(seen[len(course) - 1][4]) - rolled), 1), after_half_s=at(.5), after_one_s=at(1.), closes_after_s=round(len(course) / 30, 2), kind=last['kind'],
                went_mm=[round(float(np.linalg.norm(arm.site(seen[min(len(course) - 1, k)])[:3] - hand[:3])) * 1e3, 1) for k in (15, 30, len(course) - 1)])
+    if args.sinking and row['hand_above_mm'] >= 25 and row['went_mm'][0] < 4:
+        return dict(row, result='hardly comes nearer in the first half second')
     if args.three and args.small and abs(row['rolls_deg'] - more['wanted']) > 4:
         return dict(row, result='not the small turn that was meant')
     if args.three and args.two:  # As it is counted afterwards: what is meant to stay turns the roll at most 8 degrees, the other at least 15.
