@@ -120,6 +120,8 @@ def fresh_pile(job):
             rows.append(dict(result='works' if row.get('success') else 'no plan' if 'target' not in row else str(row['outcome'].get('failure') or 'not lifted')[:80], target=row.get('target'), pieces=row.get('pieces'), refused=row.get('refused')))
             used |= {row['target']} if 'target' in row else set()
             if row.get('success'):
+                path_of = Path(row['folder']) / 'trajectory.json'
+                path_of.write_text(json.dumps(dict(json.loads(path_of.read_bytes()), sft_exclusion=USE), indent=1))  # Training sets leave out what has an exclusion.
                 _, trial = at_start(arm, load_trajectory(Path(row['folder']), piles=args.data / 'piles', robots=args.data / 'robot'), row['target'])
                 scene, pixels = seen(arm, trial)
                 rows[-1].update(saved=row['folder'], pixels=int(pixels[row['target']]), covered=int(planner.covered(scene, row['target'])))
