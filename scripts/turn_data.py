@@ -44,6 +44,7 @@ SQUARE, ROOM, STILL = .85, .0015, (.0005, math.radians(1))  # Width to length; m
 SEEN, TIE = int(os.environ.get('SEEN_PIXELS', 200)), 15.  # Pixels of the piece in the wrist picture; degrees by which the best turn must be shorter than the best one the other way round.
 WANTED = dict(one=(-67., -22., 22., 67.), both=(-33., -17., 17., 33.))  # Degrees still to turn; ``both``: pieces that can be gripped across and along, where 45 would be a tie.
 MOST_TURN = 62.  # With --two; for more there is often a shorter way to another grip.
+LAIN = 1e-4  # Metres and parts of a quaternion: the told piece may not move more before the decision, or the training build refuses the answer (so101/corrections.py, STAYS).
 SMALL = 6., 14.  # With --small.
 INSIDE = .8  # Share of the piece that must lie inside the wrist picture, with --three: cut off by its edge the lie cannot be read.
 ROLL_SPEED = math.radians(120)
@@ -391,7 +392,7 @@ def near_own_grasp(args, arm, job, rng, trajectory, joints, poses, ticks, first)
         told = file['requested_joint_targets_rad']
     shut = np.flatnonzero(told[first:, 5] < continuation.SHUT)
     until = first + int(shut[0]) if len(shut) else len(told)
-    rests = np.linalg.norm(poses[:, target, :3] - poses[0, target, :3], axis=1) < .001
+    rests = np.maximum.accumulate(np.abs(poses[:, target] - poses[:1, target]).max(1)) <= LAIN
     hands = np.array([arm.site(q)[:3] for q in joints])
     middle = planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes).centre(target)
     frames = np.flatnonzero((ticks > first + 100) & (ticks < until - 12) & rests & (np.linalg.norm(hands - middle, axis=1) < args.from_mm[1] / 1e3 + .06))
@@ -417,7 +418,7 @@ def any_piece(args, arm, job):
     ticks, moved = np.rint(time_s / DT).astype(int), np.abs(poses - poses[:1]).max((1, 2)) > 2e-4
     if args.hands_three:  # Nothing is turned at the start, so others may settle; large heaps nearly always do. Only the told piece must lie where it lay.
         target = trajectory.command['target_index']
-        moved = np.linalg.norm(poses[:, target, :3] - poses[0, target, :3], axis=1) > .001
+        moved = np.abs(poses[:, target] - poses[:1, target]).max(1) > LAIN
     last = int(np.argmax(moved)) if moved.any() else len(ticks)
     frames, scene = np.flatnonzero((ticks > begins) & (np.arange(len(ticks)) < last - 2)), planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes)
     pile, used = job['recording'].split('/')[0], set(map(tuple, json.loads(args.used.read_text()))) if args.used else set()
