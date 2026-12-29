@@ -219,6 +219,12 @@ def test_goals_all_round_a_piece_lie_on_opposite_sides():
     assert found[2] + found[3] > 10 and not found[1]
 
 
+def test_neighbours_are_the_pieces_within_reach_of_a_piece():
+    cloud = np.random.default_rng(1).uniform(-.004, .004, (50, 3))
+    pile = SimpleNamespace(clouds=[cloud + [x, 0., 0.] for x in (0., .013, -.030, .2)])
+    assert driver.neighbours(pile, 0, .010) == [1] and driver.neighbours(pile, 0, .025) == [1, 2] and driver.neighbours(pile, 3, .1) == []
+
+
 def pushed(lands, waits=False):
     """A failed push along x of a brick at (.2, 0): the hand comes down at ``lands`` within 2 s, 4 s after the beginning; then it stands there."""
     frames = np.arange(300)

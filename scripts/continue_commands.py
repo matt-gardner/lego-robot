@@ -677,6 +677,12 @@ def hangs(arm, joints, bodies, recording, frames):
     return found
 
 
+def neighbours(scene, piece, within):
+    """The other pieces that have a point ``within`` so many metres of ``piece``."""
+    tree = cKDTree(scene.clouds[piece])
+    return [i for i, cloud in enumerate(scene.clouds) if i != piece and tree.query(cloud, distance_upper_bound=within)[0].min() <= within]
+
+
 def goals_around(scene, piece, own, number, rng):
     """``[(goal, how it differs)]`` for a piece on its way down: its own where that is near enough, then others, all evenly around it."""
     centre, height = planner.box_centre(scene.clouds[piece])[:2], (scene.clouds[piece][:, 2].min() - planner.TABLE_Z) * 1e3
@@ -1190,6 +1196,8 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
         elif args.far:  # On its way: any piece that it is not down beside yet, the recording's own first. From rest the wrist camera sees hardly any, in recordings too.
             unseen = pixels[own[1]] < LEAST_PIXELS
             pieces = sorted((i for i in pieces if (unseen or pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
+            if args.crowded:
+                pieces = [i for i in pieces if len(neighbours(scene, i, args.crowded / 1e3)) > 1]
         else:  # Down beside a piece, which is the wrong side for at least one of the goals.
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
@@ -1453,6 +1461,7 @@ def main():
     parser.add_argument('--before-push', action='store_true', help='with --attempts: failed pushes, from some seconds before the hand first meets the piece at a wrong place, from where it hesitates behind the piece, and from its wrong side. '
                         'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
     parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
+    parser.add_argument('--crowded', type=float, default=0., metavar='MM', help='with --around and --far: only pieces with two others or more this close')
     parser.add_argument('--above', action='store_true', help='the hand stands still straight above a piece: it is asked to grasp it and to push it to two opposite sides')
     parser.add_argument('--one-push', action='store_true', help='with --above: also pieces with room for a push to one side only')
     parser.add_argument('--grasp-too', action='store_true', help='with --remake: from every state with two pushes or more also a grasp of the same piece, and nothing else')
@@ -1503,6 +1512,8 @@ def main():
     if args.above and (args.before_push or args.around or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or args.whole
                        or args.own_only or set(args.from_commands) - {'grasp', 'place'} or set(args.commands) != {'grasp', 'push'}):
         parser.error('--above needs --commands grasp push, --from-commands grasp and/or place, and recordings')
+    if args.crowded and not (args.around and args.far):
+        parser.error('--crowded belongs to --around --far')
     if args.one_push and not args.above:
         parser.error('--one-push belongs to --above')
     if args.grasp_too and (not args.remake or args.only):
