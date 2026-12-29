@@ -76,7 +76,7 @@ def row_of(folder, data, hashes, rng, own_until_close_s=None):
     first = int(np.searchsorted(trajectory['time_s'], .5))
     if np.abs(poses[now, :3] - poses[first, :3]).max() > REST:
         return 'piece moved'
-    return dict(command=doc['command']['phrase'], trajectory=f'{folder.parent.name}/{folder.name}', recording_id=doc['recording_id'], pieces=len(trajectory.parts), target=target, goal=doc['command'].get('goal_xy'), use='training', kind='late', test_kind='late', late=late,
+    return dict(command=doc['command']['phrase'], trajectory=f'{folder.parent.name}/{folder.name}', recording_id=doc['recording_id'], pieces=len(trajectory.parts), target=target, goal=trajectory.command.get('goal_xy'), use='training', kind='late', test_kind='late', late=late,
                 folder=str(folder), open_rad=round(float(told[tick - 1]), 3))
 
 

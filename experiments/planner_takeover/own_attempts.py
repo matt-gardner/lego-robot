@@ -286,7 +286,8 @@ def state_of(args, arm, name, seed, rng):
     command, target = recording.command['phrase'], recording.command['target_index']
     if line.get('target', target) != target or line['command'] != command:
         raise ValueError('another piece or command than the recording asks for')
-    if line.get('goal') is not None and np.abs(np.asarray(line['goal'], float) - np.asarray(recording.command['goal_xy'], float)).max() > 1e-6:
+    asked = [recording.command.get('goal_xy'), json.loads((args.data / 'trajectories' / line['trajectory'] / 'trajectory.json').read_bytes())['command'].get('goal_xy')]  # As converted on loading, and as the file has it: some lists of starts for reinforcement learning gave that one.
+    if line.get('goal') is not None and min(np.abs(np.asarray(line['goal'], float) - np.asarray(goal, float)).max() for goal in asked) > 1e-6:
         raise ValueError('another goal than the recording asks for')
     told, joints = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float)
     first, ticks = line['outcome']['late_start']['tick'], [tick for tick, _ in taken]
