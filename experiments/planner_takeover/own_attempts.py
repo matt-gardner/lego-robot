@@ -51,7 +51,7 @@ from so101.policy_trial import PolicyTrial
 
 OVER, BESIDE, PIXELS, GAP, APART, MOST, LIFTED = .025, .04, 600, 250, 500, int(os.environ.get('MOMENTS', 3)), .005
 UNDER, STILL = .004, .0005
-HELD = os.environ.get('HELD') == '1'  # Whether held-up hands are corrected at all; training does not use them for now, because they do not close where all other hands would.
+HELD, HELD_ONLY = os.environ.get('HELD') in ('1', 'only'), os.environ.get('HELD') == 'only'  # Whether held-up hands are corrected at all; training does not use them for now, because they do not close where all other hands would. only: with RANKS, just the moments left out as held up otherwise.
 SLOW = float(os.environ.get('SLOW', 1))  # Processors at low priority (nice 10 and more) do about a third of the work in the same processor time; 3 makes up for it.
 LIMITS = dict(grasp=(90. * SLOW, 180. * SLOW), place=(110. * SLOW, 220. * SLOW))  # Processor's seconds for one way tried, and for all ways of a moment.
 FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
@@ -168,7 +168,7 @@ def moments(arm, motion, ticks, first, target, command, part):
                     and max(np.linalg.norm(arm.site(joints[t])[:3] - hands[k]) for t in range(ticks[k] - 750, ticks[k], 50)) < .020), None)
     if lingers is not None:
         chosen[lingers] = 'wandering'
-    if HELD and (stuck := next((k for k in known if apart(k) and not closed[ticks[k] - 1] and held_up(arm, told, joints, ticks[k])), None)) is not None:
+    if HELD and not HELD_ONLY and (stuck := next((k for k in known if apart(k) and not closed[ticks[k] - 1] and held_up(arm, told, joints, ticks[k])), None)) is not None:
         chosen[stuck] = 'blocked'
     if lingers is None and end is not None:
         low = arm.site(joints[begins[0]])[2] if begins else hands[end][2]
@@ -202,6 +202,9 @@ def ranked(args, arm, recording, line, motion, ticks, first, rank):
     closing was held up, and more of ``right_already``. So every attempt can get its first answer before any gets its second, and one that is broken off loses one moment only."""
     told, joints, target = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), recording.command['target_index']
     known = moments(arm, motion, ticks, first, target, recording.command['phrase'], recording.pile.part_bytes[target])
+    if HELD_ONLY:
+        stuck = [(k, name) for k, name in known.items() if name != 'missed' and held_up(arm, told, joints, ticks[k])]
+        return dict(sorted(stuck, key=lambda row: row[1] != 'closing')[rank - 1:rank])
     held = [k for k, name in known.items() if name != 'missed' and held_up(arm, told, joints, ticks[k])] if not HELD else []
     usual = [(k, name) for k, name in known.items() if k not in held]
     if rank == 1:
@@ -307,7 +310,7 @@ def state_of(args, arm, name, seed, rng):
         pixels, touched = int(planner.WristViewAside(arm, scene).seen(joints[tick], poses)[target]), set(grasping.arm_touches(world))
         up = bool(touched) and held_up(arm, told, joints, tick) and moment != 'missed'
         beside = float(np.linalg.norm(arm.site(joints[tick])[:2] - scene.centre(target)[:2]))
-        note = dict(moment=moment, command=command, beside_mm=round(beside * 1e3), pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
+        note = dict(moment=moment, command=command, beside_mm=round(beside * 1e3), pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), contacts=sorted({(str(link), int(body) - 1) for link, body, *_ in world.current_arm_contacts()}), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
         why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else 'held up, not used now' if up and not HELD else 'touches something after all' if moment in ('before touching', 'last free') and touched else None
         if why:
             args.lost.append(dict(note, why=why))
