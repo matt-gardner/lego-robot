@@ -121,7 +121,7 @@ def fresh_pile(job):
             used |= {row['target']} if 'target' in row else set()
             if row.get('success'):
                 path_of = Path(row['folder']) / 'trajectory.json'
-                path_of.write_text(json.dumps(dict(json.loads(path_of.read_bytes()), sft_exclusion=USE), indent=1))  # Training sets leave out what has an exclusion.
+                path_of.write_text(json.dumps(dict(json.loads(path_of.read_bytes()), correction=dict(use=USE)), indent=1))  # Both builds of training sets refuse this entry; an ``sft_exclusion`` would also be refused by the server of trials.
                 _, trial = at_start(arm, load_trajectory(Path(row['folder']), piles=args.data / 'piles', robots=args.data / 'robot'), row['target'])
                 scene, pixels = seen(arm, trial)
                 rows[-1].update(saved=row['folder'], pixels=int(pixels[row['target']]), covered=int(planner.covered(scene, row['target'])))
