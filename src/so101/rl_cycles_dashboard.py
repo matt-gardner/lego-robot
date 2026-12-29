@@ -6,6 +6,7 @@ examples. The trainer keeps ``log.jsonl`` with one row per finished round, ``att
 Runs of the older trainer are shown by :mod:`so101.rl_training_dashboard`.
 """
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -36,7 +37,7 @@ class RunAttempts(EpisodeLogs):
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         return dict(kind='practice', update=update, group=group, each=each, began=began, success=row.get('success'), start=row.get('start'), command=row.get('command'), pieces=row.get('pieces'),
-                    whole=row.get('kind') == 'whole', late=row.get('late') or {}, seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
+                    whole=row.get('kind') == 'whole', before=row.get('before_s'), late=row.get('late') or {}, seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
 
 
 FINISHED = RunAttempts()
@@ -94,10 +95,12 @@ def _way(attempt, lengths):
     task, _, distance = str(attempt['start']).partition('_')
     if attempt['whole'] or distance == 'rest':
         return 1.
-    offset, length = attempt['late'].get('offset_s'), lengths.get(task)
-    if not isinstance(offset, (int, float)) or not isinstance(length, (int, float)) or length < .1:
+    before, length = attempt['before'], lengths.get(task)
+    if before is None and attempt['command'] == 'grasp':  # Rounds without the distance: it is only certain for grasps.
+        before = -attempt['late'].get('offset_s', math.nan)
+    if not isinstance(before, (int, float)) or not math.isfinite(before) or not isinstance(length, (int, float)) or length < .1:
         return None
-    return min(1., max(0., -offset / length))
+    return min(1., max(0., before / length))
 
 
 def _lengths(run):
@@ -110,10 +113,11 @@ def _lengths(run):
 
 
 def _distances(attempts, lengths):
-    known = [(attempt, way) for attempt in attempts if (way := _way(attempt, lengths)) is not None]
+    ways = [(attempt, _way(attempt, lengths)) for attempt in attempts]
+    known = [(attempt, way) for attempt, way in ways if way is not None]
     groups = {'all': known, **{name: [(attempt, way) for attempt, way in known if attempt['pieces'] is not None and low <= attempt['pieces'] < high] for name, low, high in SIZES}}
     return dict(way={name: sum(way for _, way in rows) / len(rows) for name, rows in groups.items() if rows},
-                by_start={name: count for name, rows in (('rest', [attempt for attempt, way in known if way >= .95]), ('later', [attempt for attempt, way in known if way < .95])) if (count := _shares(rows))})
+                by_start={name: count for name, rows in (('rest', [attempt for attempt, way in ways if way is not None and way >= .95]), ('later', [attempt for attempt, way in ways if way is None or way < .95])) if (count := _shares(rows))})
 
 
 def _step(row, attempts, lengths):

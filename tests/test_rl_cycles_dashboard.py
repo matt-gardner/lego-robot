@@ -56,12 +56,12 @@ def test_how_far_back_the_tries_start(run):
     began = int(time.time()) - 500
     late = dict(kind='late', late=dict(phase='close', offset_s=-2.))
     add(run / 'attempts/attempts.jsonl', dict(kept(f'u1-0-0-{began}', True, 'grasp', 39), **late, start='rl-1_2-5s'), dict(kept(f'u1-0-1-{began}', False, 'grasp', 80), kind='late', late=dict(phase='approach', offset_s=.034), start='rl-1_rest'),
-        dict(kept(f'u1-1-0-{began}', True, 'grasp', 80), **late, start='rl-2'))
+        dict(kept(f'u1-1-0-{began}', True, 'grasp', 80), **late, start='rl-2'), dict(kept(f'u1-1-1-{began}', True, 'push', 50), **late, start='rl-1_1-5s', before_s=1.), dict(kept(f'u1-2-0-{began}', True, 'place', 50), **late, start='rl-1'))
     add(run / 'log.jsonl', LOG)
     assert rl_page(run.parent)['steps'][0]['way'] == {'all': 1., '80 and more': 1.}  # Without the lengths only whole tasks are known.
     (run / 'rest-seconds.json').write_text('{"rl-1": 4.0, "rl-2": 0.05}')
     step, = rl_page(run.parent)['steps']
-    assert step['way'] == {'all': .75, 'under 40': .5, '80 and more': 1.} and step['by_start'] == dict(rest=[0, 1], later=[1, 1])
+    assert step['way'] == {'all': pytest.approx(1.75 / 3), 'under 40': .5, '40 to 79': .25, '80 and more': 1.} and step['by_start'] == dict(rest=[0, 1], later=[4, 4])
 
 
 def test_without_any_run_the_older_page_answers(tmp_path):
