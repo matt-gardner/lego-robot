@@ -52,6 +52,7 @@ from so101.policy_trial import PolicyTrial
 OVER, BESIDE, PIXELS, GAP, APART, MOST, LIFTED = .025, .04, 600, 250, 500, int(os.environ.get('MOMENTS', 3)), .005
 UNDER, STILL = .004, .0005
 HELD, HELD_ONLY = os.environ.get('HELD') in ('1', 'only'), os.environ.get('HELD') == 'only'  # Whether held-up hands are corrected at all; training does not use them for now, because they do not close where all other hands would. only: with RANKS, just the moments left out as held up otherwise.
+EARLY, ABOVE = os.environ.get('EARLY') == '1', .003  # With HELD=only: not the held-up moments but those of ``early``.
 SLOW = float(os.environ.get('SLOW', 1))  # Processors at low priority (nice 10 and more) do about a third of the work in the same processor time; 3 makes up for it.
 LIMITS = dict(grasp=(90. * SLOW, 180. * SLOW), place=(110. * SLOW, 220. * SLOW))  # Processor's seconds for one way tried, and for all ways of a moment.
 FREE = os.environ.get('FREE') == '1'  # Only the moments of ``before_held``.
@@ -116,6 +117,32 @@ def before_held(line, ticks, closing):
     if free := [k for k in known if not at(ticks[k])]:
         found[free[-1]] = 'last free'  # Both, if they are the same.
     return found
+
+
+def early(arm, line, joints, ticks, held, taught=()):
+    """Decisions from which hands that later were held up at the decisions ``held`` could still have come down freely: of each the last one at which nothing is touched and the hand is ``ABOVE`` or more over where it touches
+    something next; after all of these the ones two decisions earlier, if the hand was 10 mm or 10 degrees elsewhere. Each once, 1 s or more from each other and from those of ``taught``, which have an answer already."""
+    rows, first, found, before = line['outcome']['touches']['rows'], line['outcome']['late_start']['tick'], [], []
+    at = lambda tick: next((touched for start, touched in reversed(rows) if start <= tick), [])
+    site = lambda tick: arm.site(joints[min(tick, len(joints) - 1)])
+    apart = lambda k: all(abs(ticks[k] - ticks[j]) >= APART for j in [*found, *taught])
+    for stuck in held:
+        for k in range(stuck - 1, -1, -1):
+            if ticks[k] < first:
+                break
+            touch = next((start for start, touched in rows if start > ticks[k] and touched), None)
+            if at(ticks[k]) or touch is None or site(ticks[k])[2] - site(touch)[2] < ABOVE:
+                continue
+            if apart(k):
+                found.append(k)
+            if k - 2 >= 0 and ticks[k - 2] >= first and not at(ticks[k - 2]) and (np.linalg.norm(site(ticks[k])[:3] - site(ticks[k - 2])[:3]) >= .010 or abs(np.degrees(joints[ticks[k], 4] - joints[ticks[k - 2], 4])) >= 10):
+                before.append(k - 2)
+            break
+    chosen, before = [*found], [*dict.fromkeys(before)]
+    for k in before:
+        if all(abs(ticks[k] - ticks[j]) >= APART for j in [*chosen, *taught]):
+            chosen.append(k)
+    return chosen
 
 
 def held_up(arm, told, joints, tick):
@@ -204,6 +231,9 @@ def ranked(args, arm, recording, line, motion, ticks, first, rank):
     known = moments(arm, motion, ticks, first, target, recording.command['phrase'], recording.pile.part_bytes[target])
     if HELD_ONLY:
         stuck = [(k, name) for k, name in known.items() if name != 'missed' and held_up(arm, told, joints, ticks[k])]
+        if EARLY:
+            taught = [state['decision'] for path in args.own_attempts.parent.glob(f"before-lift/states/attempts*-{line['attempt']}-*.json") for state in json.loads(path.read_text())['states'] if any(row.get('saved') for row in state['rows'])]
+            return {k: 'before touching' for k in early(arm, line, joints, ticks, [k for k, _ in stuck], taught)[rank - 1:rank]}
         return dict(sorted(stuck, key=lambda row: row[1] != 'closing')[rank - 1:rank])
     held = [k for k, name in known.items() if name != 'missed' and held_up(arm, told, joints, ticks[k])] if not HELD else []
     usual = [(k, name) for k, name in known.items() if k not in held]
