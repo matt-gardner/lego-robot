@@ -434,6 +434,8 @@ def stand_above(arm, recording, number, rng):
     scene = planner.Scene(tuple(recording.pile.part_bytes), recording['body_poses_xyz_wxyz'][0].astype(float), [])
     if planner.covered(scene, piece):
         raise ValueError('something lies on the piece')
+    if scene.clouds[piece][:, 2].min() - planner.TABLE_Z > .005:  # Pushed, it would fall off what it lies on.
+        raise ValueError('the piece lies up on others')
     if not WITHIN[0] < np.hypot(*scene.centre(piece)[:2]) < WITHIN[1]:
         raise ValueError('the piece is out of reach')
     if not opposite_pushes(scene, piece, rng):
