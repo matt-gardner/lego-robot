@@ -76,28 +76,29 @@ async function open() {
   ({chosen, worker} = all);
   if (!limits.length) buildSliders(all.facts.limits);
   if (all.scene) {
-    await setScene(all.scene);
+    await setScene(all.scene, all.state.bodies);
     running = all.state.running;
     begin(all.state);
   } else act("pile", {fewest: 15, most: 30});
   show();
 }
 
-async function setScene(next) {
+async function setScene(next, bodies) {
   if (scene?.pile !== next.pile || film?.old) {
     $("loading-text").textContent = "Setting the table …";
     $("loading").classList.remove("done");
     view.setPile(next, unpack(await (await fetch(`api/meshes?pile=${next.pile}`)).arrayBuffer()));
+    if (scene?.pile !== next.pile) view.frame(bodies);
   } else view.setColors(next.colors);
   scene = next;
 }
 
 async function happened(event) {
   if (event.kind === "state") {
-    if (event.scene) { await setScene(event.scene); clearPicture(); picking = "piece"; }
+    if (event.scene) { await setScene(event.scene, event.state.bodies); clearPicture(); picking = "piece"; }
     if (event.chosen) chosen = event.chosen;
     $("result").hidden = true;
-    if (film?.old) await setScene(all.scene ?? scene);
+    if (film?.old) await setScene(all.scene ?? scene, event.state.bodies);
     if (event.scene) all.scene = event.scene;
     begin(event.state);
   } else if (event.kind === "colors") {
@@ -147,12 +148,25 @@ function addFrame(film, {t, arm, moved}) {
 
 // --- showing the motion ---
 
-let before = 0, rate = 0;
+let before = 0, rate = 0, paces = [];
+
+/** How fast the live motion is shown, over the last four seconds: thinking and slow physics both count. */
+function showPace(now) {
+  if (!film.live && !film.finishing) { paces = []; return; }
+  if (paces.length && now - paces.at(-1).now < 500) return;
+  paces.push({now, at: film.at});
+  while (paces.length > 9) paces.shift();
+  const passed = (now - paces[0].now) / 1000, pace = passed < 1.5 ? null : (film.at - paces[0].at) / passed;
+  $("pace").classList.toggle("slow", pace !== null && pace < .75);
+  $("pace").textContent = pace === null ? "Live" : pace < .02 ? (thinking ? "Live, waiting" : "Live, computing") : pace < .75 ? `Live, ${Math.round(1 / pace) < 2 ? "1.5" : Math.round(1 / pace)} × slower` : "Live, real speed";
+}
+
 function advance(now) {
   const passed = Math.min(.1, (now - before) / 1000);
   before = now;
   if (film?.finishing && film.frames.length < 2) { film.finishing = false; finish(); }  // Ended before anything moved.
   if (!film || film.frames.length < 2) return;
+  showPace(now);
   const last = film.frames.at(-1).t;
   if (film.live || film.finishing) {
     // Motion comes in bursts of half a second. Follow at a pace that never runs dry, rather than jump and wait.
@@ -164,6 +178,7 @@ function advance(now) {
     film.at += passed * Number($("speed").value);
     if (film.at >= last) { film.at = last; film.playing = false; }
   } else if (film.shown === film.at) return;
+  if (Math.abs((film.shown ?? -1) - film.at) < .0004 && !film.playing && film.at !== last) return;  // Waiting: nothing to see.
   drawMoment();
 }
 
@@ -174,6 +189,7 @@ function drawMoment() {
   const a = frames[low], b = frames[high];
   view.blend(a, b, b.t > a.t ? Math.min(1, Math.max(0, (at - a.t) / (b.t - a.t))) : 1);
   film.shown = at;
+  if (!film.live && !film.finishing) $("pace").textContent = "Live";
   $("scrub").max = frames.at(-1).t;
   $("scrub").min = frames[0].t;
   $("scrub").value = at;
@@ -215,6 +231,7 @@ function showPicture({name, mask}, text) {
   $("picture").hidden = false;
   $("picture").alt = text;
   $("no-picture").hidden = true;
+  $("camera").classList.remove("empty");
   $("picture-text").textContent = text;
   $("mask-choice").hidden = !mask;
   if (mask) $("mask").src = `api/picture/${name}.mask`;
@@ -225,6 +242,7 @@ function clearPicture() {
   watched = null;
   $("picture").hidden = $("mask").hidden = $("mask-choice").hidden = true;
   $("no-picture").hidden = false;
+  $("camera").classList.add("empty");
   $("picture-text").textContent = "What the robot sees";
 }
 $("show-mask").onchange = () => { $("mask").hidden = $("mask-choice").hidden || !$("show-mask").checked; };
@@ -336,7 +354,7 @@ async function watch(play) {
   if (!answer.ok) return toast(told.refused);
   all.scene ??= scene;
   const now = scene;
-  await setScene(told.scene);
+  await setScene(told.scene, told.bodies);
   film = {old: true, play, now, frames: [{t: 0, arm: told.frames[0].arm, bodies: told.bodies}], at: 0, pictures: told.pictures, playing: true, end: {ended: told.ended}};
   told.frames.slice(1).forEach(frame => addFrame(film, frame));
   view.setBlocked(null);
@@ -347,7 +365,7 @@ async function watch(play) {
 
 async function leaveOld() {
   const now = film.now;
-  await setScene(now);
+  await setScene(now, state.bodies);
   $("result").hidden = true;
   clearPicture();
   begin(state);
@@ -408,7 +426,9 @@ function show() {
   $("worker").lastElementChild.textContent = worker.text;
   $("player").hidden = !film || film.frames.length < 2;
   const still = running || Boolean(film?.finishing);
-  $("play").disabled = $("scrub").disabled = $("speed").disabled = still;
+  $("play").disabled = $("scrub").disabled = still;
+  $("speed").hidden = still;
+  $("pace").hidden = !still;
 }
 
 view.setRobot(unpack(await (await fetch("api/robot")).arrayBuffer()));

@@ -13,6 +13,12 @@ $DOCKYARD_SESSION_ACCESS_PORT gives Dockyard sessions everything a signed-in
 browser user gets. The dashboard has no routes that write. Only Studio's router
 reaches this listener; it names the granted session and app instance in headers.
 The normal listener ignores those headers.
+
+/lego-robot/play/ is the page for trying out the robot (so101.play). It runs as a
+process of its own on this container's loopback, so the dashboard does not depend
+on it, and both listeners forward to it. Its POST routes move the simulated robot
+and keep attempts; it writes only below /data/workspace/play. The process with
+the model exchanges messages with it through the folder play/worker there.
 """
 import os
 import re
@@ -22,6 +28,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from so101 import rl_dashboard
+from so101.play import forward
 
 BASE = "/lego-robot"
 WORKSPACE = Path(os.environ.get("LEGO_WORKSPACE", "/data/workspace"))
@@ -83,6 +90,9 @@ def main() -> None:
         original(self)
 
     handler.do_GET = do_GET
+    play_port = int(os.environ.get("PLAY_PORT", "8091"))
+    forward.below(handler, BASE, play_port)
+    forward.keep_running(WORKSPACE, play_port)
     session_listener(handler, "0.0.0.0", port)
 
     def memory_max() -> str:

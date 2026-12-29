@@ -26,7 +26,7 @@ from so101.trajectory_data import load_trajectory
 
 def on_table(table, trajectory):
     command, player = trajectory.command, RecordedPlayer(trajectory)
-    table.load(dict(parts=trajectory.pile.part_bytes, poses=trajectory['body_poses_xyz_wxyz'][0], walls=trajectory.static_boxes))
+    table.load(dict(parts=trajectory.pile.part_bytes, poses=trajectory['body_poses_xyz_wxyz'][0], walls=trajectory.static_boxes), exact=True)
     table.begin(command['phrase'], command['target_index'], command['goal_xy'], 60.)
     while True:
         player.observe(table.observation()[1]['since_joints'])

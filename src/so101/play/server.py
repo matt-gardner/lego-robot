@@ -1,18 +1,13 @@
 """The play page's server: hands clicks to the physics, asks the model what to do next, and tells the page what happens.
 
-Physics runs in a process of its own (``so101.play.table``). The model runs on another machine with a GPU. It is the
-client: it fetches one job at a time and posts the answer, so nothing has to be reachable but this server.
+Physics runs in a process of its own (``so101.play.table``). The model runs on another machine with a GPU and takes its
+jobs from a shared folder, see ``so101.play.folder``. A job and its answer are messages as in so101.exchange.
 
-    GET  worker/next?wait=20   204, or a message as in so101.exchange: ``info`` as JSON and arrays, in one .npz
-    POST worker/answer         the same form; ``info.id`` names the job
-    POST worker/status         JSON: state (off, loading, ready, gallery, busy), text, until
-
-All three need the header ``X-Play-Token``. The page itself lies behind the site's login.
+This server checks nobody: it listens on its own machine, and ``so101.play.forward`` passes on what signed-in people ask.
 There is one table: everybody who opens the page sees the same scene.
 """
 from collections import deque
 import gzip
-import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
@@ -33,11 +28,11 @@ PAGE = Path(__file__).with_name('page')
 MODELS = dict(best=dict(name='Best tested', note='turn-mix-6'), rl=dict(name='Newest, not tested yet', note='rl-sft-1'))
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png'}
 AWAY = 45.  # Seconds without a word from the model's side after which it counts as absent. It asks every 20.
-LEARNING = 1200.  # The same after it said that training goes first; it may then be silent until that is done.
+SILENCE = dict(waiting=1200., loading=90., busy=90.)  # The same after it said this: training goes first, or it has its hands full.
 KEPT_PLAYS = 300
-BIGGEST = 64 << 20
-# LEGO's own common colours.
-PALETTE = ('#c91a09', '#0055bf', '#f2cd37', '#237841', '#fe8a18', '#f4f4f4', '#6c6e68', '#a0a5a9', '#36aebf', '#582a12', '#bbe90b', '#e4adc8', '#e4cd9e', '#81007b')
+BIGGEST = 1 << 20  # Bytes of a request.
+# LEGO's own common colours, without the pinks: that is how the page marks the told piece.
+PALETTE = ('#c91a09', '#0055bf', '#f2cd37', '#237841', '#fe8a18', '#f4f4f4', '#6c6e68', '#a0a5a9', '#36aebf', '#582a12', '#bbe90b', '#5a93db', '#e4cd9e', '#1b2a34')
 
 
 class Refused(ValueError):
@@ -46,25 +41,21 @@ class Refused(ValueError):
 
 # --- physics process ------------------------------------------------------------------------------------------------
 
-def physics(pipe, data):
+def physics(pipe, robot, wheels):
     """Runs in a process of its own: do what the server asks of the table, one thing after another."""
     from so101 import arm_planner as planner
     from so101.demo_recorder import engine
     from so101.play import table as tables
 
-    engine()
-    table = tables.Table(planner.Arm(str(next((data / 'robot').glob('robot-*.json')))))
+    engine(wheels=wheels)
+    table = tables.Table(planner.Arm(str(robot)))
     while True:
         try:
             name, args = pipe.recv()
         except EOFError:
             return
         try:
-            if name == 'load':
-                record = json.loads((data / 'piles' / f'{args[0]}.json').read_bytes())
-                raw = {checksum: (data / 'parts' / f'{checksum}.json').read_bytes() for checksum in set(record['parts'])}
-                answer = table.load(dict(parts=[raw[checksum] for checksum in record['parts']], poses=record['poses'], walls=[tuple(wall) for wall in record['walls']]))
-            elif name == 'facts':
+            if name == 'facts':
                 answer = dict(limits=table.limits.tolist(), home=table.home.tolist(), opened=table.arm.opened, fovy=planner.camera_fovy(table.arm), reach=[*planner.REACH, planner.AZIMUTH])
             else:
                 answer = getattr(table, name)(*args)
@@ -79,8 +70,9 @@ def physics(pipe, data):
 class Physics:
     """The other end of the pipe. A dead process is replaced at the next call."""
 
-    def __init__(self, data):
-        self.data, self.lock, self.process = data, threading.Lock(), None
+    def __init__(self, robot, wheels):
+        """``robot``: the robot file. ``wheels``: where the physics engine's builds lie."""
+        self.files, self.lock, self.process = (robot, wheels), threading.Lock(), None
 
     def __call__(self, name, *args):
         with self.lock:
@@ -102,7 +94,7 @@ class Physics:
     def _start(self):
         context = multiprocessing.get_context('spawn')
         self.pipe, theirs = context.Pipe()
-        self.process = context.Process(target=physics, args=(theirs, self.data), daemon=True)
+        self.process = context.Process(target=physics, args=(theirs, *self.files), daemon=True)
         self.process.start()
         theirs.close()
 
@@ -154,16 +146,14 @@ class Worker:
             raise Refused(f"The model could not go on: {answer[0]['error']}")
         return answer
 
-    def next(self, wait):
-        """``(job, idle seconds)`` for the model's process. A job is offered until it is answered, so a lost one comes again."""
+    def offer(self, wait):
+        """``((id, message) or None, idle seconds)``. A job is offered until it is answered, so a lost one comes again."""
         with self.condition:
-            self.seen = self.clock()
             open_job = lambda: self.job if self.answer is None else None
             deadline = self.clock() + wait
             while open_job() is None and self.clock() < deadline:
                 self.condition.wait(min(1., max(.01, deadline - self.clock())))
-            self.seen, job = self.clock(), open_job()
-            return job[1] if job else None, self.clock() - self.used
+            return open_job(), self.clock() - self.used
 
     def deliver(self, body):
         info, arrays = unpacked(body)
@@ -183,7 +173,7 @@ class Worker:
     def state(self):
         """What the page shows about the model: ``state``, ``text``, and whether a command can be ``usable`` now."""
         state = self.told.get('state', 'off')
-        if self.clock() - self.seen > (LEARNING if state == 'waiting' else AWAY):
+        if self.clock() - self.seen > SILENCE.get(state, AWAY):
             state = 'away'
         until = self.told.get('until')
         text = dict(away='No model is connected at the moment, so commands cannot run. Everything else works.', off='The model loads when you first use it. That takes up to a minute.',
@@ -200,12 +190,10 @@ def rounded(rows):
 
 
 class Play:
-    def __init__(self, data, store, physics=None):
-        """``data``: piles, parts and robot, never changed. ``store``: where attempts are kept."""
-        self.data, self.store = Path(data), Path(store)
-        self.piles = json.loads((self.data / 'piles.json').read_bytes())
-        self.names = {row['pile'] for row in self.piles}
-        self.physics, self.worker = physics or Physics(self.data), Worker()
+    def __init__(self, piles, store, looks, physics):
+        """``piles``: what so101.play.piles offers. ``store``: where attempts are kept. ``looks``: the robot's packed meshes."""
+        self.piles, self.store, self.looks_file = piles, Path(store), Path(looks)
+        self.physics, self.worker = physics, Worker()
         self.condition, self.acting = threading.Condition(), threading.Lock()
         self.events, self.count, self.life = deque(maxlen=6000), 0, secrets.token_hex(4)
         self.record = self.state = self.facts = self.runner = None
@@ -237,7 +225,7 @@ class Play:
         if self.facts is None:
             self.facts = self.physics('facts')
         with self.condition:
-            return dict(life=self.life, count=self.count, piles=self.piles, facts=self.facts, models=MODELS, scene=self.scene(), state=self.state, chosen=self.chosen, worker=self.worker.state())
+            return dict(life=self.life, count=self.count, facts=self.facts, models=MODELS, scene=self.scene(), state=self.state, chosen=self.chosen, worker=self.worker.state())
 
     def scene(self):
         record = self.record
@@ -261,7 +249,10 @@ class Play:
     def _broken(self, error):
         print(f'physics: {error}', flush=True)
         if self.record is not None:
-            self._show(self.physics('load', self.record['pile']))
+            self._show(self._load(self.record))
+
+    def _load(self, record):
+        return self.physics('load', dict(parts=[record['raw'][checksum] for checksum in record['parts']], poses=record['poses'], walls=[tuple(wall) for wall in record['walls']]))
 
     def _show(self, state, **more):
         self.state = state
@@ -276,17 +267,17 @@ class Play:
         name = body.get('pile')
         if name is None:
             few, most = (int(body.get(key, end)) for key, end in (('fewest', 0), ('most', 10 ** 6)))
-            fitting = [row for row in self.piles if few <= row['pieces'] <= most and (not self.record or row['pile'] != self.record['pile'])]
+            fitting = [row for row in self.piles.rows() if few <= row['pieces'] <= most and (not self.record or row['pile'] != self.record['pile'])]
             if not fitting:
                 raise Refused('There is no pile with that many pieces.')
             good = [row for row in fitting if row['reach'] >= min(6, max(other['reach'] for other in fitting))]
             name = random.choice(good)['pile']
-        if name not in self.names:
+        if not self.piles.offers(name):
             raise Refused('There is no such pile.')
-        record = json.loads((self.data / 'piles' / f'{name}.json').read_bytes())
+        record = dict(self.piles.record(name))
         colours = random.Random(name)
         record['colors'] = [colours.choice(PALETTE) for _ in record['parts']]
-        state = self.physics('load', name)
+        state = self._load(record)
         self.record = record
         self.chosen = dict(self.chosen, target=None, goal=None)
         self._show(state, scene=self.scene(), chosen=self.chosen)
@@ -505,7 +496,7 @@ class Play:
         if not (folder / 'play.json').exists():
             raise Refused('This attempt is not kept any more.')
         doc = json.loads((folder / 'play.json').read_bytes())
-        record = json.loads((self.data / 'piles' / f"{doc['pile']}.json").read_bytes())
+        record = self.piles.record(doc['pile'])
         with np.load(folder / 'motion.npz') as motion:
             time_s, arm, bodies = (motion[key][doc['first']:] for key in ('time_s', 'arm_poses_xyz_wxyz', 'body_poses_xyz_wxyz'))
         frames, last = [], bodies[0]
@@ -519,62 +510,58 @@ class Play:
     def picture(self, name, kind):
         if name in self.pictures:
             return self.pictures[name].get(kind)
-        found = next(self.store.glob(f'*/{name}.{kind}'), None)
-        return found.read_bytes() if found else None
+        path = self.store / name.rsplit('-', 1)[0] / f'{name}.{kind}'
+        return path.read_bytes() if path.exists() else None
 
     def mesh(self, pile):
         """Meshes of a pile's parts, packed and compressed."""
-        if pile not in self.names:
-            raise Refused('There is no such pile.')
         if pile not in self.meshes:
+            if pile not in self.piles.all:
+                raise Refused('There is no such pile.')
             from so101.play.meshes import parts_message
 
-            record = json.loads((self.data / 'piles' / f'{pile}.json').read_bytes())
-            message = parts_message({checksum: (self.data / 'parts' / f'{checksum}.json').read_bytes() for checksum in dict.fromkeys(record['parts'])})
+            message = parts_message(self.piles.record(pile)['raw'])
             while len(self.meshes) > 8:
                 self.meshes.pop(next(iter(self.meshes)))
             self.meshes[pile] = gzip.compress(message, 5)
         return self.meshes[pile]
 
+    def robot(self):
+        if 'robot' not in self.meshes:
+            return self.meshes.setdefault('robot', gzip.compress(self.looks_file.read_bytes(), 6))
+        return self.meshes['robot']
+
 
 def as_jpeg(image):
-    """JPEG bytes of ``image``, height x width x 3, or bytes that already are an encoded picture."""
-    from PIL import Image
+    """JPEG bytes of ``image``, height x width x 3 in RGB, or bytes that already are an encoded picture."""
+    import cv2
 
     image = np.asarray(image)
     if image.ndim == 1 and image.dtype == np.uint8:
         return image.tobytes()
     if image.dtype != np.uint8:
         image = np.clip(np.rint(image * 255.), 0, 255).astype(np.uint8)
-    stream = io.BytesIO()
-    Image.fromarray(image[..., :3]).save(stream, 'JPEG', quality=90)
-    return stream.getvalue()
+    return cv2.imencode('.jpg', image[..., 2::-1], [cv2.IMWRITE_JPEG_QUALITY, 90])[1].tobytes()
 
 
 def as_overlay(mask):
-    """A see-through picture to lay over the camera picture: tinted where the model believes the piece is, with a clear edge."""
-    from PIL import Image
+    """A see-through PNG to lay over the camera picture: tinted where the model believes the piece is, with a clear edge."""
+    import cv2
 
-    mask = np.asarray(mask, float)
+    mask = np.asarray(mask, np.float32)
     if mask.max(initial=0.) > 1.5:
         mask = mask / 255.
-    mask = np.asarray(Image.fromarray((np.clip(mask, 0, 1) * 255).astype(np.uint8)).resize((640, 480), Image.BILINEAR), float) / 255.
-    inside = mask >= .5
-    near = np.zeros_like(inside)
-    for down in (-2, 0, 2):
-        for right in (-2, 0, 2):
-            near |= np.roll(inside, (down, right), (0, 1))
-    picture = np.zeros((*mask.shape, 4), np.uint8)
-    picture[inside] = 255, 60, 200, 95
-    picture[near & ~inside] = 255, 60, 200, 255
-    stream = io.BytesIO()
-    Image.fromarray(picture).save(stream, 'PNG')
-    return stream.getvalue()
+    inside = cv2.resize(mask, (640, 480), interpolation=cv2.INTER_LINEAR) >= .5
+    near = cv2.dilate(inside.astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    picture = np.zeros((480, 640, 4), np.uint8)
+    picture[inside] = 200, 60, 255, 95  # Blue, green, red, opacity.
+    picture[near & ~inside] = 200, 60, 255, 255
+    return cv2.imencode('.png', picture)[1].tobytes()
 
 
 # --- HTTP -----------------------------------------------------------------------------------------------------------
 
-def handler(play, token):
+def handler(play):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -606,11 +593,6 @@ def handler(play, token):
                 raise Refused('too large')
             return self.rfile.read(length)
 
-        def trusted(self):
-            """Whether this is the process with the model. Without a token on our side nobody is."""
-            shown = self.headers.get('X-Play-Token', '')
-            return bool(token) and hmac.compare_digest(shown.encode(), token.encode())
-
         def answer(self, serve):
             url = urlsplit(self.path)
             query = {key: values[-1] for key, values in parse_qs(url.query).items()}
@@ -635,11 +617,6 @@ def handler(play, token):
         def get(self, path, query):
             if path == 'healthz':
                 return self.json(dict(ok=True))
-            if path == 'worker/next':
-                if not self.trusted():
-                    return self.reply(status=403)
-                job, idle = play.worker.next(min(25., float(query.get('wait', 20))))
-                return self.reply(job or b'', 'application/octet-stream', 200 if job else 204, X_Play_Idle=f'{idle:.0f}')
             if path == 'api/all':
                 return self.json(play.everything())
             if path == 'api/events':
@@ -650,7 +627,7 @@ def handler(play, token):
             if path == 'api/meshes':
                 return self.reply(play.mesh(query.get('pile')), 'application/octet-stream', cache='private, max-age=86400', Content_Encoding='gzip')
             if path == 'api/robot':
-                return self.reply(robot(play.data), 'application/octet-stream', cache='private, max-age=3600', Content_Encoding='gzip')
+                return self.reply(play.robot(), 'application/octet-stream', cache='private, max-age=3600', Content_Encoding='gzip')
             if path == 'api/plays':
                 return self.json(play.plays())
             if found := re.fullmatch(r'api/plays/([0-9]{8}-[0-9]{6}-[0-9a-f]{4})', path):
@@ -667,13 +644,6 @@ def handler(play, token):
 
         def post(self, path, query):
             body = self.body()
-            if path in ('worker/answer', 'worker/status'):
-                if not self.trusted():
-                    return self.reply(status=403)
-                if path == 'worker/status':
-                    play.worker.tell(json.loads(body))
-                    return self.json(dict(ok=True))
-                return self.json(dict(ok=play.worker.deliver(body)))
             # Another site cannot send JSON here from the person's browser without being asked first.
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 return self.json(dict(refused='expected JSON'), 415)
@@ -685,13 +655,7 @@ def handler(play, token):
     return Handler
 
 
-def robot(data, kept={}):
-    if data not in kept:
-        kept[data] = gzip.compress((data / 'robot.bin').read_bytes(), 6)
-    return kept[data]
-
-
-def make_server(play, token, host='0.0.0.0', port=8080):
-    server = ThreadingHTTPServer((host, port), handler(play, token))
+def make_server(play, host='127.0.0.1', port=8091):
+    server = ThreadingHTTPServer((host, port), handler(play))
     server.daemon_threads = True
     return server

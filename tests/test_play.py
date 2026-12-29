@@ -1,21 +1,23 @@
-"""The play page's server: what it asks of the model, whom it lets answer, and what it makes of an attempt."""
-import http.client
+"""The play page's server: what it asks of the model, what it makes of an attempt, and how it lies below the dashboard."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 import threading
 import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import numpy as np
 import pytest
 
 pytest.importorskip('scipy')
-pytest.importorskip('PIL')
 
-from so101.play import meshes
-from so101.play.server import AWAY, LEARNING, Play, Refused, Worker, make_server, packed, unpacked
+from so101.play import forward, meshes
+from so101.play.folder import FolderBridge
+from so101.play.server import AWAY, SILENCE, Play, Refused, Worker, make_server, packed, unpacked
 from so101.play.table import explain
 
 FLAT = [0., 0., 0., 1., 0., 0., 0.]
-TOKEN = 'secret'
 
 
 class FakePhysics:
@@ -47,23 +49,34 @@ class FakePhysics:
         return self.state()
 
 
+class FakePiles:
+    """One pile of two equal pieces."""
+
+    all = {'pile_0001': {}}
+
+    def rows(self):
+        return [dict(pile='pile_0001', pieces=2, reach=2, walls=False)]
+
+    def offers(self, name):
+        return name in self.all
+
+    def record(self, name):
+        return dict(pile=name, pile_sha256='a', recording='pile_0001/traj_1', walls=[], parts=['p', 'p'], raw=dict(p=b'{}'), names=['Brick', 'Brick'], poses=[FLAT, FLAT])
+
+
 @pytest.fixture
 def play(tmp_path):
-    data = tmp_path / 'data'
-    (data / 'piles').mkdir(parents=True)
-    (data / 'piles.json').write_text(json.dumps([dict(pile='pile_0001', pieces=2, reach=2, walls=False)]))
-    (data / 'piles/pile_0001.json').write_text(json.dumps(dict(pile='pile_0001', pile_sha256='a', recording='pile_0001/traj_1', walls=[], reach=2, parts=['p', 'p'], names=['Brick', 'Brick'], poses=[FLAT, FLAT])))
     (tmp_path / 'plays').mkdir()
-    return Play(data, tmp_path / 'plays', FakePhysics())
+    return Play(FakePiles(), tmp_path / 'plays', tmp_path / 'robot.bin', FakePhysics())
 
 
 def model(play, answers, stop):
     """A model's process that answers every job with what ``answers(info, arrays)`` gives."""
     def work():
         while not stop.is_set():
-            job, _ = play.worker.next(.05)
+            job, _ = play.worker.offer(.05)
             if job:
-                info, arrays = unpacked(job)
+                info, arrays = unpacked(job[1])
                 more, given = answers(info, arrays)
                 play.worker.deliver(packed(dict(more, id=info['id']), given))
     play.worker.tell(dict(state='ready'))
@@ -151,7 +164,7 @@ def test_the_model_may_be_silent_for_long_only_while_it_learns():
     now[0] = AWAY + 1
     assert not worker.state()['usable']
     worker.tell(dict(state='waiting'))
-    now[0] += LEARNING - 1
+    now[0] += SILENCE['waiting'] - 1
     assert worker.state()['usable']
 
 
@@ -159,51 +172,91 @@ def test_a_newer_job_replaces_one_that_waits_and_old_answers_are_ignored():
     worker, got = Worker(), []
     first = threading.Thread(target=lambda: got.append(worker.ask(dict(kind='look'), {}, lambda: True)))
     first.start()
-    old = unpacked(worker.next(5)[0])[0]['id']
-    assert unpacked(worker.next(5)[0])[0]['id'] == old  # Offered again until it is answered.
+    old = worker.offer(5)[0][0]
+    assert worker.offer(5)[0][0] == old  # Offered again until it is answered.
     second = threading.Thread(target=lambda: got.append(worker.ask(dict(kind='act'), {}, lambda: True)))
     second.start()
     first.join(5)
     assert got == [None]
     assert not worker.deliver(packed(dict(id=old), {}))
-    assert worker.deliver(packed(dict(id=unpacked(worker.next(5)[0])[0]['id']), dict(targets=np.ones(2))))
+    assert worker.deliver(packed(dict(id=worker.offer(5)[0][0]), dict(targets=np.ones(2))))
     second.join(5)
     assert got[1][1]['targets'].tolist() == [1., 1.]
 
 
-def test_only_the_token_opens_the_models_routes(play):
-    server = make_server(play, TOKEN, '127.0.0.1', 0)
+def test_messages_go_through_a_folder(tmp_path):
+    worker, got = Worker(), []
+    bridge = FolderBridge(worker, tmp_path)
+    (tmp_path / 'status.json').write_text(json.dumps(dict(state='ready')))
+    bridge.step(0)
+    assert worker.state()['state'] == 'ready' and json.loads((tmp_path / 'wanted.json').read_text())['idle_s'] < 5
+    (tmp_path / 'answer-old.npz').write_bytes(b'left over')
+    asking = threading.Thread(target=lambda: got.append(worker.ask(dict(kind='act'), dict(joints=np.ones(6)), lambda: True)))
+    asking.start()
+    bridge.step(5)
+    job, = tmp_path.glob('job-*.npz')
+    info, arrays = unpacked(job.read_bytes())
+    assert job.name == f"job-{info['id']}.npz" and arrays['joints'].tolist() == [1.] * 6 and not (tmp_path / 'answer-old.npz').exists()
+    (tmp_path / f"answer-{info['id']}.npz").write_bytes(packed(dict(id=info['id']), dict(targets=np.zeros((16, 6)))))
+    bridge.step(0)
+    asking.join(5)
+    assert got[0][1]['targets'].shape == (16, 6)
+    bridge.step(0)
+    assert not list(tmp_path.glob('*.npz'))
+
+
+def test_a_status_left_over_from_long_ago_connects_nobody(tmp_path):
+    worker = Worker()
+    (tmp_path / 'status.json').write_text(json.dumps(dict(state='ready')))
+    os.utime(tmp_path / 'status.json', (1e9, 1e9))
+    FolderBridge(worker, tmp_path).step(0)
+    assert worker.state()['state'] == 'away'
+
+
+def started(server):
     threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f'http://127.0.0.1:{server.server_port}'
 
-    def call(method, path, body=None, **headers):
-        connection = http.client.HTTPConnection('127.0.0.1', server.server_port, timeout=10)
-        connection.request(method, path, body, {name.replace('_', '-'): value for name, value in headers.items()})
-        answer = connection.getresponse()
-        return answer.status, answer.read()
 
+def call(url, body=None, **headers):
     try:
-        status = json.dumps(dict(state='ready'))
-        for headers in ({}, dict(X_Play_Token='wrong')):
-            assert call('GET', '/worker/next?wait=0', **headers)[0] == 403
-            assert call('POST', '/worker/status', status, **headers)[0] == 403
-            assert call('POST', '/worker/answer', b'', **headers)[0] == 403
-        assert play.worker.state()['state'] == 'away'
-        assert call('POST', '/worker/status', status, X_Play_Token=TOKEN)[0] == 200
-        assert call('GET', '/worker/next?wait=0', X_Play_Token=TOKEN)[0] == 204
-        assert call('POST', '/api/rest', '{}')[0] == 415  # What another site's form could send.
-        assert call('POST', '/api/observation', '{}', Content_Type='application/json')[0] == 404
-        assert call('GET', '/../server.py')[0] == 404
-        assert call('GET', '/')[0] == 200
-    finally:
-        server.shutdown()
-    unlocked = make_server(play, '', '127.0.0.1', 0)
-    threading.Thread(target=unlocked.serve_forever, daemon=True).start()
+        with urlopen(Request(url, body, {name.replace('_', '-'): value for name, value in headers.items()}), timeout=10) as answer:
+            return answer.status, answer.read()
+    except HTTPError as error:
+        return error.code, error.read()
+
+
+def test_the_play_page_lies_below_a_dashboard_that_does_not_need_it(play):
+    class Dashboard(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'dashboard ' + self.path.encode())
+
+        def log_message(self, *_):
+            pass
+
+    page = make_server(play, port=0)
+    started(page)
+    forward.below(Dashboard, '/lego-robot', page.server_port)
+    dashboard = ThreadingHTTPServer(('127.0.0.1', 0), Dashboard)
+    url = started(dashboard)
     try:
-        connection = http.client.HTTPConnection('127.0.0.1', unlocked.server_port, timeout=10)
-        connection.request('GET', '/worker/next?wait=0', headers={'X-Play-Token': ''})
-        assert connection.getresponse().status == 403  # No token on our side: nobody.
+        for base in ('', '/lego-robot'):  # Studio's router takes the base away.
+            assert b'Try the robot' in call(f'{url}{base}/play/')[1]
+            assert b'Try the robot' in call(f'{url}{base}/play')[1] or base == ''
+            assert json.loads(call(f'{url}{base}/play/api/all')[1])['worker']['state'] == 'away'
+        assert call(f'{url}/play/api/rest', b'{}', Content_Type='text/plain')[0] == 415  # What another site's form could send.
+        assert call(f'{url}/play/api/observation', b'{}', Content_Type='application/json')[0] == 404
+        assert call(f'{url}/play/../server.py')[0] == 404
+        assert call(f'{url}/play/api/pile', b'{"pile": "pile_0001"}', Content_Type='application/json') == (200, b'{}')
+        assert call(f'{url}/play/api/run', b'{}', Content_Type='application/json')[0] == 409
+        assert call(f'{url}/review', b'{}', Content_Type='application/json')[0] == 501  # The dashboard itself still takes no POST.
+        page.shutdown(), page.server_close()
+        assert call(f'{url}/play/', Accept='text/html')[0] == 503
+        assert call(f'{url}/review') == (200, b'dashboard /review')
     finally:
-        unlocked.shutdown()
+        dashboard.shutdown()
 
 
 def test_a_page_that_missed_something_is_told_so(play):

@@ -63,6 +63,8 @@ export class View {
     };
     this.outline.visible = false;
     scene.add(this.outline);
+    this.toldPin = this.pin("#e02aa8");
+    this.spotPin = this.pin("#0a9a83");
 
     this.orbit = new OrbitControls(camera, canvas);
     this.orbit.target.set(.15, 0, .04);
@@ -72,6 +74,7 @@ export class View {
     this.orbit.maxDistance = 1.6;
     this.orbit.maxPolarAngle = Math.PI * .495;
     this.orbit.update();
+    this.orbit.addEventListener("change", () => this.touch());
 
     this.handle = new THREE.Object3D();
     scene.add(this.handle);
@@ -82,6 +85,7 @@ export class View {
       if (!event.value) this.on.hand(this.handle.position.toArray(), true);
     });
     this.gizmo.addEventListener("objectChange", () => this.on.hand(this.handle.position.toArray(), false));
+    this.gizmo.addEventListener("change", () => this.touch());
     scene.add(this.gizmo.getHelper());
 
     this.ray = new THREE.Raycaster();
@@ -107,19 +111,52 @@ export class View {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / Math.max(1, height);
     this.camera.fov = width < height ? 46 : 34;
-    // The camera picture covers the lower left, so the scene sits a little up and to the right.
-    this.camera.setViewOffset(width, height, -width * .05, height * .05, width, height);
+    // The camera picture covers the upper left, so the scene sits a little to the right and down.
+    this.camera.setViewOffset(width, height, -width * .06, -height * .03, width, height);
     this.camera.updateProjectionMatrix();
+    this.touch();
   }
+
+  /** Something on show has changed. A still scene is not drawn again: the model may need this very graphics processor. */
+  touch() { this.dirty = true; }
 
   draw(now) {
     this.before?.(now);
-    this.orbit.update();
+    if (!this.orbit.update() && !this.dirty) return;
+    this.dirty = false;
     if (this.told !== null) {
-      this.outline.position.copy(this.pieces[this.told].position);
-      this.outline.quaternion.copy(this.pieces[this.told].quaternion);
+      const piece = this.pieces[this.told];
+      this.outline.position.copy(piece.position);
+      this.outline.quaternion.copy(piece.quaternion);
+      const box = this.box ??= new THREE.Box3();
+      piece.updateMatrixWorld();
+      box.copy(piece.geometry.boundingBox).applyMatrix4(piece.matrixWorld);
+      box.getCenter(this.toldPin.position).setZ(box.max.z + .003);
     }
     this.renderer.render(this.scene, this.camera);
+  }
+
+  /** A pin of constant size that shows through everything, its tip at its position. */
+  pin(color) {
+    const canvas = document.createElement("canvas"), draw = canvas.getContext("2d");
+    canvas.width = 96; canvas.height = 128;
+    draw.translate(48, 0);
+    draw.beginPath();
+    draw.arc(0, 46, 36, Math.PI * .8, Math.PI * .2);
+    draw.lineTo(0, 120);
+    draw.closePath();
+    draw.fillStyle = color; draw.strokeStyle = "#fff"; draw.lineWidth = 9; draw.lineJoin = "round";
+    draw.stroke(); draw.fill();
+    draw.beginPath(); draw.arc(0, 46, 13, 0, Math.PI * 2); draw.fillStyle = "#fff"; draw.fill();
+    const map = new THREE.CanvasTexture(canvas);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const pin = new THREE.Sprite(new THREE.SpriteMaterial({map, sizeAttenuation: false, depthTest: false, depthWrite: false, toneMapped: false}));
+    pin.center.set(.5, .06);
+    pin.scale.set(.0275, .0367, 1);
+    pin.renderOrder = 10;
+    pin.visible = false;
+    this.scene.add(pin);
+    return pin;
   }
 
   listen() {
@@ -199,7 +236,19 @@ export class View {
     }
   }
 
-  setColors(colors) { this.pieces.forEach((piece, i) => piece.material.color.set(colors[i])); }
+  /** Look at a new pile from its front, a little from the side so that the arm does not hide it. */
+  frame(bodies) {
+    const middle = axis => bodies.map(body => body[axis]).sort((a, b) => a - b)[bodies.length >> 1];
+    const x = middle(0), y = middle(1), away = Math.hypot(x, y), far = away > .1;
+    const from = (far ? Math.max(-1.2, Math.min(1.2, Math.atan2(y, x))) : 0) - .66;
+    const target = far ? [x * .75, y * .75, .035] : [.13, 0, .035];
+    this.orbit.target.set(...target);
+    this.camera.position.set(target[0] + Math.cos(from) * .72, target[1] + Math.sin(from) * .72, .6);
+    this.orbit.update();
+    this.touch();
+  }
+
+  setColors(colors) { this.pieces.forEach((piece, i) => piece.material.color.set(colors[i])); this.touch(); }
 
   /** Where everything is; `bodies` and `arm` are poses as x, y, z, qw, qx, qy, qz. */
   pose(bodies, arm) {
@@ -207,7 +256,7 @@ export class View {
     if (arm) this.poseArm(arm);
   }
 
-  poseArm(arm) { arm.forEach((link, i) => setPose(this.links[i + 1], link)); }
+  poseArm(arm) { arm.forEach((link, i) => setPose(this.links[i + 1], link)); this.touch(); }
 
   /** Between two moments, `u` from 0 to 1. */
   blend(a, b, u) {
@@ -220,12 +269,14 @@ export class View {
     };
     this.pieces.forEach((piece, i) => one(piece, a.bodies[i], b.bodies[i]));
     a.arm.forEach((link, i) => one(this.links[i + 1], link, b.arm[i]));
+    this.touch();
   }
 
   setTold(piece) {
     this.told = piece;
-    this.outline.visible = piece !== null;
+    this.outline.visible = this.toldPin.visible = piece !== null;
     if (piece !== null) this.outline.geometry = this.pieces[piece].geometry;
+    this.touch();
   }
 
   setHover(piece) {
@@ -233,28 +284,34 @@ export class View {
     if (this.pieces[this.hovered]) this.pieces[this.hovered].material.emissive.set(0);
     if (this.pieces[piece]) this.pieces[piece].material.emissive.set(0x3a3a3a);
     this.hovered = piece;
+    this.touch();
   }
 
   setBlocked(pieces) {
     this.robotMaterials?.forEach((material, i) => material.color.set(pieces ? [0xf0a39c, 0x7c2b26][i] : [0xe9e7e1, 0x23262a][i]));
+    this.touch();
   }
 
   /** The target spot, with a see-through copy of the piece as it would lie there. */
   setSpot(spot) {
-    this.ring.visible = Boolean(spot);
-    if (this.ghost) { this.scene.remove(this.ghost); this.ghost = null; }
+    this.touch();
+    this.ring.visible = this.spotPin.visible = Boolean(spot);
+    if (this.ghost) { this.scene.remove(this.ghost); this.ghost.material.dispose(); this.ghost = null; }
     if (!spot) return;
     this.ring.position.set(spot[0], spot[1], TABLE + .0004);
+    this.spotPin.position.set(spot[0], spot[1], TABLE);
     if (this.told === null) return;
     const piece = this.pieces[this.told], ghost = this.ghost = new THREE.Mesh(piece.geometry, new THREE.MeshStandardMaterial({color: SPOT, transparent: true, opacity: .38, depthWrite: false, roughness: .5}));
     ghost.quaternion.copy(piece.quaternion);
     const box = new THREE.Box3().setFromObject(ghost, true), middle = box.getCenter(new THREE.Vector3());
     ghost.position.set(spot[0] - middle.x, spot[1] - middle.y, TABLE - box.min.z);
+    this.spotPin.position.z = TABLE + box.max.z - box.min.z + .003;
     this.scene.add(ghost);
   }
 
   /** Arrows at the hand to pull it by, or none. */
   setHandle(position) {
+    this.touch();
     if (!position) return this.gizmo.detach();
     if (!this.gizmo.dragging) this.handle.position.fromArray(position);
     this.gizmo.attach(this.handle);

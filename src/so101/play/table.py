@@ -127,12 +127,16 @@ class Table:
 
     # --- setting up -------------------------------------------------------------------------------------------------
 
-    def load(self, scene):
-        """``scene``: parts (raw catalog bytes), poses and walls, as a recording begins."""
+    def load(self, scene, exact=False):
+        """``scene``: parts (raw catalog bytes), poses and walls, as a recording begins.
+
+        For about one recording in thirty the engine turns a piece by the last bit when it is put down. ``exact`` undoes
+        that, for comparing with the recording; in a big pile the search takes half a minute, and nobody can see it.
+        """
         self.parts, self.walls = tuple(scene['parts']), scene['walls']
         self.first = np.asarray(scene['poses'], float)
         self.q, self.jaw_set = self.home, False
-        self._fresh(self.first, saved=True)
+        self._fresh(self.first, saved=exact)
         return self.state()
 
     def _fresh(self, poses, saved=False):
@@ -145,7 +149,7 @@ class Table:
         self._need_pile()
         if self.problem(self.q, self.first):
             self.q, self.jaw_set = self.home, False
-        self._fresh(self.first, saved=True)
+        self._fresh(self.first)
         return self.state()
 
     def _need_pile(self):

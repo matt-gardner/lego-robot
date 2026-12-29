@@ -12,7 +12,7 @@
 <main id="stage">
   <canvas id="view" aria-label="The pile and the robot in 3D"></canvas>
   <div id="hint" role="status"></div>
-  <figure id="camera">
+  <figure id="camera" class="empty">
     <div class="frame"><img id="picture" alt="" hidden><img id="mask" alt="" hidden><p id="no-picture">The robot's camera picture appears here once the model is ready.</p></div>
     <figcaption><span id="picture-text">What the robot sees</span><label id="mask-choice" hidden><input type="checkbox" id="show-mask" checked> where it thinks the piece is</label></figcaption>
   </figure>
@@ -21,11 +21,12 @@
     <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Time">
     <output id="clock">0.0 s</output>
     <select id="speed" aria-label="Speed"><option value="0.25">¼ speed</option><option value="0.5">½ speed</option><option value="1" selected>Real speed</option><option value="2">2 × speed</option></select>
+    <span id="pace" hidden></span>
   </div>
   <div id="loading"><span class="spinner"></span><span id="loading-text">Setting the table …</span></div>
 </main>
 <aside id="panel">
-  <header><h1>Try the robot</h1><a href="../lego-robot/">Dashboard</a></header>
+  <header><h1>Try the robot</h1><a href="../">Dashboard</a></header>
 
   <section>
     <h2>Pile</h2>
