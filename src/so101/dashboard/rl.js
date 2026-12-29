@@ -261,7 +261,7 @@ function health(data) {
   const {steps, rounds} = data, at = step => `Round ${step.update}`;
   chart("rl-change", {title: "How much each round changes the model", about: "Average change in how likely it finds the actions it tried. A step over the limit is undone and retried at half the size.", rounds, label: value => fixed(value, 2),
     limit: data.most_change ? {value: data.most_change, name: "limit"} : null, series: [{name: "change", color: COLORS[4], points: steps.map(step => [step.update, step.change])}],
-    tips: steps.map(step => [step.update, `${at(step)}\nchange ${fixed(step.change, 3)}\nlearning rate ${step.learning_rate ?? "—"}${step.tries > 1 ? `\n${step.tries} tries` : ""}${step.undone ? "\nundone" : ""}`])});
+    tips: steps.map(step => [step.update, `${at(step)}\nchange ${fixed(step.change, 3)}\nlearning rate ${step.learning_rate ?? "—"}${step.tries > 1 ? `\n${step.tries} tries` : ""}${step.undone ? "\nundone" : step.why ? `\n${step.why}` : ""}`])});
   byId("rl-time").hidden = data.style === "cycles";  // Those runs show it in more detail under "Speed".
   if (!byId("rl-time").hidden) chart("rl-time", {title: "Time per round", about: "It takes longer while Gallery pictures are being made.", rounds, label: value => `${fixed(value, value % 1 ? 1 : 0)} min`,
     stacks: steps.map(step => ({round: step.update, parts: [[(step.play_s ?? 0) / 60, COLORS[0]], [(step.learn_s ?? 0) / 60, COLORS[4]]]})), legend: [{name: "practising", color: COLORS[0]}, {name: "learning", color: COLORS[4]}],

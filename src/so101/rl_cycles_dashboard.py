@@ -133,7 +133,7 @@ def _step(row, attempts, lengths):
     kinds = row.get('kinds') or {}
     return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, **_distances(attempts, lengths), groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
                 verdicts={KINDS[name]: kinds.get(name, 0) for name in KINDS} if kinds else None, change=row.get('change_mean'), outside=row.get('ratio_outside_clip'), learning_rate=row.get('learning_rate'),
-                applied=row.get('applied'), undone=row.get('undone'), tries=1, seconds=row.get('update_s'), play_s=row.get('collect_s'), learn_s=row.get('learn_s'), parts=parts,
+                applied=bool(row.get('applied')) and not row.get('taken_back'), undone=row.get('undone'), why='taken back' if row.get('taken_back') else None, tries=1, seconds=row.get('update_s'), play_s=row.get('collect_s'), learn_s=row.get('learn_s'), parts=parts,
                 attempts_an_hour=row.get('attempts_an_hour'), batch=row.get('mean_batch'), gpu_play=row.get('gpu_busy_in_play'), gpu_learn=row.get('gpu_busy_in_learning'),
                 success_s=row.get('seconds_of_successes'), wobble=row.get('wobble_deg'), lessons=burst.get('steps') or 0, losses=_losses(row, 'burst'), memory_gb=row.get('graphics_gb'), swap_gb=row.get('swap_gb'),
                 memory_errors=row.get('memory_errors'))
