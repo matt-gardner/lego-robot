@@ -9,6 +9,7 @@ from functools import lru_cache
 import json
 import math
 import os
+import time
 import traceback
 from xml.etree import ElementTree
 
@@ -751,7 +752,17 @@ class WristViewAside:
     def __init__(self, arm, scene):
         self.arm, self.scene = arm, scene
 
-    def fewest_pixels(self, shots, target):
+    def fewest_pixels(self, shots, target, tries=4):
+        """The copy needs about 400 MB for a moment. If it gets killed or finds none, it is tried again a little later: the answer is the same."""
+        for number in range(tries):
+            if number:
+                time.sleep(2. ** number)
+            text = self._once(shots, target)
+            if text:
+                return int(text)
+        raise RuntimeError(f'the camera check failed in its own process {tries} times')
+
+    def _once(self, shots, target):
         read, write = os.pipe()
         child = os.fork()
         if not child:
@@ -767,9 +778,11 @@ class WristViewAside:
         os.close(write)
         with os.fdopen(read, 'rb') as answer:
             text = answer.read()
-        if os.waitpid(child, 0)[1] or not text:
-            raise RuntimeError('the camera check failed in its own process')
-        return int(text)
+        ended = os.waitpid(child, 0)[1]
+        if ended or not text:
+            print(f'the camera check ended with status {ended} (9: killed, as when memory runs out)', flush=True)
+            return None
+        return text
 
 
 def camera_fovy(arm):
