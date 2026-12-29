@@ -30,6 +30,7 @@ FREE_AFTER = .25  # Share of a way after which nothing may be touched any more t
 SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke within which fingers may brush loose pieces.
 CRUISE, SMALL_RISE = .006, .003  # Least height of a carried piece above the table, and metres that it rises while it goes across, not before.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
+TURNS_MORE, TURN_ROOM, TURN_MORE_RATE = tuple(math.radians(d) for d in (3, 6, 9, 13, 18, 25)), math.radians(3), 1.  # If the hand would jam against the arm: turned by the least of these more, by a little beyond that if it can be, at so many radians a second.
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
@@ -360,43 +361,58 @@ class Place(Going):
             there = arm.site(q)
             return in_hand @ rotation(there[3:]).T + there[:3]
         far = np.linalg.norm(demo.resting_centre()[:2] - goal)
-        found, why = [], 'goal is out of reach with the piece as held'
+        found, why, jammed = [], 'goal is out of reach with the piece as held', False
         least = max(0., TABLE_Z + CRUISE - low) if far > .015 else 0.
-        for rise in dict.fromkeys(max(rise, least) for rise in RISES):
-            up = np.r_[0., 0., rise]
-            path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start)
-            above = arm.ik(site[:3] + up, heading, start, pitch)
-            if path is None or above is None:
-                continue
-            across, down, turned = path
-            level = np.vstack([np.r_[above, CLOSED], across])
-            length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1).sum()
-            seconds = max(LEAST_S, length / .05 if length > .1 else 2 * math.sqrt(length / .1))
-            up_s = 1.5 * math.sqrt(rise / .05)
-            lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
-            lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
-            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(lengths / .05, DT), ramps=self.ramps) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
-            whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
-            fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
-            way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
-            if lead:
-                u = np.minimum(1., np.arange(1, len(way) + 1) * DT / .4)
-                way += np.outer(.4 * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), self.speed)
-            way[:, 5] = CLOSED
-            way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
-            shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
-            if any(arm.hits(q, self.others, touch=True) or self.others.query(held(q))[0].min() < PIECE_ROOM for q in shown):
-                why = 'a piece is in the way'
-            elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
-                why = 'hand would jam against the arm'
-            elif not arm.camera_clear([*shown, *down[-1:]], self.others):
-                why = 'camera would pass through a piece'
-            elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.others.query(held(down[-1]))[0].min() < PIECE_ROOM):
-                why = 'no room at the goal'
-            else:
-                found.append((rise, way, down, turned))
+
+        def ways(extra=0.):
+            """The ways with the hand turned by ``extra`` more, or why there are none."""
+            nonlocal why, jammed
+            some = []
+            for rise in dict.fromkeys(max(rise, least) for rise in RISES):
+                up = np.r_[0., 0., rise]
+                path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra)
+                above = arm.ik(site[:3] + up, heading, start, pitch)
+                if path is None or above is None:
+                    continue
+                across, down, turned = path
+                level = np.vstack([np.r_[above, CLOSED], across])
+                length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1).sum()
+                seconds = max(LEAST_S, length / .05 if length > .1 else 2 * math.sqrt(length / .1), abs(extra) / TURN_MORE_RATE)
+                up_s = 1.5 * math.sqrt(rise / .05)
+                lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
+                lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
+                whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(np.maximum(lengths / .05, abs(extra) / TURN_MORE_RATE / len(lengths)), DT), ramps=self.ramps) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
+                whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
+                fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
+                way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
+                if lead:
+                    u = np.minimum(1., np.arange(1, len(way) + 1) * DT / .4)
+                    way += np.outer(.4 * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), self.speed)
+                way[:, 5] = CLOSED
+                way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
+                shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
+                if any(arm.hits(q, self.others, touch=True) or self.others.query(held(q))[0].min() < PIECE_ROOM for q in shown):
+                    why = 'a piece is in the way'
+                elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
+                    why, jammed = 'hand would jam against the arm', True
+                elif not arm.camera_clear([*shown, *down[-1:]], self.others):
+                    why = 'camera would pass through a piece'
+                elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.others.query(held(down[-1]))[0].min() < PIECE_ROOM):
+                    why = 'no room at the goal'
+                else:
+                    some.append((rise, way, down, turned))
+            return some
+        found = ways()
+        if not found and jammed:  # Near its base the hand gets past the arm's shoulder only from some turns on; often a few degrees are missing.
+            for size in TURNS_MORE:
+                for extra in (size, -size):
+                    if found := ways(extra):
+                        found = ways(math.copysign(size + TURN_ROOM, extra)) or found
+                        break
+                if found:
+                    break
         if not found:
-            raise planner.NoPlan(why)
+            raise planner.NoPlan('hand would jam against the arm' if jammed else why)
         return found
 
     def way_down(self, down):
@@ -438,6 +454,8 @@ class Place(Going):
         trivial = not rise and np.abs(way[-1] - way[0]).max() < .02
         over = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)) < OVER_GOAL
         self.not_steered = None if (over or trivial) and not rise else 'it has to rise' if rise else self.slants(down)  # Why it does not go down from the first moment.
+        if self.not_steered is None and down and not self.arm.passes_itself([self.recorder.request, *self.way_down(down)[::25]]):
+            self.not_steered = 'hand has to turn past the arm first'
         self.steered = self.not_steered is None
         if self.not_steered:
             recorder.phase = 'transport'
