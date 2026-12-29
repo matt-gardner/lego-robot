@@ -888,7 +888,11 @@ def policy_states(args, arm, name, seed, rng):
                 chosen.append(k)
     for k in sorted(chosen):
         tick, plan = taken[k]
-        trial = at_decision(folder, attempt, arm, tick, motion, replay)
+        try:
+            trial = at_decision(folder, attempt, arm, tick, motion, replay)
+        except RuntimeError as error:  # Played in another engine build: a moment without a usable kept state cannot be had here. The later ones still can.
+            print(f'{attempt}: decision {k} is left out: {error}', flush=True)
+            continue
         played = folder.parent.name if folder.name == 'attempts' else folder.name  # Each round of play has its own ``attempts``.
         state = dict(id=f"{played.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
                      policy=dict(set=played, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k), begun_from=trial.begun_from)
