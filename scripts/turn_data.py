@@ -384,6 +384,26 @@ def scenes_of(out, pile, least=2):
     return [int(job['target']) for job in jobs if sum(bool(row.get('saved')) for row in job['rows']) >= least]
 
 
+def near_own_grasp(args, arm, job, rng, trajectory, joints, poses, ticks, first):
+    """The job with a moment of a policy's attempt whose hand is ``--from-mm`` from the nearest grasp that fits, its jaws not closed yet and the told piece where it lay."""
+    target = job['aim']
+    with np.load(job['motion'], allow_pickle=False) as file:
+        told = file['requested_joint_targets_rad']
+    shut = np.flatnonzero(told[first:, 5] < continuation.SHUT)
+    until = first + int(shut[0]) if len(shut) else len(told)
+    rests = np.linalg.norm(poses[:, target, :3] - poses[0, target, :3], axis=1) < .001
+    hands = np.array([arm.site(q)[:3] for q in joints])
+    middle = planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes).centre(target)
+    frames = np.flatnonzero((ticks > first + 100) & (ticks < until - 12) & rests & (np.linalg.norm(hands - middle, axis=1) < args.from_mm[1] / 1e3 + .06))
+    for frame in rng.permutation(frames)[:12]:
+        scene = planner.Scene(trajectory.pile.part_bytes, poses[frame], trajectory.static_boxes)
+        hand, q = arm.site(joints[frame]), np.asarray(joints[frame], float)
+        away = min((float(np.linalg.norm(site - hand[:3])) for site, _, _ in fitting(arm, scene, target, hand, q)), default=np.inf)
+        if args.from_mm[0] / 1e3 < away < args.from_mm[1] / 1e3:
+            return dict(job, target=int(target), from_piece_mm=round(away * 1e3, 1), kind='standing', hold=0, tick=int(ticks[frame]), first=int(first))
+    return dict(job, none=True)
+
+
 def any_piece(args, arm, job):
     """The job with a moment and a piece to turn, 25 to 150 mm from the hand: any that lies free and is seen, whatever the hand was sent for, before anything has moved."""
     rng, trajectory = np.random.default_rng(zlib.crc32(job['name'].encode())), load_trajectory(args.data / 'trajectories' / job['recording'])
@@ -401,6 +421,8 @@ def any_piece(args, arm, job):
     last = int(np.argmax(moved)) if moved.any() else len(ticks)
     frames, scene = np.flatnonzero((ticks > begins) & (np.arange(len(ticks)) < last - 2)), planner.Scene(trajectory.pile.part_bytes, poses[0], trajectory.static_boxes)
     pile, used = job['recording'].split('/')[0], set(map(tuple, json.loads(args.used.read_text()))) if args.used else set()
+    if args.near and job.get('motion'):
+        return near_own_grasp(args, arm, job, rng, trajectory, joints, poses, ticks, first)
     if args.near:  # On the last way down to the recording's own grasp, where the right turn is done already.
         target, closes = trajectory.command['target_index'], start_tick(trajectory, 'close')
         low = arm.site(trajectory['tick_joint_positions_rad'][closes])[:3]
@@ -452,9 +474,11 @@ def wide_jobs(args):
     read = lambda name: json.loads((args.data / 'trajectories' / name / 'trajectory.json').read_bytes())
     for folder in args.attempts:
         rows = [row for row in map(json.loads, (folder / 'attempts.jsonl').read_text().splitlines()) if row['motion']]
-        attempts += [dict(name=f"{folder.name.removeprefix('attempts-')}-{row['attempt']}", recording=row['trajectory'], late=row['late'], motion=str(folder / 'motion' / f"{row['attempt']}.npz"), weights=row['weights'])
+        if args.near:  # Grasps from the arm's home, before anything is held.
+            rows = [dict(row) for row in rows if row['command'] in ('grasp', 'place') and row['kind'] == 'whole']
+        attempts += [dict(name=f"{folder.name.removeprefix('attempts-')}-{row['attempt']}", recording=row['trajectory'], late=row['late'], motion=str(folder / 'motion' / f"{row['attempt']}.npz"), weights=row['weights'], aim=row.get('target'))
                      for row in rows if kept(read(row['trajectory']))]
-    for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')):
+    for path in sorted((args.data / 'trajectories').glob('pile_*/traj_*/trajectory.json')) if not args.only_attempts else ():
         if kept(doc := json.loads(path.read_bytes())) and (not args.near or doc['command']['phrase'] in ('grasp', 'place')):
             recordings.append(dict(name=path.parent.name[5:17], recording=f'{path.parent.parent.name}/{path.parent.name}', late=None))
     jobs, without = [], set(args.not_piles.read_text().split()) if args.not_piles else set()
@@ -562,6 +586,7 @@ def main():
     parser.add_argument('--evaluation', action='store_true')
     parser.add_argument('--wide', type=int, default=0, help='instead: this many scenes of A for variety, with any freely lying piece 25 to 150 mm from the hand, from recordings of every command and --attempts')
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
+    parser.add_argument('--only-attempts', action='store_true', help='with --attempts: no recordings; with --near: hands where the policy itself brought them')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
     parser.add_argument('--sinking', action='store_true', help='answers turn while they go down (grasp_continuation.Sinking) instead of turning at their height first')
     parser.add_argument('--alone', action='store_true', help='with --hands-three, not with --two: only a hand that stands right already, one a pile')
