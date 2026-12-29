@@ -1218,7 +1218,8 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
         pieces = [i for i in planner.target_order(scene.clouds, 'push', rng) if WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not planner.covered(scene, i)]
         if args.before_push:  # Only the recording's own piece, which the hand is about to come down at.
             gap = float(np.linalg.norm(scene.clouds[own[1]] - blade(arm, joints), axis=1).min())
-            pieces = [i for i in pieces if i == own[1]] if not touched and not pressed and CLOSE_BY[0] <= gap <= CLOSE_BY[1] else []
+            beside = not set(touched) - {own[1]} if args.after_strokes else not touched and CLOSE_BY[0] <= gap <= CLOSE_BY[1]  # Right after a stroke the hand still lies at its piece.
+            pieces = [i for i in pieces if i == own[1]] if beside and not pressed else []
             for piece in pieces:
                 goals = several_goals(scene, piece, blade(arm, joints), own[2] if own[0] == 'push' else None, rng, args.go_round)
                 listed = [(len(goals), [('push', piece, goal, 'own' if goal == own[2] else 'opposite goal') for goal in goals])] if goals else []
