@@ -15,7 +15,7 @@ pytest.importorskip('scipy')
 
 from so101.play import forward, meshes
 from so101.play.folder import FolderBridge
-from so101.play.server import AWAY, SILENCE, Play, Refused, Worker, make_server, packed, unpacked
+from so101.play.server import AWAY, SILENCE, Physics, Play, Refused, Worker, make_server, packed, unpacked
 from so101.play.table import explain
 
 FLAT = [0., 0., 0., 1., 0., 0., 0.]
@@ -285,6 +285,26 @@ def test_a_page_that_missed_something_is_told_so(play):
     assert play.since(0, 0) is None and len(play.since(1, 0)) == 4
     began = time.monotonic()
     assert play.since(5, .1) == [] and time.monotonic() - began >= .09
+
+
+def test_physics_that_died_is_reported_before_it_is_replaced(monkeypatch):
+    class Dead:
+        def is_alive(self):
+            return False
+
+    class Pipe:
+        def send(self, _):
+            pass
+
+        def recv(self):
+            return 'done', 'fresh'
+
+    physics = Physics(None, None)
+    monkeypatch.setattr(physics, '_start', lambda: vars(physics).update(process=object(), pipe=Pipe()))
+    physics.process = Dead()
+    with pytest.raises(RuntimeError):
+        physics('step')
+    assert physics('load') == 'fresh'
 
 
 def outcome(**more):

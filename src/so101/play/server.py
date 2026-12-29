@@ -68,7 +68,7 @@ def physics(pipe, robot, wheels):
 
 
 class Physics:
-    """The other end of the pipe. A dead process is replaced at the next call."""
+    """The other end of the pipe. A dead process is reported once, as RuntimeError, and replaced at the next call."""
 
     def __init__(self, robot, wheels):
         """``robot``: the robot file. ``wheels``: where the physics engine's builds lie."""
@@ -76,7 +76,10 @@ class Physics:
 
     def __call__(self, name, *args):
         with self.lock:
-            if self.process is None or not self.process.is_alive():
+            if self.process is not None and not self.process.is_alive():
+                self.process = None  # The next one knows no pile, so whoever asks has to put it there again.
+                raise RuntimeError('the physics process ended')
+            if self.process is None:
                 self._start()
             try:
                 self.pipe.send((name, args))
