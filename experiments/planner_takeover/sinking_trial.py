@@ -16,6 +16,7 @@ import turn_data  # First: sets thread counts before numpy.
 import numpy as np
 
 from collect_trajectories import ROBOT
+from guard import guard_piles
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 
@@ -61,6 +62,8 @@ def main():
         rows = [row for row in doc['rows'] if row.get('saved')]
         if all('rolls_deg' in row for row in rows) and any(abs(row['rolls_deg']) >= 15 and args.above[0] <= row['hand_above_mm'] <= args.above[1] for row in rows) and any(abs(row['rolls_deg']) <= 8 for row in rows):
             fits.append(path)
+    barred = guard_piles(args.data)
+    fits = [path for path in fits if path.stem.split('-')[0] not in barred]
     if args.lists:
         named = {scene['scene'] for path in args.lists for scene in json.loads(path.read_text())['scenes'] if scene['recordings'][0]['turned'] == 'hand'}
         fits = [path for path in fits if path.stem in named]
