@@ -58,7 +58,7 @@ button[aria-pressed=true], button[aria-checked=true] { background: #e6f0fc; bord
 button.link { border: 0; background: none; padding: 0; color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }
 button.main { width: 100%; margin-top: 12px; padding: 11px; font-size: 16px; font-weight: 650; border-color: var(--blue); background: var(--blue); color: #fff; }
 button.main:hover:not(:disabled) { background: #0f56a9; }
-button.main.stop { background: var(--bad); border-color: var(--bad); }
+button.main.stop, button.main.stop:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); }
 #after { margin-top: 8px; }
 select { padding: 6px 8px; border: 1px solid #c9d1d9; border-radius: 8px; background: var(--paper); min-width: 0; }
 .field { display: flex; align-items: center; gap: 10px; margin-top: 10px; }
@@ -104,6 +104,7 @@ summary { cursor: pointer; font-weight: 600; font-size: 14px; }
   #panel { height: auto; border: 0; }
   #camera { width: 38vw; left: 8px; bottom: 8px; }
   #camera figcaption { display: none; }
+  #no-picture { font-size: 12px; padding: 8px; }
   #player { left: calc(38vw + 16px); right: 8px; bottom: 8px; }
   #player select { display: none; }
   #hint { font-size: 13px; top: 8px; }

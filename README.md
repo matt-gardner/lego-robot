@@ -38,6 +38,26 @@ rm -rf /tmp/lego-studio && mkdir /tmp/lego-studio \
 # studio_app_deploy(slug="lego-robot", source_path="/tmp/lego-studio")
 ```
 
+## Play page
+
+https://server.mgardner.org/lego-play/ (Studio app `lego-play`) lets a person set up a scene, give the robot a command
+and watch the trained model carry it out. `src/so101/play` holds it: `table.py` the physics, `server.py` the server,
+`page/` what the browser shows. Attempts are `PolicyTrial`s, so the usual checks judge them;
+`scripts/compare_play_with_server.py DATA RECORDING ...` shows that motion and verdict equal an episode server's.
+
+The physics runs inside the app, from training piles copied into the image. The model runs elsewhere: a process with a
+GPU fetches jobs from `worker/next` and posts answers, see the top of `server.py`. It shows the token in the build
+context's `worker-token`. `scripts/fake_play_worker.py` stands in for it. Attempts are kept in the app's `/data/plays`,
+the newest 300, and are not training data.
+
+```bash
+# Once, or when piles or guard lists change (npm pack three@0.180.0 gives package/):
+PYTHONPATH=src:scripts python scripts/build_play_app.py DATA ROBOT-ASSETS package /tmp/lego-play --leave-out PILES ... --token TOKEN-FILE
+# After a commit that only changes code:
+scripts/refresh_play_app.sh /tmp/lego-play
+# studio_app_deploy(slug="lego-play", source_path="/tmp/lego-play")
+```
+
 The Plan part of the Training page shows `status/training-plan.json` from the data folder, read on every
 request, so changing the plan needs no deployment. The format is described at the
 top of `src/so101/dashboard/plan.js`. A planned event whose start has passed shows

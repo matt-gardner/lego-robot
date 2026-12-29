@@ -11,7 +11,7 @@ const SAYS = {
 const JOINTS = ["Turn", "Shoulder", "Elbow", "Wrist bend", "Wrist twist", "Gripper"];
 const needsSpot = () => chosen.command === "place" || chosen.command === "push";
 // The catalog's names tell which picture was printed on a piece, which nobody can see here.
-const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/ (\d) x (\d)/g, " $1 × $2").replace(/^[~=_]+/, "");
+const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/(\d) +x +(?=\d)/g, "$1 × ").replace(/^[~=_]+/, "");
 
 let all, chosen = {command: "grasp", target: null, goal: null, model: "best"}, scene = null, state = null, worker = {state: "off", text: "", usable: true};
 let picking = "piece", running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false;
@@ -151,6 +151,7 @@ let before = 0, rate = 0;
 function advance(now) {
   const passed = Math.min(.1, (now - before) / 1000);
   before = now;
+  if (film?.finishing && film.frames.length < 2) { film.finishing = false; finish(); }  // Ended before anything moved.
   if (!film || film.frames.length < 2) return;
   const last = film.frames.at(-1).t;
   if (film.live || film.finishing) {
@@ -341,6 +342,7 @@ async function watch(play) {
   view.setBlocked(null);
   clearPicture();
   finish();
+  listPlays();
 }
 
 async function leaveOld() {
@@ -350,6 +352,7 @@ async function leaveOld() {
   clearPicture();
   begin(state);
   show();
+  listPlays();
 }
 
 // --- everything that depends on the state ---
@@ -379,7 +382,7 @@ function show() {
   if (!spot) $("spot-notes").hidden = true;
 
   const ready = chosen.target !== null && (!spot || chosen.goal) && !blocked;
-  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? ({loading: "The model is loading …", waiting: "The model is training, please wait …"}[worker.state] ?? "The robot decides …") : "")
+  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? ({loading: "The model is loading …", waiting: "The model is learning, the robot waits …", away: "Waiting for the model to come back …"}[worker.state] ?? "The robot decides …") : "")
     : busy ? "" : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);
@@ -409,6 +412,7 @@ function show() {
 }
 
 view.setRobot(unpack(await (await fetch("api/robot")).arrayBuffer()));
+globalThis.play = {view, get film() { return film; }};  // For the page's tests.
 await open();
 listPlays();
 listen();

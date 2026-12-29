@@ -33,7 +33,7 @@ PAGE = Path(__file__).with_name('page')
 MODELS = dict(best=dict(name='Best tested', note='turn-mix-6'), rl=dict(name='Newest, not tested yet', note='rl-sft-1'))
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png'}
 AWAY = 45.  # Seconds without a word from the model's side after which it counts as absent. It asks every 20.
-PATIENCE = 900.  # Seconds that one decision may take: the first includes loading the model, and training may go first.
+LEARNING = 1200.  # The same after it said that training goes first; it may then be silent until that is done.
 KEPT_PLAYS = 300
 BIGGEST = 64 << 20
 # LEGO's own common colours.
@@ -129,21 +129,22 @@ class Worker:
         self.job = self.answer = None
         self.seen, self.told, self.used = -1e9, dict(state='off'), clock()
 
-    def ask(self, info, arrays, going, timeout=PATIENCE):
-        """Offer a job and wait for its answer, None once ``going()`` is false. A newer job replaces one that waits."""
+    def ask(self, info, arrays, going):
+        """Offer a job and wait for its answer, None once ``going()`` is false. A newer job replaces one that waits.
+
+        There is no time limit: the simulated robot stands still meanwhile, so a late answer is as good as a quick one,
+        and the person can stop. Only the Gallery's hours end the wait, since they last too long.
+        """
         ident = secrets.token_hex(8)
         with self.condition:
             self.job, self.answer = (ident, packed(dict(info, id=ident), arrays)), None
             self.condition.notify_all()
-            deadline = self.clock() + timeout
             try:
                 while self.answer is None:
                     if self.job is None or self.job[0] != ident or not going():
                         return None
-                    if self.clock() > deadline:
-                        raise Refused('The model did not answer in time.')
-                    if self.state()['state'] in ('away', 'gallery'):
-                        raise Refused(self.state()['text'])
+                    if (state := self.state())['state'] == 'gallery':
+                        raise Refused(state['text'])
                     self.condition.wait(.25)
                 answer = self.answer
             finally:
@@ -157,11 +158,12 @@ class Worker:
         """``(job, idle seconds)`` for the model's process. A job is offered until it is answered, so a lost one comes again."""
         with self.condition:
             self.seen = self.clock()
+            open_job = lambda: self.job if self.answer is None else None
             deadline = self.clock() + wait
-            while self.job is None and self.clock() < deadline:
+            while open_job() is None and self.clock() < deadline:
                 self.condition.wait(min(1., max(.01, deadline - self.clock())))
-            self.seen = self.clock()
-            return self.job[1] if self.job else None, self.clock() - self.used
+            self.seen, job = self.clock(), open_job()
+            return job[1] if job else None, self.clock() - self.used
 
     def deliver(self, body):
         info, arrays = unpacked(body)
@@ -180,11 +182,13 @@ class Worker:
 
     def state(self):
         """What the page shows about the model: ``state``, ``text``, and whether a command can be ``usable`` now."""
-        state = 'away' if self.clock() - self.seen > AWAY else self.told.get('state', 'off')
+        state = self.told.get('state', 'off')
+        if self.clock() - self.seen > (LEARNING if state == 'waiting' else AWAY):
+            state = 'away'
         until = self.told.get('until')
-        text = dict(away='The model is not connected at the moment.', off='The model loads when you first use it. That takes up to a minute.',
+        text = dict(away='No model is connected at the moment, so commands cannot run. Everything else works.', off='The model loads when you first use it. That takes up to a minute.',
                     loading='The model is loading. This takes up to a minute.', ready='The model is ready.', busy='The model is working.',
-                    waiting='The model is training right now. It answers as soon as this step is done.',
+                    waiting='The model is learning right now. Its answer can take some minutes; the robot simply waits.',
                     gallery=f"The Gallery is using the graphics processor{f' until about {until}' if until else ''}, so the model cannot run now. Everything else works.").get(state)
         return dict(state=state, text=text or self.told.get('text', ''), usable=state not in ('away', 'gallery'))
 

@@ -32,7 +32,7 @@ export class View {
     scene.environmentIntensity = .55;
     const camera = this.camera = new THREE.PerspectiveCamera(34, 1, .01, 6);
     camera.up.set(0, 0, 1);
-    camera.position.set(.66, -.52, .52);
+    camera.position.set(.72, -.57, .57);
     const sun = this.sun = new THREE.DirectionalLight(0xfff6ea, 2.1);
     sun.position.set(.25, -.45, .9);
     sun.target.position.set(.16, 0, 0);
@@ -65,7 +65,7 @@ export class View {
     scene.add(this.outline);
 
     this.orbit = new OrbitControls(camera, canvas);
-    this.orbit.target.set(.16, 0, .015);
+    this.orbit.target.set(.15, 0, .04);
     this.orbit.enableDamping = true;
     this.orbit.dampingFactor = .12;
     this.orbit.minDistance = .12;
@@ -107,6 +107,8 @@ export class View {
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / Math.max(1, height);
     this.camera.fov = width < height ? 46 : 34;
+    // The camera picture covers the lower left, so the scene sits a little up and to the right.
+    this.camera.setViewOffset(width, height, -width * .05, height * .05, width, height);
     this.camera.updateProjectionMatrix();
   }
 
