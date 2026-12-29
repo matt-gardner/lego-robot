@@ -1202,7 +1202,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
         for piece in pieces:
-            if goals := continuation.pushes_around(scene, piece, rng):
+            if goals := continuation.pushes_around(scene, piece, rng, math.radians(60 if args.crowded else 110)):  # A crowded piece hardly ever has room on opposite sides.
                 listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
                 break
     room, began = args.answers, time.time()
