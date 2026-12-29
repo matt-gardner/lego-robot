@@ -176,7 +176,7 @@ function round(data) {
   for (let group = 0; group < data.groups; group++) {
     const mine = attempts.filter(row => row.group === group), one = mine[0];
     const task = one?.command ? `${one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
-    const name = !one ? "not started" : task || (one.before_s === null ? "whole grasp" : `${fixed(Math.max(0, one.before_s), 1)} s before ${data.style === "cycles" ? "the hard part" : "gripping"}${one.beside ? ", off target" : ""}`);
+    const name = !one ? "not started" : task || (one.before_s === null ? data.style === "cycles" ? "from rest" : "whole grasp" : `${fixed(Math.max(0, one.before_s), 1)} s before ${data.style === "cycles" ? "the hard part" : "gripping"}${one.beside ? ", off target" : ""}`);
     const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
     rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
   }
@@ -219,7 +219,7 @@ function valueLines(steps, lines, label) {
 function cycles(data) {
   const {steps} = data, seconds = value => `${fixed(value)} s`, plain = value => fixed(value, value < 10 ? 2 : 0), minutes = value => `${fixed(value, value % 1 ? 1 : 0)} min`;
   byId("rl-practice-note").textContent = "Success here is not a score: the starts change every round, and hard ones are picked on purpose. Of tries that work, faster and smoother ones earn more. Starts that never work go to the planner for corrections.";
-  chart("rl-way", {title: "How far back the tries start", about: "Average share of the way it does itself. 100% is from rest, 0% is as the gripper closes. It should rise as the model gets better.", top: 1,
+  chart("rl-way", {title: "How far back the tries start", about: "Average share of the way it does itself. 100% is from rest, 0% is at the hard part, for a grasp as the gripper closes. It should rise as the model gets better.", top: 1,
     ...valueLines(steps, [["all", "all tries", COLORS[0]], ["under 40", "under 40 pieces", COLORS[1]], ["40 to 79", "40 to 79 pieces", COLORS[2]], ["80 and more", "80 and more pieces", COLORS[3]]].map(([key, name, color]) => [step => step.way?.[key], name, color]), percent)});
   chart("rl-by-start", {title: "Success from rest and from later starts", about: "Share of tries that work. From rest is the whole task.", top: 1, ...shareLines(steps, "by_start", [["rest", "from rest", COLORS[1]], ["later", "started later", COLORS[0]]])});
   chart("rl-front", {title: "How long a successful try takes", about: "From the start to the end of the task. Lower is better, for the same kind of tasks.", ...valueLines(steps, [[step => step.success_s, "seconds", COLORS[0]]], seconds)});

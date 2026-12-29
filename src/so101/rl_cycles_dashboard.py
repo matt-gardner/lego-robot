@@ -36,7 +36,7 @@ class RunAttempts(EpisodeLogs):
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
         return dict(kind='practice', update=update, group=group, each=each, began=began, success=row.get('success'), start=row.get('start'), command=row.get('command'), pieces=row.get('pieces'),
-                    recording=row.get('recording_id'), whole=row.get('kind') == 'whole', late=row.get('late') or {}, seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
+                    whole=row.get('kind') == 'whole', late=row.get('late') or {}, seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
 
 
 FINISHED = RunAttempts()
@@ -88,17 +88,20 @@ def _losses(row, source):
 
 
 def _way(attempt, lengths):
-    """How much of the way a try does itself: 0 as the gripper closes, 1 from the beginning of the recording. None if unknown."""
-    if attempt['whole']:
+    """How much of the way a try does itself: 0 at the hard part (closing the gripper for a grasp), 1 from the beginning. None if unknown.
+
+    Starts are called ``<task>`` as first listed, or ``<task>_<distance>``, where ``rest`` is the beginning of the recording."""
+    task, _, distance = str(attempt['start']).partition('_')
+    if attempt['whole'] or distance == 'rest':
         return 1.
-    late, length = attempt['late'], lengths.get(attempt['recording'])
-    if late.get('phase') != 'close' or not isinstance(late.get('offset_s'), (int, float)) or not isinstance(length, (int, float)) or length <= 0:
+    offset, length = attempt['late'].get('offset_s'), lengths.get(task)
+    if not isinstance(offset, (int, float)) or not isinstance(length, (int, float)) or length < .1:
         return None
-    return min(1., max(0., -late['offset_s'] / length))
+    return min(1., max(0., -offset / length))
 
 
 def _lengths(run):
-    """Seconds from the beginning of each recording until its gripper closes."""
+    """Seconds from setting out until the hard part, by the name of the task."""
     try:
         found = json.loads((run / 'rest-seconds.json').read_text())
     except (OSError, ValueError):
@@ -151,7 +154,7 @@ def cycles(root, newest, logs=LOGS):
     return _finite(dict(
         run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=10, most_change=.5, most_error=0,
         first_before_s=0, steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
-        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside')}, **tasks.get(row['start'], {})) for row in live]) if active else None))
+        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
 
 
 def newest_rl(root, now):

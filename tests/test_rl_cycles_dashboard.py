@@ -55,11 +55,11 @@ def test_a_round_is_shown_from_its_first_try_to_its_log(run):
 def test_how_far_back_the_tries_start(run):
     began = int(time.time()) - 500
     late = dict(kind='late', late=dict(phase='close', offset_s=-2.))
-    add(run / 'attempts/attempts.jsonl', dict(kept(f'u1-0-0-{began}', True, 'grasp', 39), recording_id='a', **late), dict(kept(f'u1-0-1-{began}', False, 'grasp', 80), recording_id='a', kind='whole', late=dict(phase='approach', offset_s=.03)),
-        dict(kept(f'u1-1-0-{began}', True, 'grasp', 80), recording_id='unknown', **late))
+    add(run / 'attempts/attempts.jsonl', dict(kept(f'u1-0-0-{began}', True, 'grasp', 39), **late, start='rl-1_2-5s'), dict(kept(f'u1-0-1-{began}', False, 'grasp', 80), kind='late', late=dict(phase='approach', offset_s=.034), start='rl-1_rest'),
+        dict(kept(f'u1-1-0-{began}', True, 'grasp', 80), **late, start='rl-2'))
     add(run / 'log.jsonl', LOG)
     assert rl_page(run.parent)['steps'][0]['way'] == {'all': 1., '80 and more': 1.}  # Without the lengths only whole tasks are known.
-    (run / 'rest-seconds.json').write_text('{"a": 4.0}')
+    (run / 'rest-seconds.json').write_text('{"rl-1": 4.0, "rl-2": 0.05}')
     step, = rl_page(run.parent)['steps']
     assert step['way'] == {'all': .75, 'under 40': .5, '80 and more': 1.} and step['by_start'] == dict(rest=[0, 1], later=[1, 1])
 
