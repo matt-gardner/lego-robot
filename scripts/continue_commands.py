@@ -1198,7 +1198,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             unseen = pixels[own[1]] < LEAST_PIXELS
             pieces = sorted((i for i in pieces if (unseen or pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
             if args.crowded:
-                pieces = [i for i in pieces if len(neighbours(scene, i, args.crowded / 1e3)) > 1]
+                pieces = [i for i in pieces if neighbours(scene, i, args.crowded / 1e3) or len(neighbours(scene, i, args.crowded / 500)) > 1]
         else:  # Down beside a piece, which is the wrong side for at least one of the goals.
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
@@ -1438,6 +1438,7 @@ def main():
     parser.add_argument('--close-goals', action='store_true', help='with --near-goal and recordings: ask only for goals right below the held piece and 5 to 30 mm away on all sides')
     parser.add_argument('--places-of', type=Path, nargs='+', help='with --close-goals and --validation: evaluation sets like OUT; take the states from their places, on piles that have no place among the recordings')
     parser.add_argument('--mid-stroke', action='store_true', help='pushes from the middle of a recorded stroke, the hand carried past the middle of the piece, to one side of it, or too high')
+    parser.add_argument('--recordings', type=Path, help='a file with the only recordings (pile/trajectory) to take states from')
     parser.add_argument('--not-piles', type=Path, help='a file with piles to take no recordings from')
     parser.add_argument('--near-push', action='store_true', help='states of push recordings during a stroke or shortly before one')
     parser.add_argument('--far', action='store_true', help='states of recordings before anything is grasped or pushed, and only pieces the hand is not low beside: these ways go to rest above the piece, as recordings do')
@@ -1462,7 +1463,7 @@ def main():
     parser.add_argument('--before-push', action='store_true', help='with --attempts: failed pushes, from some seconds before the hand first meets the piece at a wrong place, from where it hesitates behind the piece, and from its wrong side. '
                         'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
     parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
-    parser.add_argument('--crowded', type=float, default=0., metavar='MM', help='with --around and --far: only pieces with two others or more this close')
+    parser.add_argument('--crowded', type=float, default=0., metavar='MM', help='with --around and --far: only pieces with another one this close, or two within twice that')
     parser.add_argument('--above', action='store_true', help='the hand stands still straight above a piece: it is asked to grasp it and to push it to two opposite sides')
     parser.add_argument('--one-push', action='store_true', help='with --above: also pieces with room for a push to one side only')
     parser.add_argument('--grasp-too', action='store_true', help='with --remake: from every state with two pushes or more also a grasp of the same piece, and nothing else')
@@ -1560,6 +1561,9 @@ def main():
         jobs = [(args, *state) for state in draw_places(args.data, args.places_of, args.states, args.seed)]
     else:
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
+        if args.recordings:
+            only = set(args.recordings.read_text().split())
+            jobs = [job for job in jobs if job[1] in only]
         if args.not_piles:
             without = set(args.not_piles.read_text().split())
             jobs = [job for job in jobs if job[1].split('/')[0] not in without]
