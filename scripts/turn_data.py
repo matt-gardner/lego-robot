@@ -200,6 +200,8 @@ def answer(args, arm, trial, trajectory, job, name, more):
         extra['turned'] = job['turned']
     if job.get('turned_hand'):
         extra['turned_hand'] = job['turned_hand']
+    if job.get('side'):  # side_scenes.py
+        extra['side'] = job['side']
     if args.evaluation:
         extra['use'] = 'evaluation only'
     saved = keep_correction(args, dict(name=name, recording=job['recording'], late=job['late'], weights=job.get('weights')), trajectory, dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going, policy,
