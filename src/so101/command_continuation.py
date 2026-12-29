@@ -747,12 +747,18 @@ def places_free(scene, target, purpose, rng, count, apart_from=None):
     return [goal.tolist() for goal in found]
 
 
-def pushes_around(scene, target, rng, apart=math.radians(110), between=math.radians(60)):
-    """Goals for pushing ``target`` to sides as different as there is room for: two that lie ``apart`` as seen from it, and a third at least ``between`` from both if there is one. None if there are no two."""
+def pushes_around(scene, target, rng, apart=math.radians(110), between=math.radians(60), behind=0.):
+    """Goals for pushing ``target`` to sides as different as there is room for: two that lie ``apart`` as seen from it, and a third at least ``between`` from both if there is one. None if there are no two.
+
+    With ``behind`` nothing may lie within so many metres of where a finger comes down for the stroke, so far behind the piece as well.
+    """
     cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
     tree, angles, goals = cKDTree(others[:, :2]), [], []
     for a, way in zip(rng.uniform(-math.pi, math.pi, 300), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR, 300)):
-        goal = centre + way * np.array([math.cos(a), math.sin(a)])
+        ahead = np.array([math.cos(a), math.sin(a)])
+        goal = centre + way * ahead
+        if behind and tree.query(centre - ahead * (((centre - cloud[:, :2]) @ ahead).max() + behind))[0] < behind:
+            continue
         if .15 <= np.linalg.norm(goal) <= .25 and abs(math.atan2(goal[1], goal[0])) < planner.AZIMUTH and tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP:
             angles.append(a)
             goals.append(goal.tolist())

@@ -219,6 +219,15 @@ def test_goals_all_round_a_piece_lie_on_opposite_sides():
     assert found[2] + found[3] > 10 and not found[1]
 
 
+def test_a_finger_has_room_behind_a_crowded_piece():
+    rng, square = np.random.default_rng(1), np.stack(np.meshgrid(*[np.linspace(-.008, .008, 9)] * 2, [0., .01]), -1).reshape(-1, 3)
+    clouds = [square + [.2, 0., 0.], square + [.18, 0., 0.]]  # The neighbour lies 4 mm off towards the robot, where a push outwards would begin.
+    pile = SimpleNamespace(clouds=clouds, centre=lambda i: planner.box_centre(clouds[i]), others=lambda i: clouds[1 - i])
+    for behind, outwards in ((0., True), (driver.FINGER, False)):
+        ways = [np.arctan2(*(np.array(goal) - [.2, 0.])[::-1]) for _ in range(30) for goal in driver.continuation.pushes_around(pile, 0, rng, np.radians(60), behind=behind)]
+        assert ways and any(abs(way) < np.radians(30) for way in ways) == outwards
+
+
 def test_neighbours_are_the_pieces_within_reach_of_a_piece():
     cloud = np.random.default_rng(1).uniform(-.004, .004, (50, 3))
     pile = SimpleNamespace(clouds=[cloud + [x, 0., 0.] for x in (0., .013, -.030, .2)])

@@ -51,6 +51,7 @@ COMMANDS = ('view', 'place', 'push', 'grasp')
 UNCHANGED = 'look', 'carry', 'carry on', 'go on', 'let go', 'as recorded'  # Kinds of answers that the planner still gives as before, or gives in the shape of recordings already.
 SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with the hand shifted, how far sideways, and how far up.
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
+FINGER = .012  # Metres of room round a finger that comes down behind a crowded piece.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command is asked, relative to the others.
 # Physics seconds for one way tried, and seconds after which no more ways are tried for one command. A place moves the arm for
@@ -1202,7 +1203,7 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
         for piece in pieces:
-            if goals := continuation.pushes_around(scene, piece, rng, math.radians(60 if args.crowded else 110)):  # A crowded piece hardly ever has room on opposite sides.
+            if goals := continuation.pushes_around(scene, piece, rng, math.radians(60 if args.crowded else 110), behind=FINGER if args.crowded else 0.):  # A crowded piece hardly ever has room on opposite sides.
                 listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
                 break
     room, began = args.answers, time.time()
