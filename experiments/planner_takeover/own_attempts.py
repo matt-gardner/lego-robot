@@ -59,6 +59,7 @@ EXTRA = os.environ.get('EXTRA') == '1'  # Its "last free" besides the others, fo
 RIGHT = int(os.environ.get('RIGHT', 0))  # So many moments of ``right_already`` besides the others; with ONLY_RIGHT=1 nothing else.
 ONLY_RIGHT = os.environ.get('ONLY_RIGHT') == '1'
 SKIP = os.environ.get('SKIP')  # With RANKS: a folder ``states`` of a set that is handed over; what it has is not done again.
+ONLY = set(Path(os.environ['ONLY']).read_text().splitlines()) if os.environ.get('ONLY') else None  # With RANKS: a file with lines "ATTEMPT RANK"; nothing else is done (redo_hover.py).
 SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
 AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was too slow in the round's own corrections.
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
@@ -328,6 +329,8 @@ class SinkingPlace(command_continuation.Place):
 
 
 MAKES = dict(place=SinkingPlace, grasp=grasping.Sinking) if os.environ.get('SINK') else dict(place=command_continuation.Place, grasp=grasping.Early)  # SINK=1: a hand that hovers turns while it goes down.
+if os.environ.get('SINK'):  # The same for hands that must not close where they stand (``displaced_hands.at_once``), which are most of those that hover.
+    displaced_hands.ComesDown.straight_from, displaced_hands.ComesDown.heights = grasping.Sinking.straight_from, grasping.Sinking.heights
 
 
 def goings(command, begin, **state):
@@ -438,6 +441,8 @@ def main():
                 yield whole, name, seed
                 continue
             ranks = [rank for rank in range(1, RANKS + 1) if not (SKIP and (Path(SKIP) / f"{name.replace('/', '-')}-{rank}.json").exists())]
+            if ONLY is not None:
+                ranks = [rank for rank in ranks if f"{name.split('/')[-1]} {rank}" in ONLY]
             with lock:
                 for rank in ranks:
                     heapq.heappush(waiting, (rank, number, name))
