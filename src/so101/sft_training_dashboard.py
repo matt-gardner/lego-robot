@@ -7,7 +7,8 @@ from pathlib import Path
 import threading
 import time
 
-from so101.rl_training_dashboard import STALE_S, _finite, _newest, _read
+from so101.rl_cycles_dashboard import newest_rl
+from so101.rl_training_dashboard import STALE_S, _finite, _read
 
 TRAINING = {'action': 'action_loss', 'box': 'box_loss', 'extra_action': 'corrections_action_loss', 'extra_box': 'corrections_box_loss', 'gradient': 'gradient_norm', 'seconds': 'step_seconds'}
 _CACHE, _LOCK = {}, threading.Lock()
@@ -77,7 +78,7 @@ def sft_training(root: Path):
         log = _read_log(path, first)
     except (OSError, ValueError):
         return dict(run=name, state='log cannot be read', active=False, heartbeat=stamp, latest=False)
-    other = _newest(root, now)
+    other = newest_rl(root, now)
     if active:
         state = 'testing' if log['status'] == 'evaluating' else 'training' if log['steps'] else 'loading'
     else:

@@ -27,7 +27,7 @@ from urllib.parse import urlsplit, parse_qs
 from so101.training_data_browser import TrainingDataBrowser
 from so101.lego_data_browser import LegoDataBrowser
 from so101.bucket_dashboard import BucketDashboard
-from so101.rl_training_dashboard import rl_training
+from so101.rl_cycles_dashboard import rl_page
 from so101.sft_training_dashboard import sft_training
 
 
@@ -715,7 +715,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     LOGGER.exception("Cannot read training data")
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
             elif path == "/api/rl-training":
-                self.respond(200, rl_training(root))
+                self.respond(200, rl_page(root))
             elif path == "/api/sft-training":
                 self.respond(200, sft_training(root))
             elif path == "/api/status":

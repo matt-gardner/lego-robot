@@ -128,7 +128,27 @@ function table(id, head, rows) {
   byId(id).replaceChildren(node);
 }
 
+const sums = rows => rows.reduce(([a, b], [c, d]) => [a + c, b + d], [0, 0]);
+
+// The boxes of a run that takes turns between trying and planner lessons.
+function cycleNumbers(data) {
+  const {steps, tests} = data, step = steps.at(-1), pace = roundTime(steps), boxes = [];
+  const [before, now] = [tests[0], tests.at(-1)].map(test => test ? total(test.counts) : null);
+  if (now) boxes.push(["Test grasps", `${now[0]} of ${now[1]}`, tests.length > 1 ? `${before[0]} of ${before[1]} before this run` : `before this run; tested about every ${data.test_every} rounds`]);
+  if (!step) return boxes;
+  const worked = sums(Object.values(step.successes)), tried = sums(steps.flatMap(row => Object.values(row.successes)))[1], lessons = steps.reduce((sum, row) => sum + row.lessons, 0);
+  boxes.push(["Tries that worked, last round", percent(share(...worked)), `${worked[0]} of ${worked[1]}`]);
+  boxes.push(["Tries so far", tried.toLocaleString("en-US"), `and ${lessons.toLocaleString("en-US")} steps on planner examples`]);
+  if (known(step.success_s)) boxes.push(["Time of a success", `${fixed(step.success_s)} s`, "from the start to the end of the task"]);
+  if (known(pace)) boxes.push(["Time per round", duration(pace), `${fixed(step.attempts_an_hour, 0)} tries an hour while trying`]);
+  return boxes;
+}
+
 function numbers(data) {
+  if (data.style === "cycles") {
+    byId("rl-numbers").replaceChildren(...cycleNumbers(data).map(([name, value, note]) => el("div", {}, name, el("strong", {}, value), note)));
+    return;
+  }
   const tests = data.tests, steps = data.steps, step = steps.at(-1), pace = roundTime(steps), boxes = [];
   const [before, now] = [tests[0], tests.at(-1)].map(test => test ? total(test.counts) : null);
   if (now) boxes.push(["Validation grasps", `${now[0]} of ${now[1]}`, tests.length > 1 ? `${before[0]} of ${before[1]} before RL` : "the score before any RL"]);
@@ -155,7 +175,8 @@ function round(data) {
   const rows = [];
   for (let group = 0; group < data.groups; group++) {
     const mine = attempts.filter(row => row.group === group), one = mine[0];
-    const name = !one ? "not started" : one.before_s === null ? "whole grasp" : `${fixed(Math.max(0, one.before_s), 1)} s before gripping${one.beside ? ", off target" : ""}`;
+    const task = one?.command ? `${one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
+    const name = !one ? "not started" : task || (one.before_s === null ? "whole grasp" : `${fixed(Math.max(0, one.before_s), 1)} s before ${data.style === "cycles" ? "the hard part" : "gripping"}${one.beside ? ", off target" : ""}`);
     const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
     rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
   }
@@ -180,17 +201,50 @@ function validation(data) {
     {className: "total", cells: ["All together", ...shown.map(test => total(test.counts).join(" / ")), ...change(total(tests.at(-1).counts), total(tests[0].counts))]}]);
 }
 
+// Lines of shares over rounds from ``{name: [successes, tries]}`` in every step.
+function shareLines(steps, field, lines) {
+  const at = step => `Round ${step.update}`, there = (step, key) => step[field][key]?.[1];
+  return {
+    series: lines.map(([key, name, color]) => ({name, color, points: steps.filter(step => there(step, key)).map(step => [step.update, share(...step[field][key])])})).filter(line => line.points.length),
+    tips: steps.map(step => [step.update, [at(step), ...lines.filter(([key]) => there(step, key)).map(([key, name]) => `${name}: ${step[field][key].join(" of ")}`)].join("\n")])};
+}
+
+function valueLines(steps, lines, label) {
+  return {label,
+    series: lines.map(([read, name, color]) => ({name, color, points: steps.map(step => [step.update, read(step)]).filter(point => known(point[1]))})).filter(line => line.points.length),
+    tips: steps.map(step => [step.update, [`Round ${step.update}`, ...lines.map(([read, name]) => `${name}: ${label(read(step))}`)].join("\n")])};
+}
+
+// What only the runs that take turns between trying and planner lessons have.
+function cycles(data) {
+  const {steps} = data, seconds = value => `${fixed(value)} s`, plain = value => fixed(value, value < 10 ? 2 : 0), minutes = value => `${fixed(value, value % 1 ? 1 : 0)} min`;
+  byId("rl-practice-note").textContent = "Success here is not a score: the starts change every round, and hard ones are picked on purpose. Of tries that work, faster and smoother ones earn more. Starts that never work go to the planner for corrections.";
+  chart("rl-front", {title: "How long a successful try takes", about: "From the start to the end of the task. Lower is better, for the same kind of tasks.", ...valueLines(steps, [[step => step.success_s, "seconds", COLORS[0]]], seconds)});
+  chart("rl-sizes", {title: "By the size of the pile", about: "Share of tries that work.", top: 1, ...shareLines(steps, "sizes", [["under 40", "under 40 pieces", COLORS[1]], ["40 to 79", "40 to 79 pieces", COLORS[2]], ["80 and more", "80 and more pieces", COLORS[3]]])});
+  chart("rl-wobble", {title: "How much the hand wobbles", about: "Sudden changes between moments that follow each other. Lower is smoother.", ...valueLines(steps, [[step => step.wobble, "wobble", COLORS[4]]], value => `${fixed(value, 2)}°`)});
+  for (const [name, title, about] of [["action", "Movement", "How far its movements are from the planner's."], ["mask", "Mask of the told piece", "How well it finds the pixels of the piece it is told to take."], ["box", "Position of the pieces", "How well it knows where the pieces are."], ["depth", "Depth", "How well it judges distances."]]) {
+    chart(`rl-loss-${name}`, {title, about, ...valueLines(steps, [[step => step.losses.ordinary[name], "ordinary recordings", COLORS[0]], [step => step.losses.corrections[name], "corrections", COLORS[3]]], plain)});
+  }
+  const parts = [["deciding", "model decides", COLORS[0]], ["waiting", "waiting for pictures or physics", COLORS[2]], ["learning", "learning from the tries", COLORS[4]], ["lessons", "planner lessons", COLORS[1]], ["rest", "everything else", "#6a7280"]];
+  chart("rl-parts", {title: "Where the time goes", about: "Minutes per round. The biggest part is worked on first.", label: minutes, stacks: steps.map(step => ({round: step.update, parts: parts.map(([key, , color]) => [(step.parts[key] ?? 0) / 60, color])})),
+    legend: parts.map(([, name, color]) => ({name, color})), tips: steps.map(step => [step.update, [`Round ${step.update}: ${fixed(step.seconds / 60)} min`, ...parts.map(([key, name]) => `${name}: ${fixed(step.parts[key], 0)} s`)].join("\n")])});
+  chart("rl-hourly", {title: "Tries an hour", about: "While it is trying. Higher is better.", ...valueLines(steps, [[step => step.attempts_an_hour, "tries an hour", COLORS[1]]], value => fixed(value, 0))});
+  chart("rl-gpu", {title: "How busy the GPU is", about: "Low while trying means that it waits for something else.", top: 1, ...valueLines(steps, [[step => step.gpu_play, "while trying", COLORS[0]], [step => step.gpu_learn, "while learning", COLORS[4]]], percent)});
+  chart("rl-batch", {title: "Tries decided at once", about: "Average number in one pass through the model. More is faster.", ...valueLines(steps, [[step => step.batch, "tries", COLORS[2]]], value => fixed(value))});
+  chart("rl-outside", {title: "Cut-off part of the learning signal", about: "Share of decisions whose probability changed more than a step should use. Above about a third, the steps are too big.", top: 1, ...valueLines(steps, [[step => step.outside, "share", COLORS[3]]], percent)});
+}
+
 function practice(data) {
-  const {steps, rounds} = data, at = step => `Round ${step.update}`;
-  chart("rl-practice", {title: "Successful attempts", about: "By where the attempt started.", top: 1, rounds,
-    series: PLACES.map(([place, name, color]) => ({name, color, points: steps.filter(step => step.successes[place]?.[1]).map(step => [step.update, share(...step.successes[place])])})).filter(line => line.points.length),
-    tips: steps.map(step => [step.update, [at(step), ...PLACES.filter(([place]) => step.successes[place]?.[1]).map(([place, name]) => `${name}: ${step.successes[place].join(" of ")}`)].join("\n")])});
+  const {steps, rounds} = data, at = step => `Round ${step.update}`, turns = data.style === "cycles";
+  chart("rl-practice", turns
+    ? {title: "Successful tries", about: "By task.", top: 1, ...shareLines(steps, "successes", [["grasp", "grasp", COLORS[0]], ["place", "place", COLORS[1]], ["push", "push", COLORS[2]]])}
+    : {title: "Successful attempts", about: "By where the attempt started.", top: 1, rounds, ...shareLines(steps, "successes", PLACES)});
   const staged = steps.filter(step => step.stages);
   chart("rl-stages", {title: "How far attempts get", about: "Share of each round's attempts.", top: 1, rounds,
     stacks: staged.map(step => { const sum = Object.values(step.stages).reduce((a, b) => a + b, 0); return {round: step.update, parts: STAGES.map(([stage, , color]) => [step.stages[stage] / sum, color])}; }),
     legend: STAGES.filter(([stage]) => stage !== "error" || staged.some(step => step.stages.error)).map(([, name, color]) => ({name, color})),
     tips: staged.map(step => [step.update, [at(step), ...STAGES.filter(([stage]) => step.stages[stage]).map(([stage, name]) => `${name}: ${step.stages[stage]}`)].join("\n")])});
-  chart("rl-front", {title: "Starting point", about: "Seconds before gripping. Higher is harder. It moves up when more than 70% succeed, and back below 30%.", rounds, label: value => `${fixed(value, 1)} s`,
+  if (!turns) chart("rl-front", {title: "Starting point", about: "Seconds before gripping. Higher is harder. It moves up when more than 70% succeed, and back below 30%.", rounds, label: value => `${fixed(value, 1)} s`,
     series: [{name: "start", color: COLORS[0], points: steps.map(step => [step.update, step.before_s])}], tips: steps.map(step => [step.update, `${at(step)}\n${fixed(step.before_s, 2)} s before gripping`])});
   const judged = steps.filter(step => step.verdicts), each = data.each || 8;
   const verdicts = [["all_pass", `all pass (${each}/${each})`, "#9bdc5c"], ["mixed", `mixed (1–${each - 1}/${each})`, COLORS[0]], ["too_hard", `too hard (0/${each})`, "#8a4650"]];
@@ -205,13 +259,14 @@ function health(data) {
   chart("rl-change", {title: "How much each round changes the model", about: "Average change in how likely it finds the actions it tried. A step over the limit is undone and retried at half the size.", rounds, label: value => fixed(value, 2),
     limit: data.most_change ? {value: data.most_change, name: "limit"} : null, series: [{name: "change", color: COLORS[4], points: steps.map(step => [step.update, step.change])}],
     tips: steps.map(step => [step.update, `${at(step)}\nchange ${fixed(step.change, 3)}\nlearning rate ${step.learning_rate ?? "—"}${step.tries > 1 ? `\n${step.tries} tries` : ""}${step.undone ? "\nundone" : ""}`])});
-  chart("rl-time", {title: "Time per round", about: "It takes longer while Gallery pictures are being made.", rounds, label: value => `${fixed(value, value % 1 ? 1 : 0)} min`,
+  byId("rl-time").hidden = data.style === "cycles";  // Those runs show it in more detail under "Speed".
+  if (!byId("rl-time").hidden) chart("rl-time", {title: "Time per round", about: "It takes longer while Gallery pictures are being made.", rounds, label: value => `${fixed(value, value % 1 ? 1 : 0)} min`,
     stacks: steps.map(step => ({round: step.update, parts: [[(step.play_s ?? 0) / 60, COLORS[0]], [(step.learn_s ?? 0) / 60, COLORS[4]]]})), legend: [{name: "practising", color: COLORS[0]}, {name: "learning", color: COLORS[4]}],
     tips: steps.map(step => [step.update, `${at(step)}\npractising ${duration(step.play_s)}\nlearning ${duration(step.learn_s)}\n${fixed(step.attempts_an_hour, 0)} attempts an hour`])});
   if (!steps.length) { byId("rl-rounds").replaceChildren(); return; }
-  table("rl-rounds", ["Round", "Succeeded", "Useful starts", "Change", "Learning rate", "Kept", "Time", "Attempts an hour", "Least free memory"], steps.slice(-8).reverse().map(step => {
+  table("rl-rounds", ["Round", "Succeeded", "Useful starts", "Change", "Learning rate", "Kept", "Time", "Attempts an hour", data.style === "cycles" ? "GPU memory used" : "Least free memory"], steps.slice(-8).reverse().map(step => {
     const sum = Object.values(step.successes).reduce((a, b) => [a[0] + b[0], a[1] + b[1]], [0, 0]);
-    return {cells: [`${step.update}`, sum.join(" / "), `${step.mixed ?? "—"} / ${step.groups ?? "—"}`, fixed(step.change, 3), `${step.learning_rate ?? "—"}`, step.applied ? step.tries > 1 ? `yes, try ${step.tries}` : "yes" : [step.undone ? "undone" : step.why || "no", "down"], duration(step.seconds), fixed(step.attempts_an_hour, 0), known(step.least_memory_gb) ? `${fixed(step.least_memory_gb, 0)} GB` : "—"]};
+    return {cells: [`${step.update}`, sum.join(" / "), `${step.mixed ?? "—"} / ${step.groups ?? "—"}`, fixed(step.change, 3), `${step.learning_rate ?? "—"}`, step.applied ? step.tries > 1 ? `yes, try ${step.tries}` : "yes" : [step.undone ? "undone" : step.why || "no", "down"], duration(step.seconds), fixed(step.attempts_an_hour, 0), known(step.memory_gb ?? step.least_memory_gb) ? `${fixed(step.memory_gb ?? step.least_memory_gb, 0)} GB` : "—"]};
   }));
 }
 
@@ -224,8 +279,10 @@ function show(data) {
   byId("rl-detail").textContent = [`Run ${data.run}${data.command ? `, practising to ${data.command}` : ""}`, known(data.started) ? `started ${clock(data.started)}` : "", data.ended ? `Ended: ${data.ended}` : "", `last sign of life ${new Date(data.heartbeat * 1000).toLocaleTimeString()}`].filter(Boolean).join(" · ");
   numbers(data);
   round(data);
+  for (const box of document.querySelectorAll(".rl-cycles")) box.hidden = data.style !== "cycles";
   validation(data);
   practice(data);
+  if (data.style === "cycles") cycles(data);
   health(data);
 }
 
