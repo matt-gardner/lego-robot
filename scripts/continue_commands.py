@@ -418,16 +418,16 @@ def stand_before_push(arm, recording, rng, round_deg=0.):
     raise ValueError('no moment from which the hand can be carried aside')
 
 
-def opposite_pushes(scene, piece, rng):
-    """Two goals for a piece on opposite sides of it, or []."""
+def opposite_pushes(scene, piece, rng, one=False):
+    """Two goals for a piece on opposite sides of it, or []. With ``one`` a single goal is given where there is no room for two."""
     for apart in OPPOSITE:
         for _ in range(4):
             if goals := continuation.pushes_around(scene, piece, rng, apart):
                 return goals[:2]
-    return []
+    return continuation.places_free(scene, piece, 'push', rng, 1) if one else []
 
 
-def stand_above(arm, recording, number, rng):
+def stand_above(arm, recording, number, rng, one=False):
     """An episode of a recorded grasp or place with the hand carried straight above its piece, before anything is touched. ``(trial, late, shift, made)``. ``number`` takes the jaws' openings and the heights in turn."""
     piece, ticks, phases = recording.command['target_index'], recording.observation_ticks, recording['tick_phase']
     first, settled = int(np.flatnonzero(phases == 'close')[0]), int(np.flatnonzero(phases != 'settle')[0])
@@ -438,8 +438,8 @@ def stand_above(arm, recording, number, rng):
         raise ValueError('the piece lies up on others')
     if not WITHIN[0] < np.hypot(*scene.centre(piece)[:2]) < WITHIN[1]:
         raise ValueError('the piece is out of reach')
-    if not opposite_pushes(scene, piece, rng):
-        raise ValueError('no room for pushes to opposite sides')
+    if not opposite_pushes(scene, piece, rng, one):
+        raise ValueError('no room for a push' if one else 'no room for pushes to opposite sides')
     opening, jaw = (('closed', planner.CLOSED), ('half open', (planner.CLOSED + arm.opened) / 2), ('open', arm.opened))[number % 3]
     height = ABOVE_MM[0] + (ABOVE_MM[1] - ABOVE_MM[0]) * ((number * .381966 + rng.uniform(0, .1)) % 1)  # Even over any few in a row.
     top, joints = scene.clouds[piece][:, 2].max(), recording['tick_joint_positions_rad']
@@ -745,7 +745,7 @@ def recorded_state(args, arm, name, seed, rng):
         if args.mid_stroke:
             trial, late, shift, made = stand_mid_stroke(arm, recording, seed, rng)
         elif args.above:
-            trial, late, shift, made = stand_above(arm, recording, seed, rng)
+            trial, late, shift, made = stand_above(arm, recording, seed, rng, args.one_push)
         elif args.before_push:
             trial, late, shift = stand_before_push(arm, recording, rng, args.go_round)
         else:
@@ -1152,10 +1152,10 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
         return state
     listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng, state.get('first_targets', ()), 0 if state.get('from_rest') else LEAST_PIXELS)  # From rest the wrist camera sees hardly any piece, in recordings too.
     if args.above:  # Only what is asked for tells whether to go down onto the piece, or down on one side of it or the other.
-        goals = opposite_pushes(scene, own[1], rng)
+        goals = opposite_pushes(scene, own[1], rng, args.one_push)
         for number, choice in enumerate([('grasp', own[1], None, 'other command')] + [('push', own[1], goal, 'opposite goal') for goal in goals] if goals else []):
             state['rows'].append(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, number, *choice))
-            if not state['rows'][-1].get('saved'):
+            if not state['rows'][-1].get('saved') and not (args.one_push and choice[0] == 'push' and 'too slow' not in str(state['rows'][-1].get('why'))):  # One push is enough: after a failed one the other is tried.
                 break
         return state
     if args.lowering:
@@ -1454,6 +1454,7 @@ def main():
                         'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
     parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
     parser.add_argument('--above', action='store_true', help='the hand stands still straight above a piece: it is asked to grasp it and to push it to two opposite sides')
+    parser.add_argument('--one-push', action='store_true', help='with --above: also pieces with room for a push to one side only')
     parser.add_argument('--grasp-too', action='store_true', help='with --remake: from every state with two pushes or more also a grasp of the same piece, and nothing else')
     parser.add_argument('--each-once-first', action='store_true', help='with --live: one state of every attempt before the second of any')
     parser.add_argument('--live', type=Path, help='with --attempts: take attempts as they are written, until this file is there')
@@ -1502,6 +1503,8 @@ def main():
     if args.above and (args.before_push or args.around or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or args.whole
                        or args.own_only or set(args.from_commands) - {'grasp', 'place'} or set(args.commands) != {'grasp', 'push'}):
         parser.error('--above needs --commands grasp push, --from-commands grasp and/or place, and recordings')
+    if args.one_push and not args.above:
+        parser.error('--one-push belongs to --above')
     if args.grasp_too and (not args.remake or args.only):
         parser.error('--grasp-too belongs to --remake')
     if args.beside_goal and (args.now != 'release' or args.own_only):

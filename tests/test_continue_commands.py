@@ -271,7 +271,7 @@ def test_pushes_from_above_go_to_opposite_sides():
     for piece in range(5):
         for _ in range(10):
             goals = driver.opposite_pushes(pile, piece, rng)
-            assert len(goals) in (0, 2)
+            assert len(goals) in (0, 2) and len(driver.opposite_pushes(pile, piece, rng, True)) <= 2
             if goals:
                 one, two = (np.arctan2(*(np.array(goal) - pile.centre(piece)[:2])[::-1]) for goal in goals)
                 assert abs((one - two + np.pi) % (2 * np.pi) - np.pi) >= np.radians(120) - 1e-6
