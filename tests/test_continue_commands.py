@@ -277,6 +277,8 @@ def test_a_push_goes_on_after_a_stroke_that_fell_short():
     assert at and all(frame < 100 or 180 <= frame < 200 for frame in at)
     again = driver.stroke_moments(arm, joints, bodies, recording, taken, shown, 8, used=[k for k, _ in found])
     assert not {k for k, _ in again} & {k for k, _ in found}
+    first = driver.stroke_moments(arm, joints, bodies, recording, taken, shown, 8, left=(.07, .09))  # After the first stroke 80 mm are left, after the second 60.
+    assert first and {k for k, _ in first} < {k for k, _ in found} and all(130 <= shown[k] < 200 for k, _ in first)
 
 
 def test_goals_in_different_directions_include_one_that_suits_the_hand():

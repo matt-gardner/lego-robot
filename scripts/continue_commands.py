@@ -867,7 +867,7 @@ def policy_states(args, arm, name, seed, rng):
         with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
             shown = np.searchsorted(file['time_s'], np.array([tick for tick, _ in taken]) * DT - 1e-6)
             course = arm, file['joint_positions_rad'], file['body_poses_xyz_wxyz'], recording, taken, shown, args.decisions
-            wrong = dict(stroke_moments(*course, used_decisions(args.unlike or (), name, seed)) if args.after_strokes else push_moments(*course))
+            wrong = dict(stroke_moments(*course, used_decisions(args.unlike or (), name, seed), [mm / 1e3 for mm in args.left] if args.left else (TO_GO, math.inf)) if args.after_strokes else push_moments(*course))
         chosen, groups = list(wrong), ()
     elif args.hanging:
         with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
@@ -1029,8 +1029,10 @@ def push_moments(arm, joints, bodies, recording, taken, shown, most):
     return sorted(found)
 
 
-def stroke_moments(arm, joints, bodies, recording, taken, shown, most, used=()):
+def stroke_moments(arm, joints, bodies, recording, taken, shown, most, used=(), left=(TO_GO, math.inf)):
     """The strokes of a failed push, as ``[(decision, what)]``: at most ``most`` decisions, none of ``used`` nor one where hand and piece are as there.
+
+    Only where the piece has between ``left[0]`` and ``left[1]`` metres to go.
 
     ``after a stroke``: the first decision once the piece has come to rest again, short of its goal or beside its way. ``at the piece``: the last one before it begins to move, the hand
     at most ``AT_ONCE`` away. A stroke moves the piece by ``STROKE`` or more; pauses under half a second belong to it.
@@ -1051,7 +1053,7 @@ def stroke_moments(arm, joints, bodies, recording, taken, shown, most, used=()):
         at += before[-1:]
     here, found = lambda k: np.r_[hands[shown[k]], middles[shown[k]]], []
     for k, name in [pair for pairs in itertools.zip_longest([(k, 'after a stroke') for k in after], [(k, 'at the piece') for k in at]) for pair in pairs if pair]:
-        if len(found) < most and np.linalg.norm(goal - middles[shown[k]]) >= TO_GO and all(k != j and np.linalg.norm(here(k) - here(j)) > .005 for j in [*used, *(j for j, _ in found)] if shown[j] < len(gaps)):
+        if len(found) < most and left[0] <= np.linalg.norm(goal - middles[shown[k]]) < left[1] and all(k != j and np.linalg.norm(here(k) - here(j)) > .005 for j in [*used, *(j for j, _ in found)] if shown[j] < len(gaps)):
             found.append((k, name))
     return sorted(found)
 
@@ -1497,6 +1499,7 @@ def main():
     parser.add_argument('--before-push', action='store_true', help='with --attempts: failed pushes, from some seconds before the hand first meets the piece at a wrong place, from where it hesitates behind the piece, and from its wrong side. '
                         'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
     parser.add_argument('--after-strokes', action='store_true', help='with --before-push and --attempts: instead right after every stroke that left the piece short of its goal, and right before one; none that the sets --unlike have')
+    parser.add_argument('--left', type=float, nargs=2, metavar=('MM', 'MM'), help='with --after-strokes and --attempts: only where the piece has so many millimetres to go, from .. to; otherwise 15 or more. A push must move its piece by 10')
     parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
     parser.add_argument('--crowded', type=float, default=0., metavar='MM', help='with --around and --far: only pieces with another one this close, or two within twice that')
     parser.add_argument('--above', action='store_true', help='the hand stands still straight above a piece: it is asked to grasp it and to push it to two opposite sides')
@@ -1530,6 +1533,8 @@ def main():
         parser.error('--now needs --from-commands place --commands place, and recordings')
     if args.low and (args.far or args.now or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--low needs --from-commands place --commands place, and recordings')
+    if args.left and not (args.after_strokes and args.attempts and 8 < args.left[0] < args.left[1]):
+        parser.error('--left belongs to --after-strokes with --attempts, and begins above the 8 mm within which a push has succeeded')
     if args.after_strokes and not (args.before_push and (args.attempts or args.starts and args.around) and args.commands == ['push']):
         parser.error('--after-strokes belongs to --before-push --commands push with --attempts, or with --starts and --around')
     if bool(args.unlike) != bool(args.near_goal and args.attempts) and not args.lowering and not args.after_strokes:
