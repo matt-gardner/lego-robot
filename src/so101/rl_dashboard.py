@@ -543,7 +543,7 @@ def dashboard_header(path: str) -> str:
     active = "/design" if path.startswith("/design/") else path
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == active else "") + f'>{label}</a>'
-        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/design", "Design docs"))
+        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/play/", "Try the robot"), ("/design", "Design docs"))
     )
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
