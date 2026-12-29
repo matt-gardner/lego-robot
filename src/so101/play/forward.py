@@ -68,9 +68,12 @@ def forward(handler, path, port):
     for name, value in headers:
         handler.send_header(name, value)
     handler.send_header('Content-Length', str(len(content)))
-    handler.end_headers()
-    if handler.command != 'HEAD':
-        handler.wfile.write(content)
+    try:
+        handler.end_headers()
+        if handler.command != 'HEAD':
+            handler.wfile.write(content)
+    except (BrokenPipeError, ConnectionResetError):  # The page was closed while it waited for news.
+        handler.close_connection = True
 
 
 def below(handler_class, base, port):
