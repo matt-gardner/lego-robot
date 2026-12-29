@@ -39,7 +39,7 @@ def main():
                 continue
             line, look = lines[row['attempt']], measured[row['attempt']]['looks'][-1]
             own = E / f'other-commands/dagger-{number}/data'
-            trajectory = next(folder for base in (own, data) if (folder := base / 'trajectories' / line['trajectory']).exists())
+            trajectory = next(there for base in (own, data) if (there := base / 'trajectories' / line['trajectory']).exists())
             recording = load_trajectory(trajectory, piles=data / 'piles', robots=data / 'robot')
             with np.load(folder / 'motion' / f"{row['attempt']}.npz") as file, np.load(folder / 'decisions' / f"{row['attempt']}.npz") as plans:
                 joints, poses, times, told, starts = (file['tick_joint_positions_rad'].astype(float), file['body_poses_xyz_wxyz'].astype(float), file['time_s'], file['requested_joint_targets_rad'], plans['time_s'])
