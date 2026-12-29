@@ -77,6 +77,9 @@ OPENS_OFF, LAST_S = .005, 2.  # And metres from its goal, at least, at which a p
 # how near a hand stands at the piece; and less than this of a plan's way towards the goal is hesitating. From recordings: how near the hand is, and millimetres that it is carried aside and up.
 MEETS, BEHIND, SOON_S, TO_GO, AT_PIECE, HARDLY = .009, math.radians(45), (.5, 3.5, 2.), .015, .015, .010
 CLOSE_BY, ASIDE_MM, HIGHER_MM = (.010, .042), (0., 30.), (0., 20.)
+# With --above: millimetres from the top of a piece up to the middle of the jaws, and level from its middle; degrees that the hand is turned from the recorded grasp; seconds it then stands still;
+# metres that it is carried at most; radians between the two pushes, at least, where there is room and otherwise.
+ABOVE_MM, OVER_MIDDLE_MM, ABOVE_TURN_DEG, ABOVE_S, CARRIED, OPPOSITE = (15., 80.), 8., 60., (.2, 1.), .07, (math.radians(150), math.radians(120))
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -415,6 +418,51 @@ def stand_before_push(arm, recording, rng, round_deg=0.):
     raise ValueError('no moment from which the hand can be carried aside')
 
 
+def opposite_pushes(scene, piece, rng):
+    """Two goals for a piece on opposite sides of it, or []."""
+    for apart in OPPOSITE:
+        for _ in range(4):
+            if goals := continuation.pushes_around(scene, piece, rng, apart):
+                return goals[:2]
+    return []
+
+
+def stand_above(arm, recording, number, rng):
+    """An episode of a recorded grasp or place with the hand carried straight above its piece, before anything is touched. ``(trial, late, shift, made)``. ``number`` takes the jaws' openings and the heights in turn."""
+    piece, ticks, phases = recording.command['target_index'], recording.observation_ticks, recording['tick_phase']
+    first, settled = int(np.flatnonzero(phases == 'close')[0]), int(np.flatnonzero(phases != 'settle')[0])
+    scene = planner.Scene(tuple(recording.pile.part_bytes), recording['body_poses_xyz_wxyz'][0].astype(float), [])
+    if planner.covered(scene, piece):
+        raise ValueError('something lies on the piece')
+    if not WITHIN[0] < np.hypot(*scene.centre(piece)[:2]) < WITHIN[1]:
+        raise ValueError('the piece is out of reach')
+    if not opposite_pushes(scene, piece, rng):
+        raise ValueError('no room for pushes to opposite sides')
+    opening, jaw = (('closed', planner.CLOSED), ('half open', (planner.CLOSED + arm.opened) / 2), ('open', arm.opened))[number % 3]
+    height = ABOVE_MM[0] + (ABOVE_MM[1] - ABOVE_MM[0]) * ((number * .381966 + rng.uniform(0, .1)) % 1)  # Even over any few in a row.
+    top, joints = scene.clouds[piece][:, 2].max(), recording['tick_joint_positions_rad']
+    usable = [int(tick) for tick in ticks if max(settled, 300) + BLEND < tick < first]
+    for _ in range(40):
+        angle, off = rng.uniform(0, 2 * math.pi), rng.uniform(0, OVER_MIDDLE_MM) / 1e3
+        there = np.r_[scene.centre(piece)[:2] + off * np.array([math.cos(angle), math.sin(angle)]), top + height / 1e3]
+        near = [tick for tick in usable if np.linalg.norm(blade(arm, joints[tick].astype(float)) - there) < CARRIED]
+        if not near:
+            continue
+        tick = int(rng.choice(near))
+        orders = recording['requested_joint_targets_rad'][tick - 1].astype(float)
+        moved = move_hand(arm, orders, there - blade(arm, orders))
+        if moved is None:
+            continue
+        moved = np.r_[moved, jaw]
+        moved[4] += math.radians(rng.uniform(-ABOVE_TURN_DEG, ABOVE_TURN_DEG))
+        limits = np.asarray(arm.world.arm_limits(), float)
+        if (moved < limits[:, 0]).any() or (moved > limits[:, 1]).any() or arm.hits(moved, cKDTree(np.vstack(scene.clouds))):
+            continue
+        late = dict(moment_of(recording, tick), joint_offset=(moved - orders).tolist())
+        return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, float(np.linalg.norm(there - blade(arm, orders)) * 1e3), f'straight above, jaws {opening}'
+    raise ValueError('no moment from which the hand can be carried above the piece')
+
+
 def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=None, low=False, close_goals=False):
     """An episode at a random moment of the recording, perhaps with the hand shifted. Returns it with ``late`` and the shift in millimetres."""
     ticks, phases = recording.observation_ticks, recording['tick_phase']
@@ -694,6 +742,8 @@ def recorded_state(args, arm, name, seed, rng):
         made = None
         if args.mid_stroke:
             trial, late, shift, made = stand_mid_stroke(arm, recording, seed, rng)
+        elif args.above:
+            trial, late, shift, made = stand_above(arm, recording, seed, rng)
         elif args.before_push:
             trial, late, shift = stand_before_push(arm, recording, rng, args.go_round)
         else:
@@ -704,6 +754,13 @@ def recorded_state(args, arm, name, seed, rng):
         rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + still)
         while len(trial.demo.recorder.requested) < rest:
             trial._tick(trial.demo.recorder.request)
+    if args.above:
+        still = round(rng.uniform(*ABOVE_S) * 30)
+        rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + still)
+        while len(trial.demo.recorder.requested) < rest:
+            trial._tick(trial.demo.recorder.request)
+        if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
+            raise ValueError('touched a piece on the way')
     if args.now == 'close' and (recording.command['target_index'] in arm_touches(trial.demo.world) or not grasping.Continuation(trial, arm.site(trial.demo.world.joints())).surrounds()):
         raise ValueError('the hand is not in place')
     recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
@@ -720,6 +777,9 @@ def recorded_state(args, arm, name, seed, rng):
         state.update(made=made + (', still' if still else ''), still_s=still / 30)
         if still:
             ahead = np.repeat(recorder.request[None], 50, 0)
+    if args.above:
+        state.update(made=made, still_s=still / 30)
+        ahead = np.repeat(recorder.request[None], 50, 0)
     if args.hanging:
         state.update(made='held still over its goal', still_s=still / 30)
         ahead = np.repeat(recorder.request[None], 50, 0)
@@ -956,6 +1016,8 @@ def push_moments(arm, joints, bodies, recording, taken, shown, most):
 
 def asked_again(args, row):
     """Whether ``--remake`` gives this old answer again."""
+    if args.grasp_too:
+        return bool(row.get('saved')) and row['command'] == 'push'
     if args.only:
         return bool(row.get('saved')) and Path(row['saved']).name in args.only.read_text().split()
     return bool(row.get('saved')) and (row['kind'] not in UNCHANGED or row['kind'] in args.again)
@@ -995,6 +1057,10 @@ def kept_states(args, arm, name, seed, rng):
             ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(old['late'].get('joint_offset', np.zeros(6)))
         state = {key: value for key, value in old.items() if key not in ('rows', 'own', 'pressed', 'lifted', 'touches', 'hand', 'joints')}
         state['asked'] = [(Path(row['saved']).name, (row['command'], row['target'], row['goal'], row['differs'])) for row in rows]
+        if args.grasp_too:  # Not the old answers but one more, and only where several goals make the command and not the picture tell.
+            if len(rows) < 2 or len({row['target'] for row in rows}) > 1:
+                continue
+            state.update(asked=[(None, ('grasp', rows[0]['target'], None, 'other command'))], answered=len(old['rows']))
 
         def repeats(again, trial=trial):
             for _ in range(100):
@@ -1075,11 +1141,21 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     pixels = planner.WristViewAside(arm, scene).seen(joints, scene.poses)
     state.update(own=own, pressed=pressed, lifted=lifted, touches=touched, hand=hand.tolist(), joints=joints.tolist(), rows=[])
     if 'asked' in state:
-        for state['replaces'], choice in state.pop('asked'):
-            state['rows'].append(dict(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice), replaces=state['replaces']))
-        del state['replaces']
+        before = state.pop('answered', 0)  # Of other answers that this state has already.
+        for replaces, choice in state.pop('asked'):
+            replaced = {} if replaces is None else dict(replaces=replaces)
+            state.update(replaced)
+            state['rows'].append(dict(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, before + len(state['rows']), *choice), **replaced))
+        state.pop('replaces', None)
         return state
     listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng, state.get('first_targets', ()), 0 if state.get('from_rest') else LEAST_PIXELS)  # From rest the wrist camera sees hardly any piece, in recordings too.
+    if args.above:  # Only what is asked for tells whether to go down onto the piece, or down on one side of it or the other.
+        goals = opposite_pushes(scene, own[1], rng)
+        for number, choice in enumerate([('grasp', own[1], None, 'other command')] + [('push', own[1], goal, 'opposite goal') for goal in goals] if goals else []):
+            state['rows'].append(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, number, *choice))
+            if not state['rows'][-1].get('saved'):
+                break
+        return state
     if args.lowering:
         number = int(hashlib.sha256(state['id'].encode()).hexdigest()[:6], 16)
         listed = [(3, [('place', own[1], goal, differs) for goal, differs in goals_around(scene, own[1], own[2], number, rng)])] if lifted else []
@@ -1375,6 +1451,8 @@ def main():
     parser.add_argument('--before-push', action='store_true', help='with --attempts: failed pushes, from some seconds before the hand first meets the piece at a wrong place, from where it hesitates behind the piece, and from its wrong side. '
                         'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
     parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
+    parser.add_argument('--above', action='store_true', help='the hand stands still straight above a piece: it is asked to grasp it and to push it to two opposite sides')
+    parser.add_argument('--grasp-too', action='store_true', help='with --remake: from every state with two pushes or more also a grasp of the same piece, and nothing else')
     parser.add_argument('--each-once-first', action='store_true', help='with --live: one state of every attempt before the second of any')
     parser.add_argument('--live', type=Path, help='with --attempts: take attempts as they are written, until this file is there')
     parser.add_argument('--failed-only', action='store_true', help='with --live: nothing from attempts that succeeded')
@@ -1419,6 +1497,11 @@ def main():
     if args.before_push and (args.after_pick or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake
                              or args.commands != ['push'] and args.commands != ['push', 'view'] or not args.attempts and (not args.around or args.from_commands != ['push'])):
         parser.error('--before-push needs --commands push (or push view), and --attempts, or recordings with --from-commands push and --around')
+    if args.above and (args.before_push or args.around or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or args.whole
+                       or args.own_only or set(args.from_commands) - {'grasp', 'place'} or set(args.commands) != {'grasp', 'push'}):
+        parser.error('--above needs --commands grasp push, --from-commands grasp and/or place, and recordings')
+    if args.grasp_too and (not args.remake or args.only):
+        parser.error('--grasp-too belongs to --remake')
     if args.beside_goal and (args.now != 'release' or args.own_only):
         parser.error('--beside-goal needs --now release, without --own-only')
     if args.whole and not args.own_only:
@@ -1463,7 +1546,7 @@ def main():
         if args.not_piles:
             without = set(args.not_piles.read_text().split())
             jobs = [job for job in jobs if job[1].split('/')[0] not in without]
-        if args.lowering or args.mid_stroke or args.endings or args.hanging or args.empty or args.missed:  # Numbered, so that their directions, heights, or the ways to be off, are even.
+        if args.lowering or args.mid_stroke or args.endings or args.hanging or args.empty or args.missed or args.above:  # Numbered, so that their directions, heights, or the ways to be off, are even.
             jobs = [(args, name, args.seed * 10000 + number) for number, (_, name, _) in enumerate(jobs)]
     if args.skip:  # Finished there already.
         jobs = [job for job in jobs if not any(state_file(argparse.Namespace(out=out), *job[1:]).exists() for out in args.skip)]

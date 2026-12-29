@@ -266,6 +266,25 @@ def test_goals_in_different_directions_include_one_that_suits_the_hand():
     assert several > 20 and round_it > 5
 
 
+def test_pushes_from_above_go_to_opposite_sides():
+    pile, rng, found = scene(), np.random.default_rng(1), 0
+    for piece in range(5):
+        for _ in range(10):
+            goals = driver.opposite_pushes(pile, piece, rng)
+            assert len(goals) in (0, 2)
+            if goals:
+                one, two = (np.arctan2(*(np.array(goal) - pile.centre(piece)[:2])[::-1]) for goal in goals)
+                assert abs((one - two + np.pi) % (2 * np.pi) - np.pi) >= np.radians(120) - 1e-6
+                found += 1
+    assert found > 5
+
+
+def test_a_grasp_is_added_only_for_saved_pushes():
+    args = SimpleNamespace(grasp_too=True, only=None, again=[])
+    row = lambda command, saved: dict(command=command, saved=saved, kind='straight')
+    assert driver.asked_again(args, row('push', 'a/traj_1')) and not driver.asked_again(args, row('push', None)) and not driver.asked_again(args, row('grasp', 'a/traj_1'))
+
+
 def test_goals_for_the_end_of_a_place_are_below_the_piece_and_on_both_sides():
     pile, rng, found = scene(), np.random.default_rng(1), 0
     for number in range(100):
