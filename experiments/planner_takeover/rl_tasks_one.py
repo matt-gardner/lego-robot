@@ -24,6 +24,6 @@ for row in ordered:
     if not place.is_symlink():
         place.symlink_to(os.path.relpath((E / 'data/trajectories' / row['trajectory']).resolve(), place.parent.resolve()))
     assert (place / 'trajectory.json').exists(), place
-out.write_text(json.dumps(ordered, indent=1))
+out.write_text(json.dumps([{'task_group' if key == 'group' else key: value for key, value in row.items()} for row in ordered], indent=1))  # Attempts have a ``group`` of their own.
 for n in (100, 300, 600, len(ordered)):
     print(n, {group: sum(row['group'] == group for row in ordered[:n]) for group in sorted({row['group'] for row in ordered})})
