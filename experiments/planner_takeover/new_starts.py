@@ -66,6 +66,9 @@ def one_pile(job):
             rows.append(dict(result='no recording to begin from'))
         else:
             used |= {int(doc['command']['target_index']) for _, doc in docs}
+            docs = [(folder, doc) for folder, doc in docs if doc['command']['phrase'] in ('grasp', 'place')]  # Pushes begin with the jaws shut, which no grasp does.
+            if not docs:
+                raise ValueError('no grasp or place to begin from')
             folder, doc = docs[int(rng.integers(len(docs)))]
             recording = f'{pile}/{folder.name}'
             _, trial = at_start(arm, load_trajectory(folder), doc['command']['target_index'])
