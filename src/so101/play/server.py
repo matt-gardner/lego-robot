@@ -182,7 +182,7 @@ class Worker:
         text = dict(away='No model is connected at the moment, so commands cannot run. Everything else works.', off='The model loads when you first use it. That takes up to a minute.',
                     loading='The model is loading. This takes up to a minute.', ready='The model is ready.', busy='The model is working.',
                     waiting='The model is learning right now. Its answer can take some minutes; the robot simply waits.',
-                    gallery=f"The Gallery is using the graphics processor{f' until about {until}' if until else ''}, so the model cannot run now. Everything else works.").get(state)
+                    gallery=f"The graphics processor is busy with the Gallery or a test{f' until about {until}' if until else ''}, so the model cannot run now. Everything else works.").get(state)
         return dict(state=state, text=text or self.told.get('text', ''), usable=state not in ('away', 'gallery'))
 
 
