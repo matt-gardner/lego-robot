@@ -90,7 +90,13 @@ def main():
     parser.add_argument('--not', type=Path, nargs='*', default=[], dest='without', help='lists whose pile and piece are left out')
     parser.add_argument('--first-seed', type=int, required=True)
     parser.add_argument('--name', default='rl')
+    parser.add_argument('--first-number', type=int, default=0, help='of the names')
+    parser.add_argument('--file', default='STARTS.json')
+    parser.add_argument('--turn', nargs='+', default=['correction', 'tried', 'correction', 'tried', 'recording'], help='sources in turns')
+    parser.add_argument('--small', type=int, default=3, help='every so many-th start has under 40 pieces')
     args = parser.parse_args()
+    if (args.out / args.file).exists():
+        parser.error(f'{args.file} is there already; a list that is handed over never changes')
     data, rng, (bad, hashes), rows, why = args.data, np.random.default_rng(args.seed), forbidden(args.data), [], Counter()
     without = {(row['trajectory'].split('/')[0], row['target']) for path in args.without for row in json.loads(path.read_text())}
     allowed = lambda pile: pile not in bad and not ask_only(pile)
@@ -124,7 +130,7 @@ def main():
                 why['tried', 'recording not found'] += 1
             else:
                 add('tried', path.resolve(), good, tried=dict(round=number, attempt=line['attempt'], success=bool(line['success'])))
-    known, spare = {row['trajectory'].split('/')[0] for row in rows}, round(args.count * .15)
+    known, spare = {row['trajectory'].split('/')[0] for row in rows}, round(args.count * args.turn.count('recording') / len(args.turn) * .75)
     sizes = {path.parent.name: len(json.loads(path.read_text())['plan']) for path in (data / 'piles').glob('pile_*/pile.json') if allowed(path.parent.name) and path.parent.name not in known and (data / 'trajectories' / path.parent.name).exists()} if spare else {}
     found = 0
     for pile in rng.permutation(sorted(pile for pile, size in sizes.items() if 25 <= size <= 110)):
@@ -140,23 +146,22 @@ def main():
     rows.sort(key=lambda row: (row['command'] != 'grasp', row['quality']))
     chosen, taken = [], Counter()
     pairs = set(without)
-    turn = ['correction', 'tried', 'correction', 'tried', 'recording']
     for k in range(args.count):
-        crowded, source, most = k % 3 != 2, turn[k % 5], 1 if k < 64 else 2
+        crowded, source, most = k % args.small != args.small - 1, args.turn[k % len(args.turn)], 1 if k < 64 else 2
         free = [row for row in rows if (row['trajectory'].split('/')[0], row['target']) not in pairs and taken[row['trajectory'].split('/')[0]] < most]
         tests = (lambda row: row['source'] == source and (row['pieces'] >= 40) == crowded, lambda row: row['source'] != 'recording' and (row['pieces'] >= 40) == crowded, lambda row: (row['pieces'] >= 40) == crowded, lambda row: True)
         row = next((row for test in tests for row in free if test(row)), None)
         if row is None:
             break
         pile = row['trajectory'].split('/')[0]
-        chosen.append(dict(row, name=f'{args.name}-{k:03d}', number=0, seed=args.first_seed + k))
+        chosen.append(dict(row, name=f'{args.name}-{args.first_number + k:03d}', number=0, seed=args.first_seed + k))
         pairs.add((pile, row['target']))
         taken[pile] += 1
 
     links = args.out / 'data'
-    (links / 'trajectories').mkdir(parents=True)
+    (links / 'trajectories').mkdir(parents=True, exist_ok=True)
     for name in ('.rust-pile-flat-index.json', 'catalog', 'collection-logs', 'engine', 'piles', 'robot', 'sft'):
-        (links / name).symlink_to(os.path.relpath(data / name, links))
+        (links / name).is_symlink() or (links / name).symlink_to(os.path.relpath(data / name, links))
     for row in chosen:
         place = links / 'trajectories' / row['trajectory']
         place.parent.mkdir(exist_ok=True)
@@ -164,7 +169,7 @@ def main():
             place.symlink_to(os.path.relpath(row.pop('folder'), place.parent))
         row.pop('folder', None)
         row['recordings'] = str(links.resolve().relative_to(E)) if links.resolve().is_relative_to(E) else str(links)
-    (args.out / 'STARTS.json').write_text(json.dumps(chosen, indent=1))
+    (args.out / args.file).write_text(json.dumps(chosen, indent=1))
     for some, name in ((chosen[:64], 'first 64'), (chosen, 'all')):
         print(name, len(some), dict(Counter(row['source'] for row in some)), dict(Counter(row['command'] for row in some)), '40+', sum(row['pieces'] >= 40 for row in some), '80+', sum(row['pieces'] >= 80 for row in some), 'piles', len({row['trajectory'].split('/')[0] for row in some}),
               'quality', dict(Counter(row['quality'] for row in some)), 'tried with success', sum(row.get('tried', {}).get('success', False) for row in some), 'before s', np.percentile([-row['late']['offset_s'] for row in some], [0, 50, 100]).round(2).tolist(), 'jaws rad', np.percentile([row['open_rad'] for row in some], [0, 50, 100]).round(2).tolist())
