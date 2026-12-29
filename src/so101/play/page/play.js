@@ -379,7 +379,7 @@ function show() {
   if (!spot) $("spot-notes").hidden = true;
 
   const ready = chosen.target !== null && (!spot || chosen.goal) && !blocked;
-  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? (worker.state === "loading" ? "The model is loading …" : "The robot decides …") : "")
+  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? ({loading: "The model is loading …", waiting: "The model is training, please wait …"}[worker.state] ?? "The robot decides …") : "")
     : busy ? "" : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);

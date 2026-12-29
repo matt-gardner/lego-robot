@@ -4,7 +4,8 @@
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip libgl1 libegl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/* \
- && groupadd --gid 502 mgweb && useradd --uid 401 --gid 502 --create-home app
+ && groupadd --gid 502 mgweb && useradd --uid 401 --gid 502 --create-home app \
+ && install -d -o app -g mgweb /data
 RUN pip install --no-cache-dir --break-system-packages numpy==2.2.6 scipy==1.18.1 mujoco==3.17.0
 WORKDIR /app
 COPY *.whl ./

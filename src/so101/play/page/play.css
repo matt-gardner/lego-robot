@@ -76,7 +76,7 @@ select { padding: 6px 8px; border: 1px solid #c9d1d9; border-radius: 8px; backgr
 #worker { display: flex; gap: 8px; font-size: 13.5px; color: var(--soft); }
 #worker i { flex: none; width: 9px; height: 9px; margin-top: 6px; border-radius: 50%; background: #9aa6b1; }
 #worker[data-state=ready] i, #worker[data-state=busy] i { background: #2aa24f; }
-#worker[data-state=loading] i { background: #e39b1b; animation: pulse 1s ease-in-out infinite alternate; }
+#worker[data-state=loading] i, #worker[data-state=waiting] i { background: #e39b1b; animation: pulse 1s ease-in-out infinite alternate; }
 #worker[data-state=away] i, #worker[data-state=gallery] i { background: var(--bad); }
 @keyframes pulse { to { opacity: .3; } }
 

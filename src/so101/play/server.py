@@ -33,7 +33,7 @@ PAGE = Path(__file__).with_name('page')
 MODELS = dict(best=dict(name='Best tested', note='turn-mix-6'), rl=dict(name='Newest, not tested yet', note='rl-sft-1'))
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png'}
 AWAY = 45.  # Seconds without a word from the model's side after which it counts as absent. It asks every 20.
-PATIENCE = 240.  # Seconds that one decision may take; the first includes loading the model.
+PATIENCE = 900.  # Seconds that one decision may take: the first includes loading the model, and training may go first.
 KEPT_PLAYS = 300
 BIGGEST = 64 << 20
 # LEGO's own common colours.
@@ -184,6 +184,7 @@ class Worker:
         until = self.told.get('until')
         text = dict(away='The model is not connected at the moment.', off='The model loads when you first use it. That takes up to a minute.',
                     loading='The model is loading. This takes up to a minute.', ready='The model is ready.', busy='The model is working.',
+                    waiting='The model is training right now. It answers as soon as this step is done.',
                     gallery=f"The Gallery is using the graphics processor{f' until about {until}' if until else ''}, so the model cannot run now. Everything else works.").get(state)
         return dict(state=state, text=text or self.told.get('text', ''), usable=state not in ('away', 'gallery'))
 
