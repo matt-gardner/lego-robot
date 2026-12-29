@@ -35,6 +35,7 @@ import types
 
 import continue_commands as commands  # First: sets thread counts before numpy.
 import numpy as np
+from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
 import displaced_hands
@@ -64,7 +65,7 @@ ONLY = set(Path(os.environ['ONLY']).read_text().splitlines()) if os.environ.get(
 SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
 AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was too slow in the round's own corrections.
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
-FROM_REST, STANDS_S = os.environ.get('FROM_REST') == '1', .5  # With RANKS: only the moments of ``from_rest``, for tries that began at rest.
+FROM_REST = os.environ.get('FROM_REST') == '1'  # With RANKS: only the moments of ``from_rest``.
 
 
 def right_already(arm, recording, motion, ticks, first, not_these, most):
@@ -226,14 +227,14 @@ def moments(arm, motion, ticks, first, target, command, part):
 
 
 def from_rest(arm, recording, line, motion, ticks, first):
-    """``[(decision, name)]`` for a failed try that began at rest, at most one of each:
+    """``[(decision, name)]`` for a failed try, in this order; for tries that began at rest, and for hands that stand ready and do not close:
 
-    stands ready   the hand has stood for ``STANDS_S`` with open jaws, within 8 mm level and high and 10 degrees of the nearest fitting grasp: close now, from this very state. The first such decision before the first closing
+    stands ready   up to two: the hand stands still with open jaws and the piece between them, so that closing right here would meet it. Of all such decisions before the first closing the one in the middle, then the first.
+                   The only answer is to close at once from this very state; what does not lift the piece is left out
     under way      2 to 4 s before the first closing, or before the hand came to where it stood last if it never closes: nothing touched, and the hand still 25 mm or more beside the piece or 40 mm over where it stopped.
-                   The answer goes all the way and closes on time. The one in the middle of those there are; if there is none, the last one that is earlier
-    Only ``stands ready`` comes first; a try that never stood ready begins with ``under way``."""
+                   The answer goes all the way and closes on time. The one in the middle of those there are; if there is none, the last one that is earlier"""
     told, joints, target = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), recording.command['target_index']
-    part, poses, place_error.ARM = recording.pile.part_bytes[target], motion['body_poses_xyz_wxyz'].astype(float), arm
+    part, poses, found = recording.pile.part_bytes[target], motion['body_poses_xyz_wxyz'].astype(float), []
     lifted, shut = lift_tick(motion, part, target), told[:, 5] < grasping.SHUT
     until = len(told) - 1 if lifted is None else lifted
     closes = next((t for t in range(first + 1, until) if shut[t] and not shut[t - 1]), None)
@@ -245,18 +246,17 @@ def from_rest(arm, recording, line, motion, ticks, first):
             start -= 25
         return start
     body = lambda tick: poses[min(len(poses) - 1, int(np.searchsorted(motion['time_s'], tick * DT - 1e-6)))]
-    cloud, judge, found = planner.surface_points(part), Judge(recording, target), []
+    cloud, ready = planner.surface_points(part), []
     for k in known:
         tick = ticks[k]
-        if (tick - stood_since(tick)) * DT < STANDS_S:  # Also a hand that is held up: of the tries that never close, most that stand right press on something, and there closing is the answer, not going up and over.
+        if tick - 50 < first or np.linalg.norm(site(tick)[:3] - site(tick - 50)[:3]) >= .002 or shut[tick - 1]:  # Also a hand that is held up: there closing is the answer, not going up and over.
             continue
-        now = body(tick)
-        if np.linalg.norm(cloud @ planner.rotation(now[target, 3:]).T + now[target, :3] - site(tick)[:3], axis=1).min() > .04:
-            continue
-        at = judge(now, joints[tick])
-        if at and at['level'] <= 8 and abs(at['high']) <= 8 and abs(at['turn']) <= 10:
-            found.append((k, 'stands ready'))
-            break
+        now, hand = body(tick), site(tick)
+        points = cloud @ planner.rotation(now[target, 3:]).T + now[target, :3]
+        if np.linalg.norm(points - hand[:3], axis=1).min() < .05 and (meets := arm.contact(hand[:3], planner.rotation(hand[3:]), cKDTree(points))) is not None and joints[tick][5] >= meets:  # As ``Continuation.surrounds``.
+            ready.append(k)
+    if ready:
+        found = [(k, 'stands ready') for k in dict.fromkeys([ready[len(ready) // 2], ready[0]])]
     rows, arrives = line['outcome']['touches']['rows'], closes or stood_since(until)
     free = lambda tick: not next((touched for start, touched in reversed(rows) if start <= tick), [])
     stop = site(arrives)
@@ -418,11 +418,20 @@ if os.environ.get('SINK'):  # The same for hands that must not close where they 
     displaced_hands.ComesDown.straight_from, displaced_hands.ComesDown.heights = grasping.Sinking.straight_from, grasping.Sinking.heights
 
 
+def close_now(command, begin, make):
+    """The jaws close where the hand stands, and nothing else is tried."""
+    going = make(begin(), GOES['right'], False)
+    report = going.run('carry on', [], height=None)
+    yield report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going
+
+
 def goings(command, begin, **state):
     if GOES['right'] is not None:  # To the grasp nearest to the hand, not to where the policy was heading; it may close where it stands.
         make = MAKES['place' if command == 'place' else 'grasp']
+        if GOES['now']:
+            return close_now(command, begin, make)
         return ((report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going)
-                for report, going in grasping.corrections(begin, GOES['right'], 2, False, GOES['now'], 3, make=make))
+                for report, going in grasping.corrections(begin, GOES['right'], 2, False, False, 3, make=make))
     displaced_hands.OFF['now'] = True
     return displaced_hands.up_first(command, begin) if GOES['up'] else displaced_hands.at_once(command, begin, tries=2, most=3, **state)
 
