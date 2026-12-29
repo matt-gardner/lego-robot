@@ -85,7 +85,7 @@ def main():
     for name, some in (('held up', [row for row in asked if row['used']]), ('taught, touches a piece', [row for row in taught if row['on'] != 'nothing']), ('taught, touches nothing, under 15 mm from closing height', [row for row in taught if row['on'] == 'nothing' and row['note']['beside_mm'] < 25])):
         if some:
             up = np.array([row['most_up_mm'] for row in some])
-            print(f'{name}: {len(some)}; rises over 5 mm in the first 0.5 s: {np.mean(up > 5):.0%}, over 10 mm {np.mean(up > 10):.0%}; order below the hand, 10/50/90%: {np.percentile([row["note"]["order_under_mm"] for row in some], [10, 50, 90]).round(1)} mm; closes within 0.5 s {np.mean([(row["closes_s"] or 9) < .5 for row in some]):.0%}')
+            print(f'{name}: {len(some)}; rises over 5 mm in the first 0.5 s: {np.mean(up > 5):.0%}, over 10 mm {np.mean(up > 10):.0%}; order below the hand, 10/50/90%: {np.percentile([row["note"]["order_under_mm"] for row in some], [10, 50, 90]).round(1)} mm; closes within 0.5 s {np.mean([row["closes_s"] is not None and row["closes_s"] < .5 for row in some]):.0%}')
 
 
 if __name__ == '__main__':
