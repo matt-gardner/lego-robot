@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 PAGE = Path(__file__).with_name('page')
-MODELS = dict(best=dict(name='Best tested', note='turn-mix-6'), rl=dict(name='Newest, not tested yet', note='rl-sft-1'))
+MODELS = dict(best=dict(name='Best tested', note='turn-mix-6'), rl=dict(name='Newest, early and untested', note='rl-sft-1'))
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png'}
 AWAY = 45.  # Seconds without a word from the model's side after which it counts as absent. It asks every 20.
 SILENCE = dict(waiting=1200., loading=90., busy=90.)  # The same after it said this: training goes first, or it has its hands full.
@@ -387,6 +387,7 @@ class Play:
                 targets = np.asarray(answer[1].get('targets'), float)
                 if targets.ndim != 2 or targets.shape[1] != 6 or not 2 <= len(targets) <= 50 or not np.isfinite(targets).all():
                     raise Refused('The model sent something that is not a motion.')
+                self._colours(answer[1])
                 if picture := self._picture(answer[1], play, state['time']):
                     pictures.append(picture)
                 began = time.monotonic()
