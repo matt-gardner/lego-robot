@@ -41,6 +41,16 @@ def test_the_roll_counts_more_until_the_jaws_close_and_nothing_else_changes():
     assert float(sum(part['action_loss'] for part in parts)) == pytest.approx(float(more['action_loss']), rel=1e-4)
 
 
+def test_the_whole_arm_can_count_more_in_some_rows():
+    outputs, batch = outputs_and_batch()
+    used, terms = torch.ones(6, 2, dtype=torch.bool), (.02, .8, 1., 0., .1)
+    loss = lambda batch: float(supervised_loss_terms(outputs, batch, used, 'cpu', 1., 1., .1, depth=terms)['action_loss'])
+    weight = torch.ones(6, 50)
+    assert loss(dict(batch, arm_weight=weight)) == loss(batch)
+    weight[1, :10] = 3.
+    assert loss(dict(batch, arm_weight=weight)) - loss(batch) == pytest.approx(float(2 * outputs[0][1, :10, :5].sum() / (6 * 50 * 6)), rel=1e-4)
+
+
 def test_a_batch_names_its_scenes_and_the_steps_until_the_jaws_close():
     batches = object.__new__(CorrectionBatches)
     keys = [f'single{i}' for i in range(4)] + ['a stay', 'a turn', 'b stay', 'b turn']

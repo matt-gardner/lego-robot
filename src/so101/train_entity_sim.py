@@ -510,7 +510,9 @@ def supervised_loss_terms(
     action_mask, taught = valid_steps[:, :, None], taught_joints(batch, valid_steps)
     action_denominator = (taught.sum().clamp_min(1)
                           if normalizers is None else normalizers["action"])
-    weight = 1. if "roll_weight" not in batch else torch.ones_like(action_losses[:, :, :6])
+    weight = 1. if not {"roll_weight", "arm_weight"} & set(batch) else torch.ones_like(action_losses[:, :, :6])
+    if "arm_weight" in batch:  # More for the whole arm in some rows, as until the first touch of a push: there it is decided from which side.
+        weight[..., :5] = batch["arm_weight"].to(weight)[..., None]
     if "roll_weight" in batch:  # More for the roll of some windows; what the other joints and windows count stays as it is.
         weight[..., ROLL] = batch["roll_weight"].to(weight)
     action_loss = (action_losses[:, :, :6] * taught * weight).sum() / action_denominator
