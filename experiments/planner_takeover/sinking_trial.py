@@ -52,7 +52,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
     args.three = args.two = args.sinking = True
-    args.small = args.evaluation = False
+    args.small = args.evaluation = args.alone = False
     args.enough_s, args.corrections = 500., args.out / 'all'
     for name in ('states', 'all/trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
