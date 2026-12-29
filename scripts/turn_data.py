@@ -580,9 +580,13 @@ def main():
     demo_recorder.engine(wheels=args.data / 'engine')
     todo = [job for job in (wide_jobs(args) if args.wide else jobs(args, planner.Arm(str(args.data / 'robot' / ROBOT)))) if not (args.out / 'states' / f"{job['name']}.json").exists()]
     print(len(todo), 'to do', flush=True)
+    left, took = len(todo), []
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for name, words, seconds in pool.imap_unordered(check, [(args, job) for job in todo], chunksize=1):
             print(name, seconds, 's', words, flush=True)
+            left, took = left - 1, [*took[-39:], seconds]
+            if left * sum(took) / len(took) / args.processes < 1800 and len(took) >= min(20, len(todo)) and not (args.out / 'running-out').exists():
+                (args.out / 'running-out').write_text(f'{left} starts left, {sum(took) / len(took):.0f} s each of late\n')
 
 
 if __name__ == '__main__':
