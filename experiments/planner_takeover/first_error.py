@@ -62,7 +62,7 @@ def study(job):
     surface = planner.surface_points(part)
     frame = lambda tick: min(len(times) - 1, int(np.searchsorted(times, tick * DT - 1e-6)))
     shut = told[first:, 5] < grasping.SHUT
-    begins = [first + int(k) for k in np.flatnonzero(shut & ~np.r_[False, shut[:-1]])]
+    begins = [first + int(k) for k in np.flatnonzero(shut & ~np.r_[True, shut[:-1]])]  # Jaws that are shut from the start on, as in some starts from the arm's home, do not close then.
     until = begins[0] if begins else len(told) - 1
     ticks = [round(float(start) / DT) for start in starts]
     known, slow = [k for k, tick in enumerate(ticks) if tick <= until], []
