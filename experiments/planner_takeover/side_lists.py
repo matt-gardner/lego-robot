@@ -69,7 +69,7 @@ def main():
         (results / name).write_text(''.join(line + '\n' for line in lines))
     (results / 'sha256.txt').write_text(f'{digest}  of the lines "recording_id recording_sha256" of use.txt, sorted by id\n')
     size = lambda row: '80+' if row['pieces'] >= 80 else '40-79'
-    print(len(rows), 'audited,', len(use), 'to use from', len({row['pile'] for row in use.values()}), 'piles,', len({mark['id'] for mark in marks.values()}), 'scenes;', dict(Counter(map(size, use.values()))), '; own positions', sum(mark['own'] for mark in marks.values()))
+    print(len(rows), 'audited,', len(use), 'to use from', len({row['pile'] for row in use.values()}), 'piles,', len({mark['id'] for mark in marks.values()}), 'scenes;', dict(Counter(map(size, use.values()))), '; own positions', dict(Counter(str(mark['own']) for mark in marks.values())))
     print('left out:', Counter(why.values()).most_common(8))
     for place in ('right', 'near', 'far', 'own', 'other side'):
         some = [use[key] for key in use if marks[key]['place'] == place]

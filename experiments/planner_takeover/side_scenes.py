@@ -5,7 +5,8 @@ usage: side_scenes.py DATA OUT --attempts FOLDER [FOLDER ...] --not-piles FILE [
 
 Two sources, in turns, one scene a pile (a file with two saved answers takes its pile):
 own        a failed attempt of a model (whole grasp, or whole place before the first lift): its last decision before the first closing, up to 10 back, with the jaws open, nothing touched, the told piece at rest (also where the hand has pushed it),
-           and the hand 5 to 35 mm beside the nearest fitting grasp and at most 25 mm over it. One answer goes on from exactly there; the others are the right place and the other side, at the same height.
+           and the hand 5 to 35 mm beside the nearest fitting grasp and at most 25 mm over it. One answer goes on from exactly there (own: state); the others are the right place and the other side, at the same height.
+           Where there is none, mostly because the hand touches something by then, only the place counts (own: place): as far beside as the model closed, at a height where nothing is touched.
 recording  a moment on the way down to a recording's own grasp.
 The way to the side is ``across`` the jaws' closing or ``along`` the piece, by turns of a coin, up to 25 degrees off; which side is near is a coin's too. The height is the lowest of HEIGHTS at which arm and fingers are free of all
 pieces at all three places. The distance counts from the nearest fitting grasp: along a long piece the hand goes farther out. The wrist is turned as the right grasp needs, so only the place differs. The hand gets there over the heap, stands 0.6 to 1.2 s and is then asked: planner answers with the turn on the way (Sinking).
@@ -137,7 +138,19 @@ def own_moment(args, arm, job):
             continue
         level, high = beside(arm, joints[tick], grasp)
         if OWN[0] <= np.linalg.norm(level) <= OWN[1] and -.002 <= high <= HIGHEST:
-            return dict(job, target=int(target), late=line['late'], motion=str(folder / 'motion' / f"{line['attempt']}.npz"), tick=tick, first=int(first), weights=line['weights'])
+            return dict(job, target=int(target), late=line['late'], motion=str(folder / 'motion' / f"{line['attempt']}.npz"), tick=tick, first=int(first), weights=line['weights'], own='state')
+    # Mostly the hand touches something by then. So only the place: how far beside the nearest fitting grasp the model closed, or stood last; asked from the last decision at which nothing was touched.
+    end = min(until, len(joints) - 1)
+    now = min(len(poses) - 1, int(np.searchsorted(times, end * DT - 1e-6)))
+    scene = planner.Scene(recording.pile.part_bytes, poses[now], recording.static_boxes)
+    grasp = None if np.linalg.norm(scene.clouds[target] - arm.site(joints[end])[:3], axis=1).min() > .06 else right_grasp(arm, scene, target, joints[end])[0]
+    level = np.zeros(2) if grasp is None else beside(arm, joints[end], grasp)[0]
+    if not OWN[0] <= np.linalg.norm(level) <= OWN[1]:
+        return dict(job, none='closed right, or too far off')
+    for tick in [int(tick) for tick in ticks if first < tick < until][::-1]:
+        now = min(len(poses) - 1, int(np.searchsorted(times, tick * DT - 1e-6)))
+        if not touched(tick) and not shut[tick - 1] and np.abs(poses[max(0, now - 3):now + 1, target] - poses[now, target]).max() <= turning.LAIN:
+            return dict(job, target=int(target), late=line['late'], motion=str(folder / 'motion' / f"{line['attempt']}.npz"), tick=tick, first=int(first), weights=line['weights'], own='place', level=level.tolist())
     return dict(job, none='no such moment')
 
 
@@ -153,9 +166,9 @@ def scene_of(args, arm, job):
         return [dict(result='no grasp fits')], {}
     closing = turning.closing_way(planner.rotation(arm.site(np.r_[grasp['at'], grasp['opened']])[3:]))
     jaw, unit = max(float(joints[5]), grasp['opened']), lambda angle: np.array([math.cos(angle), math.sin(angle)])
-    own, chosen = job['source'] == 'own', None
+    own, chosen = job.get('own'), None
     if own:
-        level, high = beside(arm, joints, grasp)
+        level, high = (np.array(job['level']), 0.) if own == 'place' else beside(arm, joints, grasp)
         size = float(np.linalg.norm(level))
         for _ in range(4):
             turn, room = draw.uniform(-.44, .44), FAR if size < NEAR[1] else NEAR
@@ -164,9 +177,13 @@ def scene_of(args, arm, job):
             low = draw.uniform(room[0], room[1] - .004)
             if (other := reached(arm, scene, target, obstacles, grasp, jaw, other, low, room[1])) is None:
                 continue
-            if (found := places(arm, obstacles, grasp, jaw, [np.zeros(2), other], [max(high, .002), *(h for h in HEIGHTS if h > high)])) is not None:
+            if own == 'place':
+                found = places(arm, obstacles, grasp, jaw, [np.zeros(2), level, other], HEIGHTS)
+            else:
+                found = places(arm, obstacles, grasp, jaw, [np.zeros(2), other], [max(high, .002), *(h for h in HEIGHTS if h > high)])
+            if found is not None:
                 way = 'across' if abs(level @ unit(closing)) > abs(level @ unit(closing + math.pi / 2)) else 'along'
-                chosen = [('right', found[1][0], np.zeros(2)), ('own', None, level), ('other side', found[1][1], other)]
+                chosen = [('right', found[1][0], np.zeros(2)), ('own', found[1][1] if own == 'place' else None, level), ('other side', found[1][-1], other)]
                 break
     else:
         for k in range(6):
