@@ -189,6 +189,14 @@ def rounded(rows):
     return np.round(np.asarray(rows, float), 5).tolist()
 
 
+def memory(which):
+    """What this container uses, in MB, file cache included; it shares its limit with the dashboard."""
+    try:
+        return int(Path(f'/sys/fs/cgroup/memory.{which}').read_text()) >> 20
+    except (OSError, ValueError):
+        return '?'
+
+
 class Play:
     def __init__(self, piles, store, looks, physics):
         """``piles``: what so101.play.piles offers. ``store``: where attempts are kept. ``looks``: the robot's packed meshes."""
@@ -412,6 +420,7 @@ class Play:
         except Exception:
             traceback.print_exc()
         self.emit('ended', play=play, ended=ended, error=trouble, state=self._short(state))
+        print(f"{play}: {ended['command'] if ended else 'broken off'}, {len(self.record['parts'])} pieces, app memory now and at most {memory('current')}, {memory('peak')} MB", flush=True)
 
     def look(self):
         """Ask for the camera picture of the scene as it stands, in the background; nothing waits for it."""
@@ -458,7 +467,7 @@ class Play:
         if (mask := arrays.get('mask')) is not None:
             files['mask'] = as_overlay(mask)
         self.pictures[name] = files
-        while len(self.pictures) > 400:
+        while len(self.pictures) > 150:  # Those of the attempt on show; older ones are in the store.
             self.pictures.pop(next(iter(self.pictures)))
         self.emit('picture', name=name, t=round(t, 4), mask='mask' in files, look=play == 'look')
         return dict(name=name, t=round(t, 4), mask='mask' in files)
@@ -521,7 +530,7 @@ class Play:
             from so101.play.meshes import parts_message
 
             message = parts_message(self.piles.record(pile)['raw'])
-            while len(self.meshes) > 8:
+            while len(self.meshes) > 4:
                 self.meshes.pop(next(iter(self.meshes)))
             self.meshes[pile] = gzip.compress(message, 5)
         return self.meshes[pile]
