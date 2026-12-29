@@ -248,7 +248,7 @@ def from_rest(arm, recording, line, motion, ticks, first):
     cloud, judge, found = planner.surface_points(part), Judge(recording, target), []
     for k in known:
         tick = ticks[k]
-        if (tick - stood_since(tick)) * DT < STANDS_S or held_up(arm, told, joints, tick):
+        if (tick - stood_since(tick)) * DT < STANDS_S:  # Also a hand that is held up: of the tries that never close, most that stand right press on something, and there closing is the answer, not going up and over.
             continue
         now = body(tick)
         if np.linalg.norm(cloud @ planner.rotation(now[target, 3:]).T + now[target, :3] - site(tick)[:3], axis=1).min() > .04:
@@ -389,7 +389,7 @@ def state_of(args, arm, name, seed, rng):
         poses = np.asarray(world.poses(), float)
         scene = planner.Scene(recording.pile.part_bytes, poses, recording.static_boxes)
         pixels, touched = int(planner.WristViewAside(arm, scene).seen(joints[tick], poses)[target]), set(grasping.arm_touches(world))
-        up = bool(touched) and held_up(arm, told, joints, tick) and moment != 'missed'
+        up = bool(touched) and held_up(arm, told, joints, tick) and moment not in ('missed', 'stands ready')
         beside = float(np.linalg.norm(arm.site(joints[tick])[:2] - scene.centre(target)[:2]))
         note = dict(moment=moment, command=command, beside_mm=round(beside * 1e3), pixels=pixels // 4, held_up=up, touches=sorted(map(int, touched)), contacts=sorted({(str(link), int(body) - 1) for link, body, *_ in world.current_arm_contacts()}), pieces=len(poses), order_under_mm=round(float((arm.site(joints[tick])[2] - arm.site(told[tick - 1])[2]) * 1e3), 1))
         why = 'too little in view' if pixels < PIXELS and beside < BESIDE and moment not in ('wandering', 'missed', 'elsewhere') else 'has it between the jaws' if grasping.both_jaws_press(recorder) else 'touches nothing' if moment == 'blocked' and not up else 'held up, not used now' if up and not HELD else 'touches something after all' if moment in ('before touching', 'last free') and touched else None
