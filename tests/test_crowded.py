@@ -6,7 +6,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parents[1] / 'experiments/planner_takeover'))
 import crowded
 
-ARGS = argparse.Namespace(touch=.25, level=4., turn=10., high=4.)
+ARGS = argparse.Namespace(touch=.25, level=4., turn=10., high=4., pushed=3.)
 RIGHT, WRONG = dict(level=1., high=1., turn=2., away=2.), dict(level=1., high=1., turn=40., away=2.)
 
 
@@ -15,7 +15,7 @@ def look(s, hand=RIGHT, aim=RIGHT, pixels=400):
 
 
 def row(looks, close=RIGHT, first_close=1.5, **more):
-    return dict(dict(looks=looks, close=close, first_close=first_close, closings=int(first_close is not None), length=3., success=False, lifted=None), **more)
+    return dict(dict(looks=looks, close=close, first_close=first_close, closings=int(first_close is not None), length=3., success=False, lifted=None, pushed=0.), **more)
 
 
 def line(rows):
@@ -38,6 +38,8 @@ def test_first_in_time_counts():
     assert name(row(looks, close=WRONG), line([[0, []]])) == 'turn'
     assert name(row(looks, close=None), line([[0, []]])) == 'wrong piece'
     assert name(row(looks), line([[0, []], [800, [[4, 3, 1.], [5, 3, 1.]]]])) == 'wrong piece'
+    assert name(row(looks, pushed=9.), line([[0, []]])) == 'pushed away'
+    assert name(row(looks, close=dict(RIGHT, high=-6.)), line([[0, []]])) == 'too low'
     assert name(row(looks), line([[0, []]])) == 'right, not lifted'
     assert name(row(looks, first_close=None, close=None), line([[0, []]])) == 'stood right, no closing'
     assert name(row(looks, lifted=2.), line(touching)) == 'lost after lift'

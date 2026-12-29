@@ -5,7 +5,8 @@ hidden      from when the hand is within 70 mm of the piece until it touches a n
 touch       before the first closing the hand touches another piece (not the table) for --touch s without a break. ``aim`` of the last plan before it: outside --level mm or --turn degrees of the nearest fitting grasp
             (touch, aim wrong) or inside (touch, aim right: only the way there was wrong)
 wrong piece at the first closing no fitting grasp of the told piece within 70 mm, or within half a second both jaws are on the same other piece and not on the told one
-place, turn, place and turn, height     at the first closing outside --level, --turn, --high
+pushed away (before "wrong piece") up to the first closing the told piece has moved over --pushed mm, no neighbour touched for long before
+place, turn, place and turn, too high, too low     at the first closing outside --level, --turn, --high
 no closing  it stood right (inside all three) and never closed; or it never stood right
 lost        lifted 5 mm, then lost; right: all right at the closing and yet not lifted
 A frequent event is a cause only as far as it is rarer in successes: ``met`` gives for successes and failures the share in which hidden, touch and held-up occur at all.
@@ -19,7 +20,7 @@ import numpy as np
 
 DT, PIXELS = .002, 150
 GROUPS = ('under 40', '40-79', '80+')
-ORDER = ('hidden', 'touch, aim wrong', 'touch, aim right', 'wrong piece', 'place', 'turn', 'place and turn', 'height', 'right, not lifted', 'stood right, no closing', 'never right, no closing', 'lost after lift')
+ORDER = ('hidden', 'touch, aim wrong', 'touch, aim right', 'pushed away', 'wrong piece', 'place', 'turn', 'place and turn', 'too high', 'too low', 'right, not lifted', 'stood right, no closing', 'never right, no closing', 'lost after lift')
 
 
 def group(pieces):
@@ -75,11 +76,13 @@ def study(row, line, first, args):
         return 'hidden', facts
     if touch is not None:
         return 'touch, aim wrong' if outside(aim, args) else 'touch, aim right', facts
+    if row['pushed'] > args.pushed:
+        return 'pushed away', facts
     if row['closings']:
         if at is None or grips_other(touches, target, end):
             return 'wrong piece', facts
         off, turned = at['level'] > args.level, abs(at['turn']) > args.turn
-        return 'place and turn' if off and turned else 'place' if off else 'turn' if turned else 'height' if abs(at['high']) > args.high else 'right, not lifted', facts
+        return 'place and turn' if off and turned else 'place' if off else 'turn' if turned else ('too high' if at['high'] > 0 else 'too low') if abs(at['high']) > args.high else 'right, not lifted', facts
     stood = any(not outside(look['hand'], args) and abs(look['hand']['high']) <= args.high for look in looks)
     return 'stood right, no closing' if stood else 'never right, no closing', facts
 
@@ -91,6 +94,8 @@ def main():
     parser.add_argument('--level', type=float, default=4.)
     parser.add_argument('--turn', type=float, default=10.)
     parser.add_argument('--high', type=float, default=4.)
+    parser.add_argument('--pushed', type=float, default=3.)
+    parser.add_argument('--touched', action='store_true', help='of the failures only those that touched the told piece and never lifted it')
     parser.add_argument('--out', type=Path)
     args = parser.parse_args()
     found = []
@@ -102,6 +107,8 @@ def main():
             with np.load(Path(folder) / 'decisions' / f"{row['attempt']}.npz") as file:
                 first = round(float(file['time_s'][0]) / DT)
             verdict, facts = study(row, lines[row['attempt']], first, args)
+            if args.touched and not row['success'] and (row['lifted'] is not None or not any(piece == row['target'] for _, touched in lines[row['attempt']]['outcome']['touches']['rows'] for _, piece, *_ in touched)):
+                continue
             found.append(dict(facts, run=name, attempt=row['attempt'], command=row['command'], group=group(row['pieces']), pieces=row['pieces'], success=row['success'], grasped=row['success'] or row['lifted'] is not None, name=verdict))
     if args.out:
         args.out.write_text('\n'.join(map(json.dumps, found)) + '\n')
