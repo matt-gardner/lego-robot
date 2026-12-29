@@ -68,7 +68,7 @@ def main():
                 why['all', 'no closing'] += 1
                 continue
             kind = trajectory.doc['command']['phrase']
-            row = dict(command=kind, trajectory=f'{folder.parent.name}/{folder.name}', recording_id=name, pieces=pieces, target=target, goal=goal, use='training', source='recording', group=f'{kind} {where}', recordings='data', number=0,
+            row = dict(command=kind, trajectory=f'{folder.parent.name}/{folder.name}', recording_id=name, pieces=pieces, target=target, goal=trajectory.command.get('goal_xy'), use='training', source='recording', group=f'{kind} {where}', recordings='data', number=0,
                        seed=args.first_seed + len(tasks), name=f'{args.name}-{len(tasks):04d}', late=dict(phase='close', offset_s=0., occurrence=0))
             found = list(variants(row, trajectory, why, (1.5, 2.5, 3.5), given=False))
             if not found:
