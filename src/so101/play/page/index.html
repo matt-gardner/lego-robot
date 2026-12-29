@@ -31,8 +31,9 @@
   <section>
     <h2>Pile</h2>
     <div class="row" id="sizes">
-      <button data-fewest="0" data-most="24">Few</button><button data-fewest="25" data-most="59">Medium</button><button data-fewest="60" data-most="999">Many</button><button data-fewest="0" data-most="999">Any</button>
+      <button data-fewest="0" data-most="24">Small</button><button data-fewest="25" data-most="39">Medium</button><button data-fewest="40" data-most="999">Big, slower</button>
     </div>
+    <p class="quiet">In piles of 40 pieces and more the simulator runs much slower than real time.</p>
     <p class="quiet"><span id="pile-text">No pile yet</span> <button class="link" id="restore">Put the pieces back</button></p>
   </section>
 
@@ -66,6 +67,7 @@
   <section id="result" hidden>
     <h2 id="verdict"></h2>
     <p id="reason"></p>
+    <button id="replay" class="main">Replay at real speed</button>
     <p id="next" class="quiet"></p>
   </section>
 

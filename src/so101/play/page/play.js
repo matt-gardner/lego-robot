@@ -74,6 +74,7 @@ async function listen() {
 async function open() {
   all = await (await fetch("api/all")).json();
   ({chosen, worker} = all);
+  running = thinking = false;  // A new server knows nothing of a try that the old one was making.
   if (!limits.length) buildSliders(all.facts.limits);
   if (all.scene) {
     await setScene(all.scene, all.state.bodies);
@@ -162,7 +163,7 @@ function showPace(now) {
 }
 
 function advance(now) {
-  const passed = Math.min(.1, (now - before) / 1000);
+  const real = (now - before) / 1000, passed = Math.min(.1, real);
   before = now;
   if (film?.finishing && film.frames.length < 2) { film.finishing = false; finish(); }  // Ended before anything moved.
   if (!film || film.frames.length < 2) return;
@@ -175,7 +176,7 @@ function advance(now) {
     film.at = Math.min(last, film.at + rate * passed);
     if (film.finishing && last - film.at < .004) { film.at = last; film.finishing = false; finish(); }
   } else if (film.playing) {
-    film.at += passed * Number($("speed").value);
+    film.at += Math.min(1, real) * Number($("speed").value);  // True to time even where drawing is slow.
     if (film.at >= last) { film.at = last; film.playing = false; }
   } else if (film.shown === film.at) return;
   if (Math.abs((film.shown ?? -1) - film.at) < .0004 && !film.playing && film.at !== last) return;  // Waiting: nothing to see.
@@ -211,6 +212,8 @@ function finish() {
     const goOn = !film.old && state?.held !== null && state?.held !== undefined;
     $("next").textContent = goOn ? "The hand still holds the piece. Choose Place and click a spot to go on from here." : film.old ? "" : "The next command goes on from here. “Back to start” undoes this try.";
     $("result").hidden = false;
+    $("replay").hidden = film.frames.length < 2;
+    $("result").scrollIntoView({block: "nearest", behavior: "smooth"});
     if (goOn && ended.command === "grasp" && ended.success) { chosen = {...chosen, target: state.held}; }
   }
   show();
@@ -220,6 +223,13 @@ $("play").onclick = () => {
   if (!film || film.live) return;
   if (!film.playing && film.at >= film.frames.at(-1).t - .001) film.at = film.frames[0].t;
   film.playing = !film.playing;
+  drawMoment();
+};
+$("replay").onclick = () => {
+  if (!film || film.live || film.frames.length < 2) return;
+  $("speed").value = "1";
+  film.at = film.frames[0].t;
+  film.playing = true;
   drawMoment();
 };
 $("scrub").oninput = () => { if (film && !film.live) { film.playing = film.finishing = false; film.at = Number($("scrub").value); drawMoment(); } };
@@ -404,6 +414,7 @@ function show() {
     : busy ? "" : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);
+  $("run").classList.toggle("second", !running && !$("result").hidden && !$("replay").hidden);  // Replay is the next click then.
   $("run").disabled = old || (!running && (busy || !ready || !worker.usable));
   $("again").disabled = busy || old || !state?.can_repeat || !worker.usable;
   $("reset").disabled = busy || (!old && !state?.can_repeat);
