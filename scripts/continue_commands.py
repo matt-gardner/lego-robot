@@ -33,7 +33,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
-from planner_takeover import PATIENT_S, Moment, advance, at_decision, at_frames
+from planner_takeover import OTHER_BUILD, PATIENT_S, Moment, advance, at_decision, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
@@ -896,7 +896,7 @@ def policy_states(args, arm, name, seed, rng):
             state['made'] = f'after the pick: {wrong[k]}'
         elif args.before_push and line['command'] == 'push':
             state['made'] = f'push: {wrong[k]}'
-        yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
+        yield recording, trial, state, plan, lambda again, off=OTHER_BUILD if trial.begun_from.startswith('kept state') else 0.: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) <= off
 
 
 def after_pick(arm, joints, bodies, recording, taken, shown, most):
