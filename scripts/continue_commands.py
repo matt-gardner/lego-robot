@@ -746,7 +746,7 @@ def recorded_state(args, arm, name, seed, rng):
         rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + start['hold_frames'])
         while len(trial.demo.recorder.requested) < rest:
             trial._tick(trial.demo.recorder.request)
-        if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
+        if not args.after_strokes and (trial.demo.recorder.touched_piece or arm_touches(trial.demo.world)):
             raise ValueError('touched a piece on the way')
     else:
         made = None
@@ -777,10 +777,10 @@ def recorded_state(args, arm, name, seed, rng):
     state = dict(id=f"{recording.doc['pile_id']}-{hashlib.sha256(f'{name} {tick} {late}'.encode()).hexdigest()[:10]}", recording=name, late=late, tick=tick, policy_from_tick=tick, shift_mm=shift,
                  seed=seed, weights=dict(name='recording'), source_state='recording')
     ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(late.get('joint_offset', np.zeros(6)))
-    if start or args.now:
+    if start and not args.after_strokes or args.now:
         ahead = np.repeat(recorder.request[None], 50, 0)
     if start:
-        state.update(id=f"rec-{recording.doc['recording_id']}-{start['name']}-{tick}", made=start['made'], moment='hovering')
+        state.update(id=f"rec-{recording.doc['recording_id']}-{start['name']}-{tick}", made=start['made'], **({} if args.after_strokes else dict(moment='hovering')))
     if args.now:
         state.update(made=dict(close='in place', lower='over the goal', release='at the goal')[args.now] + (', still' if still else ''), still_s=still / 30, now=args.now)
     if args.mid_stroke:
@@ -1461,7 +1461,7 @@ def main():
     parser.add_argument('--from-commands', nargs='+', choices=COMMANDS, default=list(COMMANDS), help='recordings to take states from')
     parser.add_argument('--own-only', action='store_true', help='only go on with the recording\'s own command')
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
-    parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
+    parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made; with --after-strokes the hand may still touch the piece and goes on as recorded')
     parser.add_argument('--early', type=Path, help='a JSON list of early states that others have grasped from (id, pile, recording, late, decision_tick, folder, grasp_targets, from_rest): start there, and ask for their pieces first')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
     parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
@@ -1526,8 +1526,8 @@ def main():
         parser.error('--now needs --from-commands place --commands place, and recordings')
     if args.low and (args.far or args.now or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--low needs --from-commands place --commands place, and recordings')
-    if args.after_strokes and not (args.before_push and args.attempts and args.commands == ['push']):
-        parser.error('--after-strokes belongs to --before-push --commands push with --attempts')
+    if args.after_strokes and not (args.before_push and (args.attempts or args.starts and args.around) and args.commands == ['push']):
+        parser.error('--after-strokes belongs to --before-push --commands push with --attempts, or with --starts and --around')
     if bool(args.unlike) != bool(args.near_goal and args.attempts) and not args.lowering and not args.after_strokes:
         parser.error('--unlike belongs to --near-goal with --attempts')
     if (args.lowering or args.hanging) and (args.lowering and args.hanging or args.near_goal or args.near_push or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.from_commands != ['place'] or args.commands != ['place']):
@@ -1541,7 +1541,7 @@ def main():
         parser.error('--endings needs --from-commands place --commands place, and recordings')
     if args.after_pick and (not args.attempts or args.near_goal or args.lowering or args.hanging or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--after-pick needs --attempts, --from-commands place and --commands place')
-    if args.before_push and (args.after_pick or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake
+    if args.before_push and (args.after_pick or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts and not args.after_strokes or args.early or args.remake
                              or args.commands != ['push'] and args.commands != ['push', 'view'] or not args.attempts and (not args.around or args.from_commands != ['push'])):
         parser.error('--before-push needs --commands push (or push view), and --attempts, or recordings with --from-commands push and --around')
     if args.above and (args.before_push or args.around or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or args.whole
