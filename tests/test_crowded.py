@@ -32,8 +32,9 @@ def test_only_touches_that_last_count():
 def test_first_in_time_counts():
     looks, touching = [look(0.), look(.5), look(1.)], [[0, []], [400, [[4, 3, 1.]]], [700, []]]
     name = lambda *args: crowded.study(*args, 0, ARGS)[0]
-    assert name(row(looks), line(touching)) == 'touch, aim right'
-    assert name(row([look(0.), look(.5, aim=WRONG), look(1.)]), line(touching)) == 'touch, aim wrong'
+    assert name(row(looks), line(touching)) == 'touch'
+    assert crowded.study(row(looks, close=dict(WRONG, high=9.)), line(touching), 0, ARGS)[1]['stands'] == ['turned', 'too high']
+    assert crowded.study(row(looks), line(touching), 0, ARGS)[1]['stands'] == ['all right']
     assert name(row([look(0., pixels=9), look(.5, pixels=9), look(1.)]), line(touching)) == 'hidden'  # Seen only after the touch.
     assert name(row(looks, close=WRONG), line([[0, []]])) == 'turn'
     assert name(row(looks, close=None), line([[0, []]])) == 'wrong piece'
