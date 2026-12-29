@@ -1,0 +1,414 @@
+// The play page: what is chosen, what may be clicked now, and showing what the server tells.
+import {View, unpack} from "./view.js";
+
+const $ = id => document.getElementById(id);
+const SAYS = {
+  grasp: "Pick the piece up and hold it for 1.4 seconds, at least 1 cm high.",
+  place: "Pick the piece up and put it down flat on the table at the target spot, at most 1 cm off.",
+  push: "Slide the piece over the table to the target spot, at most 8 mm off, without pinching it.",
+  view: "Bring the piece to the middle of the robot's camera picture, touching nothing.",
+};
+const JOINTS = ["Turn", "Shoulder", "Elbow", "Wrist bend", "Wrist twist", "Gripper"];
+const needsSpot = () => chosen.command === "place" || chosen.command === "push";
+// The catalog's names tell which picture was printed on a piece, which nobody can see here.
+const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/ (\d) x (\d)/g, " $1 × $2").replace(/^[~=_]+/, "");
+
+let all, chosen = {command: "grasp", target: null, goal: null, model: "best"}, scene = null, state = null, worker = {state: "off", text: "", usable: true};
+let picking = "piece", running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false;
+// The motion on show: `frames` of {t, arm, bodies}, the moment `at`, and whether it is live, playing or paused.
+let film = null, watched = null;
+
+const view = new View($("view"), {
+  click({piece, point}) {
+    if (running || !scene || film?.old) return;
+    if (picking === "spot" && needsSpot() && chosen.target !== null) choose({goal: [point[0], point[1]]});
+    else if (piece !== null) { choose({target: piece}); if (needsSpot() && !chosen.goal) picking = "spot"; show(); }
+  },
+  hover(found) {
+    const spot = picking === "spot" && needsSpot() && chosen.target !== null, open = !running && !film?.old;
+    view.setHover(open && !spot && found ? found.piece : null);
+    $("view").classList.toggle("pointing", Boolean(open && found && (spot || found.piece !== null)));
+  },
+  hand: (position, done) => aim({position}, done),
+});
+view.before = now => advance(now);
+
+// --- talking to the server ---
+
+async function ask(name, body = {}, quiet = false) {
+  const answer = await fetch(`api/${name}`, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const told = await answer.json().catch(() => ({refused: "The server did not answer."}));
+  if (told.refused !== undefined) {
+    if (!quiet) toast(told.refused);
+    throw new Error(told.refused);
+  }
+  return told;
+}
+
+const act = (name, body) => ask(name, body).catch(() => null);
+
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $("toast").hidden = true; }, 7000);
+}
+
+async function listen() {
+  for (;;) {
+    try {
+      const told = await (await fetch(`api/events?life=${all.life}&since=${all.count}&wait=15`)).json();
+      if (told.lost) { await open(); continue; }
+      worker = told.worker;
+      for (const event of told.events) { all.count = event.n; await happened(event); }
+      show();
+    } catch {
+      worker = {state: "away", text: "The page has lost its server. It keeps trying.", usable: false};
+      show();
+      await new Promise(done => setTimeout(done, 2500));
+    }
+  }
+}
+
+async function open() {
+  all = await (await fetch("api/all")).json();
+  ({chosen, worker} = all);
+  if (!limits.length) buildSliders(all.facts.limits);
+  if (all.scene) {
+    await setScene(all.scene);
+    running = all.state.running;
+    begin(all.state);
+  } else act("pile", {fewest: 15, most: 30});
+  show();
+}
+
+async function setScene(next) {
+  if (scene?.pile !== next.pile || film?.old) {
+    $("loading-text").textContent = "Setting the table …";
+    $("loading").classList.remove("done");
+    view.setPile(next, unpack(await (await fetch(`api/meshes?pile=${next.pile}`)).arrayBuffer()));
+  } else view.setColors(next.colors);
+  scene = next;
+}
+
+async function happened(event) {
+  if (event.kind === "state") {
+    if (event.scene) { await setScene(event.scene); clearPicture(); picking = "piece"; }
+    if (event.chosen) chosen = event.chosen;
+    $("result").hidden = true;
+    if (film?.old) await setScene(all.scene ?? scene);
+    if (event.scene) all.scene = event.scene;
+    begin(event.state);
+  } else if (event.kind === "colors") {
+    scene.colors = event.colors;
+    view.setColors(event.colors);
+  } else if (event.kind === "begin") {
+    running = true;
+    thinking = false;
+    $("result").hidden = true;
+    clearPicture();
+    begin(event.state);
+    film.play = event.play;
+    film.live = true;
+    film.pictures = [];
+  } else if (event.kind === "thinking") thinking = true;
+  else if (event.kind === "frame") {
+    thinking = false;
+    if (!film?.live) return;
+    addFrame(film, event);
+  } else if (event.kind === "picture") {
+    if (event.look) { if (!running) showPicture(event, "What the robot sees now"); }
+    else if (film) { film.pictures.push(event); showPicture(event, "What the robot sees"); }
+  } else if (event.kind === "ended") {
+    running = thinking = false;
+    state = event.state;
+    if (film) { film.live = false; film.end = event; film.finishing = true; }
+    if (event.error) toast(event.error);
+    listPlays();
+  }
+}
+
+function begin(next) {
+  state = next;
+  joints = [...next.joints];
+  blocked = null;
+  film = {frames: [{t: next.time, arm: next.arm, bodies: next.bodies}], at: next.time, pictures: []};
+  view.pose(next.bodies, next.arm);
+  view.setBlocked(null);
+  setSliders();
+}
+
+function addFrame(film, {t, arm, moved}) {
+  const bodies = [...film.frames.at(-1).bodies];
+  for (const [i, pose] of Object.entries(moved)) bodies[i] = pose;
+  film.frames.push({t, arm, bodies});
+}
+
+// --- showing the motion ---
+
+let before = 0, rate = 0;
+function advance(now) {
+  const passed = Math.min(.1, (now - before) / 1000);
+  before = now;
+  if (!film || film.frames.length < 2) return;
+  const last = film.frames.at(-1).t;
+  if (film.live || film.finishing) {
+    // Motion comes in bursts of half a second. Follow at a pace that never runs dry, rather than jump and wait.
+    const wanted = Math.min(2.5, (last - film.at) / (film.live ? .7 : .3));
+    rate += (wanted - rate) * Math.min(1, passed * 5);
+    film.at = Math.min(last, film.at + rate * passed);
+    if (film.finishing && last - film.at < .004) { film.at = last; film.finishing = false; finish(); }
+  } else if (film.playing) {
+    film.at += passed * Number($("speed").value);
+    if (film.at >= last) { film.at = last; film.playing = false; }
+  } else if (film.shown === film.at) return;
+  drawMoment();
+}
+
+function drawMoment() {
+  const {frames, at} = film;
+  let low = 0, high = frames.length - 1;
+  while (high - low > 1) { const middle = (low + high) >> 1; if (frames[middle].t <= at) low = middle; else high = middle; }
+  const a = frames[low], b = frames[high];
+  view.blend(a, b, b.t > a.t ? Math.min(1, Math.max(0, (at - a.t) / (b.t - a.t))) : 1);
+  film.shown = at;
+  $("scrub").max = frames.at(-1).t;
+  $("scrub").min = frames[0].t;
+  $("scrub").value = at;
+  $("clock").textContent = `${at.toFixed(1)} of ${frames.at(-1).t.toFixed(1)} s`;
+  $("play").classList.toggle("playing", Boolean(film.playing));
+  $("play").setAttribute("aria-label", film.playing ? "Pause" : "Play");
+  if (!film.live && !film.finishing) {
+    const picture = film.pictures.findLast(one => one.t <= at + .01);
+    if (picture) showPicture(picture, "What the robot saw");
+  }
+}
+
+function finish() {
+  const {ended} = film.end ?? {};
+  if (ended) {
+    $("result").className = ended.success ? "good" : "bad";
+    $("verdict").textContent = `${ended.command[0].toUpperCase()}${ended.command.slice(1)}: ${ended.success ? "success" : ended.failure === "stopped" ? "stopped" : "failed"}`;
+    $("reason").textContent = ended.reason;
+    const goOn = !film.old && state?.held !== null && state?.held !== undefined;
+    $("next").textContent = goOn ? "The hand still holds the piece. Choose Place and click a spot to go on from here." : film.old ? "" : "The next command goes on from here. “Back to start” undoes this try.";
+    $("result").hidden = false;
+    if (goOn && ended.command === "grasp" && ended.success) { chosen = {...chosen, target: state.held}; }
+  }
+  show();
+}
+
+$("play").onclick = () => {
+  if (!film || film.live) return;
+  if (!film.playing && film.at >= film.frames.at(-1).t - .001) film.at = film.frames[0].t;
+  film.playing = !film.playing;
+  drawMoment();
+};
+$("scrub").oninput = () => { if (film && !film.live) { film.playing = film.finishing = false; film.at = Number($("scrub").value); drawMoment(); } };
+
+function showPicture({name, mask}, text) {
+  if (watched === name) return;
+  watched = name;
+  $("picture").src = `api/picture/${name}.picture`;
+  $("picture").hidden = false;
+  $("picture").alt = text;
+  $("no-picture").hidden = true;
+  $("picture-text").textContent = text;
+  $("mask-choice").hidden = !mask;
+  if (mask) $("mask").src = `api/picture/${name}.mask`;
+  $("mask").hidden = !mask || !$("show-mask").checked;
+}
+
+function clearPicture() {
+  watched = null;
+  $("picture").hidden = $("mask").hidden = $("mask-choice").hidden = true;
+  $("no-picture").hidden = false;
+  $("picture-text").textContent = "What the robot sees";
+}
+$("show-mask").onchange = () => { $("mask").hidden = $("mask-choice").hidden || !$("show-mask").checked; };
+
+// --- choosing ---
+
+async function choose(change) {
+  chosen = {...chosen, ...change};
+  if (change.command) picking = needsSpot() && chosen.target !== null ? "spot" : "piece";
+  show();
+  const told = await act("choose", chosen);
+  $("spot-notes").textContent = told?.notes?.join(" ") ?? "";
+  $("spot-notes").hidden = !told?.notes?.length;
+}
+
+for (const button of $("commands").children) button.onclick = () => choose({command: button.dataset.command});
+for (const button of $("sizes").children) button.onclick = async () => {
+  $("loading-text").textContent = "Fetching a pile …";
+  $("loading").classList.remove("done");
+  if (await act("pile", {fewest: Number(button.dataset.fewest), most: Number(button.dataset.most)}) === null) $("loading").classList.add("done");
+};
+$("need-piece").onclick = () => { picking = "piece"; show(); };
+$("need-spot").onclick = () => { picking = "spot"; show(); };
+$("model").onchange = () => choose({model: $("model").value});
+$("restore").onclick = () => act("restore");
+$("reset").onclick = () => act("reset");
+$("again").onclick = () => act("run", {again: true});
+$("run").onclick = async () => {
+  if (running) { $("run").disabled = true; return act("stop"); }
+  $("run").disabled = true;
+  if (await act("run") === null) show();
+};
+
+// --- moving the arm by hand ---
+
+function buildSliders(ranges) {
+  limits = ranges;
+  JOINTS.forEach((name, i) => {
+    const row = document.createElement("label");
+    row.className = "slider";
+    row.innerHTML = `<span>${name}</span><input type="range" step="0.005" min="${ranges[i][0]}" max="${ranges[i][1]}"><output></output>`;
+    const input = row.querySelector("input");
+    input.oninput = () => { joints[i] = Number(input.value); if (i === 5) jawSet = true; aim({}, false); };
+    input.onchange = () => aim({}, true);
+    $("sliders").append(row);
+  });
+}
+
+function setSliders() {
+  [...$("sliders").children].forEach((row, i) => {
+    row.children[1].value = joints[i];
+    const share = (joints[i] - limits[i][0]) / (limits[i][1] - limits[i][0]);
+    row.children[2].textContent = i === 5 ? `${Math.round(share * 100)} %` : `${Math.round(joints[i] * 180 / Math.PI)}°`;
+  });
+}
+
+// Only the newest wish is sent; those that a slow answer overtakes are dropped.
+let wish = null, asking = false;
+async function aim(what, done) {
+  wish = {...what, done: done || Boolean(wish?.done)};
+  setSliders();
+  if (asking) return;
+  asking = true;
+  while (wish) {
+    const {position, done} = wish;
+    wish = null;
+    try {
+      const told = await ask("check", position ? {joints, position} : {joints}, true);
+      if (position || !wish) joints = told.joints;
+      blocked = told.reached === false ? {text: "The hand cannot reach that point."} : told.problem;
+      film = null;
+      view.poseArm(told.arm);
+      view.setBlocked(blocked && told.reached !== false ? blocked : null);
+      if (!position || done) view.setHandle(told.hand);
+      setSliders();
+      if (done && !told.problem) await ask("move", {joints, jaw_set: jawSet});
+    } catch (error) {
+      toast(error.message);
+      if (state) begin(state);
+    }
+  }
+  asking = false;
+  show();
+}
+
+$("by-hand").onclick = () => { byHand = !byHand; show(); };
+$("rest").onclick = () => { jawSet = false; act("rest"); };
+
+// --- earlier tries ---
+
+async function listPlays() {
+  const rows = await (await fetch("api/plays")).json().catch(() => []);
+  $("plays").replaceChildren(...rows.map(row => {
+    const item = document.createElement("li"), button = document.createElement("button");
+    const cells = [["span", `${row.command[0].toUpperCase()}${row.command.slice(1)}, pile ${Number(row.pile.slice(5))}`], ["span", row.success ? "success" : "failed", row.success ? "good" : "bad"],
+      ["small", `${new Date(row.at * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"})} · ${row.model === "best" ? "best tested model" : "newest model"}`]];
+    button.append(...cells.map(([tag, text, kind]) => Object.assign(document.createElement(tag), {textContent: text, className: kind ?? ""})));
+    button.classList.toggle("now", film?.play === row.play);
+    button.onclick = () => watch(row.play);
+    item.append(button);
+    return item;
+  }));
+  $("earlier").hidden = !rows.length;
+}
+
+async function watch(play) {
+  if (running) return toast("The robot is still moving. Stop it first.");
+  const answer = await fetch(`api/plays/${play}`), told = await answer.json();
+  if (!answer.ok) return toast(told.refused);
+  all.scene ??= scene;
+  const now = scene;
+  await setScene(told.scene);
+  film = {old: true, play, now, frames: [{t: 0, arm: told.frames[0].arm, bodies: told.bodies}], at: 0, pictures: told.pictures, playing: true, end: {ended: told.ended}};
+  told.frames.slice(1).forEach(frame => addFrame(film, frame));
+  view.setBlocked(null);
+  clearPicture();
+  finish();
+}
+
+async function leaveOld() {
+  const now = film.now;
+  await setScene(now);
+  $("result").hidden = true;
+  clearPicture();
+  begin(state);
+  show();
+}
+
+// --- everything that depends on the state ---
+
+function show() {
+  if (!all) return;
+  $("loading").classList.toggle("done", Boolean(scene));
+  const old = Boolean(film?.old), busy = running || Boolean(film?.finishing), told = old ? film.end.ended : running ? state ?? chosen : chosen;
+  const spot = needsSpot(), target = old ? told.target : chosen.target, goal = old ? told.goal : spot ? chosen.goal : null;
+  view.setTold(target);
+  view.setSpot(goal);
+  $("pile-text").textContent = scene ? `Pile ${Number(scene.pile.slice(5))}, ${scene.parts.length} pieces.` : "No pile yet.";
+  for (const button of $("commands").children) button.setAttribute("aria-checked", button.dataset.command === chosen.command);
+  $("command-text").textContent = SAYS[chosen.command];
+
+  const piece = $("need-piece"), place = $("need-spot");
+  piece.classList.toggle("done", chosen.target !== null);
+  piece.lastElementChild.textContent = chosen.target === null ? "Click a piece" : nameOf(chosen.target);
+  piece.title = piece.lastElementChild.textContent;
+  place.parentElement.hidden = !spot;
+  place.classList.toggle("done", chosen.goal !== null);
+  place.lastElementChild.textContent = chosen.goal ? "Target spot chosen" : "Click the target spot";
+  if (picking === "spot" && (!spot || chosen.target === null)) picking = "piece";
+  const open = !busy && !old;
+  piece.classList.toggle("now", open && picking === "piece" && (spot || chosen.target === null));
+  place.classList.toggle("now", open && picking === "spot");
+  if (!spot) $("spot-notes").hidden = true;
+
+  const ready = chosen.target !== null && (!spot || chosen.goal) && !blocked;
+  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? (worker.state === "loading" ? "The model is loading …" : "The robot decides …") : "")
+    : busy ? "" : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
+  $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
+  $("run").classList.toggle("stop", running);
+  $("run").disabled = old || (!running && (busy || !ready || !worker.usable));
+  $("again").disabled = busy || old || !state?.can_repeat || !worker.usable;
+  $("reset").disabled = busy || (!old && !state?.can_repeat);
+  $("reset").textContent = old ? "Close this try" : "Back to start";
+  $("reset").onclick = old ? leaveOld : () => act("reset");
+  for (const element of [...$("sizes").children, ...$("commands").children, $("restore"), $("rest"), $("by-hand"), $("model"), piece, place]) element.disabled = busy || old;
+  for (const row of $("sliders").children) row.children[1].disabled = busy || old;
+
+  $("by-hand").setAttribute("aria-pressed", byHand);
+  $("hand-panel").hidden = !byHand;
+  $("pose-problem").hidden = !blocked;
+  $("pose-problem").className = "warning bad";
+  $("pose-problem").textContent = blocked ? `${blocked.text} Move it a little.` : "";
+  if (!byHand || busy || old) view.setHandle(null);
+  else if (!view.gizmo.object && state) view.setHandle(state.hand);
+
+  if ($("model").children.length === 0) for (const [key, model] of Object.entries(all.models)) $("model").append(new Option(`${model.name} (${model.note})`, key));
+  $("model").value = chosen.model;
+  $("worker").dataset.state = worker.state;
+  $("worker").lastElementChild.textContent = worker.text;
+  $("player").hidden = !film || film.frames.length < 2;
+  const still = running || Boolean(film?.finishing);
+  $("play").disabled = $("scrub").disabled = $("speed").disabled = still;
+}
+
+view.setRobot(unpack(await (await fetch("api/robot")).arrayBuffer()));
+await open();
+listPlays();
+listen();
