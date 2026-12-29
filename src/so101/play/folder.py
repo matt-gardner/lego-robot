@@ -47,6 +47,8 @@ class FolderBridge:
         for path in self.folder.glob('answer-*.npz'):
             if path.stem == f'answer-{self.offered}':
                 self.worker.deliver(path.read_bytes())
+                self._clear('job-*.npz')  # Before the answer goes: a job without one would be done twice.
+                self.offered = None
             path.unlink(missing_ok=True)
             did = True
         try:

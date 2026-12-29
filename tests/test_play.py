@@ -2,6 +2,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+from pathlib import Path
 import threading
 import time
 from urllib.error import HTTPError
@@ -201,8 +202,24 @@ def test_messages_go_through_a_folder(tmp_path):
     bridge.step(0)
     asking.join(5)
     assert got[0][1]['targets'].shape == (16, 6)
-    bridge.step(0)
     assert not list(tmp_path.glob('*.npz'))
+
+
+def test_a_job_is_gone_before_its_answer_is(tmp_path, monkeypatch):
+    """Otherwise the model's side sees a job without an answer for a moment and does it again."""
+    worker, gone = Worker(), []
+    bridge = FolderBridge(worker, tmp_path)
+    asking = threading.Thread(target=lambda: worker.ask(dict(kind='act'), {}, lambda: True))
+    asking.start()
+    bridge.step(5)
+    job, = tmp_path.glob('job-*.npz')
+    ident = job.stem.removeprefix('job-')
+    (tmp_path / f'answer-{ident}.npz').write_bytes(packed(dict(id=ident), {}))
+    unlink = Path.unlink
+    monkeypatch.setattr(Path, 'unlink', lambda path, **more: (gone.append(path.name), unlink(path, **more)))
+    bridge.step(0)
+    asking.join(5)
+    assert gone == [f'job-{ident}.npz', f'answer-{ident}.npz']
 
 
 def test_a_status_left_over_from_long_ago_connects_nobody(tmp_path):
