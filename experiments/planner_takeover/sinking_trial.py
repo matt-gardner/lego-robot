@@ -49,6 +49,7 @@ def main():
     args = parser.parse_args()
     args.three = args.two = args.sinking = True
     args.small = args.evaluation = False
+    args.enough_s = 500.
     for name in ('states', 'all/trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     fits = []
