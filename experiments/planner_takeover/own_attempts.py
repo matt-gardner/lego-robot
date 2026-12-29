@@ -64,6 +64,7 @@ ONLY = set(Path(os.environ['ONLY']).read_text().splitlines()) if os.environ.get(
 SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
 AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was too slow in the round's own corrections.
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
+FROM_REST, STANDS_S = os.environ.get('FROM_REST') == '1', .5  # With RANKS: only the moments of ``from_rest``, for tries that began at rest.
 
 
 def right_already(arm, recording, motion, ticks, first, not_these, most):
@@ -224,10 +225,54 @@ def moments(arm, motion, ticks, first, target, command, part):
     return {k: chosen[k] for k in kept[:MOST]}
 
 
+def from_rest(arm, recording, line, motion, ticks, first):
+    """``[(decision, name)]`` for a failed try that began at rest, at most one of each:
+
+    stands ready   the hand has stood for ``STANDS_S`` with open jaws, within 8 mm level and high and 10 degrees of the nearest fitting grasp: close now, from this very state. The first such decision before the first closing
+    under way      2 to 4 s before the first closing, or before the hand came to where it stood last if it never closes: nothing touched, and the hand still 25 mm or more beside the piece or 40 mm over where it stopped.
+                   The answer goes all the way and closes on time. The one in the middle of those there are; if there is none, the last one that is earlier
+    Only ``stands ready`` comes first; a try that never stood ready begins with ``under way``."""
+    told, joints, target = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), recording.command['target_index']
+    part, poses, place_error.ARM = recording.pile.part_bytes[target], motion['body_poses_xyz_wxyz'].astype(float), arm
+    lifted, shut = lift_tick(motion, part, target), told[:, 5] < grasping.SHUT
+    until = len(told) - 1 if lifted is None else lifted
+    closes = next((t for t in range(first + 1, until) if shut[t] and not shut[t - 1]), None)
+    known = [k for k, tick in enumerate(ticks) if first <= tick < (closes or until)]
+    site = lambda tick: arm.site(joints[min(tick, len(joints) - 1)])
+    def stood_since(tick):
+        here, start = site(tick), tick
+        while start - 25 > first and np.linalg.norm(site(start - 25)[:3] - here[:3]) < .005 and abs(np.degrees(joints[start - 25, 4] - joints[tick, 4])) < 5:
+            start -= 25
+        return start
+    body = lambda tick: poses[min(len(poses) - 1, int(np.searchsorted(motion['time_s'], tick * DT - 1e-6)))]
+    cloud, judge, found = planner.surface_points(part), Judge(recording, target), []
+    for k in known:
+        tick = ticks[k]
+        if (tick - stood_since(tick)) * DT < STANDS_S or held_up(arm, told, joints, tick):
+            continue
+        now = body(tick)
+        if np.linalg.norm(cloud @ planner.rotation(now[target, 3:]).T + now[target, :3] - site(tick)[:3], axis=1).min() > .04:
+            continue
+        at = judge(now, joints[tick])
+        if at and at['level'] <= 8 and abs(at['high']) <= 8 and abs(at['turn']) <= 10:
+            found.append((k, 'stands ready'))
+            break
+    rows, arrives = line['outcome']['touches']['rows'], closes or stood_since(until)
+    free = lambda tick: not next((touched for start, touched in reversed(rows) if start <= tick), [])
+    stop = site(arrives)
+    far = [k for k in known if (arrives - ticks[k]) * DT >= 2 and free(ticks[k]) and (np.linalg.norm(site(ticks[k])[:2] - body(ticks[k])[target, :2]) >= .025 or site(ticks[k])[2] - stop[2] >= .04)]
+    near = [k for k in far if (arrives - ticks[k]) * DT <= 4]
+    if near or far:
+        found.append(((near[len(near) // 2] if near else far[-1]), 'under way'))
+    return found
+
+
 def ranked(args, arm, recording, line, motion, ticks, first, rank):
     """``{decision: name}`` with the one moment of this rank, or nothing. Rank 1 is the first of ``moments`` whose hand is not held up; the others: one of ``right_already``, the rest of ``moments``, "last free" if the
     closing was held up, and more of ``right_already``. So every attempt can get its first answer before any gets its second, and one that is broken off loses one moment only."""
     told, joints, target = motion['requested_joint_targets_rad'].astype(float), motion['tick_joint_positions_rad'].astype(float), recording.command['target_index']
+    if FROM_REST:
+        return dict(from_rest(arm, recording, line, motion, ticks, first)[rank - 1:rank])
     known = moments(arm, motion, ticks, first, target, recording.command['phrase'], recording.pile.part_bytes[target])
     if HELD_ONLY:
         stuck = [(k, name) for k, name in known.items() if name != 'missed' and held_up(arm, told, joints, ticks[k])]
@@ -351,14 +396,15 @@ def state_of(args, arm, name, seed, rng):
         if why:
             args.lost.append(dict(note, why=why))
             continue
-        GOES['up'], GOES['right'] = up, arm.site(joints[tick]) if moment == 'right already' else None
+        GOES['now'] = moment == 'stands ready'  # The jaws close right here if the piece is between them; what does not lift it is not kept.
+        GOES['up'], GOES['right'] = up, arm.site(joints[tick]) if moment in ('right already', 'stands ready') else None
         state = dict(id=f"{folder.parent.name}-{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=0., seed=seed, weights=line['weights'], moment=moment,
                      decision=int(k), policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), success=False, start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                      made=f'own {command}, {moment}' + (', held up' if up else ''), miss=note)
         yield recording, trial, state, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]), lambda again, off=OTHER_BUILD if trial.begun_from.startswith('kept state') else 0.: advance(again, motion, min(tick + 100, len(told))) <= off
 
 
-GOES = dict(up=False, right=None)
+GOES = dict(up=False, right=None, now=False)
 
 
 class SinkingPlace(command_continuation.Place):
@@ -376,7 +422,7 @@ def goings(command, begin, **state):
     if GOES['right'] is not None:  # To the grasp nearest to the hand, not to where the policy was heading; it may close where it stands.
         make = MAKES['place' if command == 'place' else 'grasp']
         return ((report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going)
-                for report, going in grasping.corrections(begin, GOES['right'], 2, False, False, 3, make=make))
+                for report, going in grasping.corrections(begin, GOES['right'], 2, False, GOES['now'], 3, make=make))
     displaced_hands.OFF['now'] = True
     return displaced_hands.up_first(command, begin) if GOES['up'] else displaced_hands.at_once(command, begin, tries=2, most=3, **state)
 
