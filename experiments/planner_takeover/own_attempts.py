@@ -42,7 +42,7 @@ from from_rest import Judge
 from guard import guard_piles
 from look_first_replan import of_machine, patient, with_engine
 import place_error
-from planner_takeover import advance, at_decision, at_frames
+from planner_takeover import OTHER_BUILD, advance, at_decision, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation, demo_recorder
 from so101 import grasp_continuation as grasping
@@ -354,7 +354,7 @@ def state_of(args, arm, name, seed, rng):
         state = dict(id=f"{folder.parent.name}-{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=0., seed=seed, weights=line['weights'], moment=moment,
                      decision=int(k), policy=dict(set=folder.name, attempt=attempt, decision=int(k), of=len(taken), success=False, start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                      made=f'own {command}, {moment}' + (', held up' if up else ''), miss=note)
-        yield recording, trial, state, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]), lambda again: advance(again, motion, min(tick + 100, len(told))) == 0
+        yield recording, trial, state, np.clip(plan, trial.limits[:, 0], trial.limits[:, 1]), lambda again, off=OTHER_BUILD if trial.begun_from.startswith('kept state') else 0.: advance(again, motion, min(tick + 100, len(told))) <= off
 
 
 GOES = dict(up=False, right=None)

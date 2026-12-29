@@ -22,7 +22,7 @@ for line in map(json.loads, (args.run / 'attempts/attempts.jsonl').read_text().r
         tasks[line['attempt'].split('-')[0], line['start']].append(line)
 first, others = [], []
 for (update, name), lines in sorted(tasks.items(), key=lambda item: (item[1][0]['pieces'] < 40, sum(line['success'] for line in item[1]) / len(item[1]))):
-    share, bad = sum(line['success'] for line in lines) / len(lines), [line['attempt'] for line in lines if not line['success']]
+    share, bad = sum(line['success'] for line in lines) / len(lines), sorted((line['attempt'] for line in lines if not line['success']), key=lambda attempt: not (args.run / 'attempts/states' / f'{attempt}.states').exists())  # Those with kept states first: another engine build cannot repeat a try from its start.
     pile, wanted = lines[0]['trajectory'].split('/')[0], lines[0]['command'] in ('grasp', 'place') and not ask_only(lines[0]['trajectory'].split('/')[0])
     number = 0 if not wanted else 3 if share == 0 else 2 if share <= 3 / 8 else 1 if share <= 5 / 8 else 0
     (first if share == 0 else others).extend(bad[:number])

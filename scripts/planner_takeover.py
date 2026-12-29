@@ -45,6 +45,7 @@ from so101.trajectory_data import load_trajectory, save_trajectory
 
 ROWS, EVERY = 50, 15  # Targets in a plan, and camera frames between decisions.
 PATIENT_S, TRY_S = 600., 300.  # Physics seconds for an attempt itself, and for one way tried. Most need 5, in dense piles often more than 60, and a hand that jams the pile far more.
+OTHER_BUILD = 2e-4  # Radians. An attempt played in another engine build goes on this closely in ours for the half second after a kept state; measured from 0.6.24 to 0.6.23: up to 1e-5.
 
 
 class Moment(PreparedStart):
@@ -103,17 +104,20 @@ def at_decision(folder, attempt, arm, tick, motion, replay):
     """An attempt's episode at one of its decisions, to go on from there: from a state its player kept, or else ``replay()``, an episode at some earlier tick, repeated up to this one.
 
     A kept state holds no contact forces, so nothing tells there whether the jaws hold a piece. That is why the one before is taken, and the attempt's own targets are repeated for the
-    half second in between. The joints must be the attempt's own, bit for bit. ``replay`` is called only if it is needed, as for the first decision. The result's ``begun_from`` says which
-    it was: 'kept state', a fresh episode each time, or 'repeated', the very one that ``replay`` gave.
+    half second in between. The joints must be the attempt's own, bit for bit, or within ``OTHER_BUILD`` if another engine build played it. ``replay`` is called only if it is needed, as for the first decision. The result's ``begun_from`` says which
+    it was: 'kept state', a fresh episode each time ('kept state, other build' if not bit for bit), or 'repeated', the very one that ``replay`` gave.
     """
     path = Path(folder) / 'states' / f'{attempt}.states'
-    before = [kept for kept in moments.ticks(path) if kept < tick] if path.exists() else []
-    if before:
-        trial = Slot().begin(moments.load(path, arm, max(before)))
-        if np.array_equal(np.asarray(trial.demo.recorder.q[-1], float), motion['tick_joint_positions_rad'][max(before)]) and advance(trial, motion, tick) == 0:
-            trial.begun_from = 'kept state'
-            return trial
-        print(f'{attempt}: the state kept at tick {max(before)} does not lead to tick {tick} of the attempt; it is repeated instead', flush=True)
+    try:
+        before = [kept for kept in moments.ticks(path) if kept < tick] if path.exists() else []
+        if before:
+            trial = Slot().begin(moments.load(path, arm, max(before)))
+            if np.array_equal(np.asarray(trial.demo.recorder.q[-1], float), motion['tick_joint_positions_rad'][max(before)]) and (off := advance(trial, motion, tick)) <= OTHER_BUILD:
+                trial.begun_from = 'kept state' if off == 0 else 'kept state, other build'
+                return trial
+            print(f'{attempt}: the state kept at tick {max(before)} does not lead to tick {tick} of the attempt; it is repeated instead', flush=True)
+    except Exception as error:  # A damaged file costs time, not the attempt.
+        print(f'{attempt}: its kept states cannot be used, it is repeated instead: {type(error).__name__}: {error}', flush=True)
     trial = replay()
     if off := advance(trial, motion, tick):
         raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
