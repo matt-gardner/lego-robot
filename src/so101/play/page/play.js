@@ -80,6 +80,7 @@ async function open() {
     await setScene(all.scene, all.state.bodies);
     running = all.state.running;
     begin(all.state);
+    if (all.picture && !running) showPicture(all.picture, "What the robot sees now");
   } else act("pile", {fewest: 15, most: 30});
   show();
 }
@@ -328,7 +329,11 @@ async function aim(what, done) {
       view.setBlocked(blocked && told.reached !== false ? blocked : null);
       if (!position || done) view.setHandle(told.hand);
       setSliders();
-      if (done && !told.problem) await ask("move", {joints, jaw_set: jawSet});
+      if (done && told.reached === false) {
+        toast("The hand cannot reach that point, so it stays where it was.");
+        if (state) begin(state);
+        view.setHandle(state?.hand);
+      } else if (done && !told.problem) await ask("move", {joints, jaw_set: jawSet});
     } catch (error) {
       toast(error.message);
       if (state) begin(state);
@@ -338,7 +343,7 @@ async function aim(what, done) {
   show();
 }
 
-$("by-hand").onclick = () => { byHand = !byHand; show(); };
+$("by-hand").onclick = () => { byHand = !byHand; if (byHand && state) view.include(state.hand); show(); };
 $("rest").onclick = () => { jawSet = false; act("rest"); };
 
 // --- earlier tries ---

@@ -89,6 +89,7 @@ export class View {
     scene.add(this.gizmo.getHelper());
 
     this.ray = new THREE.Raycaster();
+    this.point3 = new THREE.Vector3();
     this.listen();
     new ResizeObserver(() => this.resize()).observe(canvas.parentElement);
     this.resize();
@@ -245,6 +246,20 @@ export class View {
     this.orbit.target.set(...target);
     this.camera.position.set(target[0] + Math.cos(from) * .72, target[1] + Math.sin(from) * .72, .6);
     this.orbit.update();
+    this.touch();
+  }
+
+  /** Move sideways, without turning, until `position` is well inside the picture and not under the camera picture. */
+  include(position) {
+    for (let i = 0; i < 12; i++) {
+      this.camera.updateMatrixWorld();
+      const seen = this.point3.fromArray(position).project(this.camera);
+      if (Math.abs(seen.x) < .8 && Math.abs(seen.y) < .75 && !(seen.x < -.2 && seen.y > .2)) break;
+      const step = new THREE.Vector3(...position).sub(this.orbit.target).setZ(0).multiplyScalar(.15);
+      this.orbit.target.add(step);
+      this.camera.position.add(step).addScaledVector(this.camera.position.clone().sub(this.orbit.target).normalize(), .03);
+      this.orbit.update();
+    }
     this.touch();
   }
 

@@ -112,6 +112,7 @@ def test_an_attempt_runs_is_judged_and_kept(play):
     frames = [event for event in play.events if event['kind'] == 'frame']
     assert len(frames) == 30 and list(frames[4]['moved']) == [0]  # Only what moved is sent.
     assert play.record['colors'] == ['#ff0000', '#0000ff']  # As in the model's pictures.
+    assert play.newest['name'] in play.pictures
     kept = play.replay(end['play'])
     assert len(kept['frames']) == 31 and len(kept['pictures']) == 2 and play.plays()[0]['success']
     assert play.picture(kept['pictures'][0]['name'], 'mask').startswith(b'\x89PNG')

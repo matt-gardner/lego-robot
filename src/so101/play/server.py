@@ -209,6 +209,7 @@ class Play:
         self.events, self.count, self.life = deque(maxlen=6000), 0, secrets.token_hex(4)
         self.record = self.state = self.facts = self.runner = None
         self.stopping, self.pictures, self.meshes = False, {}, {}
+        self.newest = None  # The latest picture, for a page that opens later; none once another pile is there.
         self.chosen = dict(command='grasp', target=None, goal=None, model='best')
         self.looks, self.looking = 0, threading.Lock()
 
@@ -236,7 +237,7 @@ class Play:
         if self.facts is None:
             self.facts = self.physics('facts')
         with self.condition:
-            return dict(life=self.life, count=self.count, facts=self.facts, models=MODELS, scene=self.scene(), state=self.state, chosen=self.chosen, worker=self.worker.state())
+            return dict(life=self.life, count=self.count, facts=self.facts, models=MODELS, scene=self.scene(), state=self.state, chosen=self.chosen, picture=self.newest, worker=self.worker.state())
 
     def scene(self):
         record = self.record
@@ -289,7 +290,7 @@ class Play:
         colours = random.Random(name)
         record['colors'] = [colours.choice(PALETTE) for _ in record['parts']]
         state = self._load(record)
-        self.record = record
+        self.record, self.newest = record, None
         self.chosen = dict(self.chosen, target=None, goal=None)
         self._show(state, scene=self.scene(), chosen=self.chosen)
         self.look()
@@ -474,7 +475,8 @@ class Play:
         while len(self.pictures) > 150:  # Those of the attempt on show; older ones are in the store.
             self.pictures.pop(next(iter(self.pictures)))
         self.emit('picture', name=name, t=round(t, 4), mask='mask' in files, look=play == 'look')
-        return dict(name=name, t=round(t, 4), mask='mask' in files)
+        self.newest = dict(name=name, t=round(t, 4), mask='mask' in files)
+        return self.newest
 
     # kept attempts
 
