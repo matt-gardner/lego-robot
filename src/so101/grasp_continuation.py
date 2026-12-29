@@ -173,7 +173,7 @@ def recorded_grasps(arm, scene, target, toward):
     return seed, [option for _, option in sorted(found, key=lambda row: row[0])]
 
 
-def low_beside(hand, points):
+def low_beside(hand, points, low=LOW):
     """Whether a hand at ``hand`` is already down beside the piece with these ``points``. Then it goes straight on.
 
     Any other hand comes down as in recordings (``recorded_way``). The border depends on nothing but the hand and the piece,
@@ -181,7 +181,7 @@ def low_beside(hand, points):
     """
     points = np.asarray(points)
     middle = (points.min(0) + points.max(0)) / 2
-    return bool(hand[2] - points[:, 2].max() < LOW and np.linalg.norm(np.subtract(hand[:2], middle[:2])) < BESIDE)
+    return bool(hand[2] - points[:, 2].max() < low and np.linalg.norm(np.subtract(hand[:2], middle[:2])) < BESIDE)
 
 
 def time_left(whole, change, speed):
@@ -308,10 +308,10 @@ def leg_seconds(turn, move, last=True):
     return max(LEAST_S, APPROACH[0] * max(turn / APPROACH[1], move / APPROACH[2]), DESCENT[0] * min(1., move / DESCENT[2]) if last else 0.)
 
 
-def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False):
+def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False, heights=HEIGHTS):
     """The smoothest free way from ``joints`` at ``speed`` to the grasp: straight, or else bending down to it from ever higher. None if all are blocked. ``quick`` for a hand that stands."""
     end, start = np.r_[grasp['at'], grasp['opened']], arm.site(joints)[:3]
-    for height in HEIGHTS:
+    for height in heights:
         points = [joints, end]
         if height:
             above = arm.ik(grasp['site'] + grasp['up'] * height, grasp['heading'], end, grasp['pitch'])
@@ -387,6 +387,7 @@ class Continuation:
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
 
     near, ramps = NEAR, QUICK
+    low, heights = LOW, HEIGHTS  # From how high above the piece it goes straight, and where that way may bend.
 
     def __init__(self, trial, toward, pressed=False):
         """``pressed``: both jaws press on the piece. The trial cannot tell, as a kept state does not include the last contact forces."""
@@ -512,7 +513,7 @@ class Continuation:
             if grasp is None:
                 why = 'no room for the hand' if why.startswith('no g') else why
                 continue
-            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands)
+            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.heights)
             if found is None:
                 why = 'no free way to a grasp'
                 continue
@@ -685,6 +686,16 @@ class Early(Continuation):
             self.stands, self.near, self.ramps = True, math.inf, EARLY  # One that rests far away still starts softly, as recordings do.
 
 
+class Sinking(Early):
+    """Turns while it goes down, from up to 60 mm above the piece, and is turned 10 mm above the grasp.
+
+    ``recorded_way`` turns such a hand at its height first. In the half second that a policy carries out it then comes no lower, and one that is not sure of the turn stays up for good:
+    each new plan turns again and puts off the way down.
+    """
+
+    low, heights = .06, (.01, .02, .03, .05)
+
+
 def is_stuck(recorder, arm):
     """Whether something holds the hand up: it is told to be clearly elsewhere, farther than a hand trails that moves this fast.
 
@@ -769,7 +780,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     kinds = ['carry on'] if pressed or closing and first.surrounds() or first.closes() or first.in_place() else []
     if first.touches:
         kinds += ['small move', 'back up']
-    elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points()):
+    elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points(), first.low):
         kinds += ['straight', 'small move', 'back up']
     else:
         kinds.append('as recorded')  # Nothing else: like states must get like answers.

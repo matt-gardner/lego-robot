@@ -224,6 +224,23 @@ def test_a_hand_that_stands_higher_near_the_piece_gets_going_at_once_but_not_one
     assert gone['near'] > .018 and gone['above'] < .013 and gone['far'] < .015, gone
 
 
+def test_a_sinking_hand_comes_down_while_it_turns(arm):
+    start, down = hand(arm, .2, .02, .045), {}
+    toward = arm.site(start)
+
+    def begin():
+        episode = Episode(arm, [PILE[0], [.2, -.12, REST, *FLAT]], start)
+        episode.demo.recorder.hold(.5)
+        return episode
+    for make in (continuation.Early, continuation.Sinking):
+        *_, (report, going) = continuation.corrections(begin, toward, make=make)
+        assert report['success']
+        q, first = going.recorder.q, going.from_tick
+        down[make] = arm.site(q[first])[2] - arm.site(q[first + 250])[2], report['kind']
+    assert down[continuation.Early][1] == 'as recorded' and down[continuation.Sinking][1] == 'straight'
+    assert down[continuation.Sinking][0] > .008 and down[continuation.Sinking][0] > 2 * down[continuation.Early][0], down
+
+
 def test_a_hand_on_another_course_starts_to_turn_at_once_with_early_and_a_far_one_at_rest_does_not(arm):
     pile, end = [PILE[0], [.2, -.12, REST, *FLAT]], hand(arm, .2, .1, .08)
 

@@ -170,7 +170,7 @@ def answer(args, arm, trial, trajectory, job, name, more):
         tries, going = grasp(arm, slot, moment, hand, continuation.Continuation)
         course, _ = course_of(arm, going)
         row['soft'] = dict(success=bool(tries[-1]['success']), turns_deg=round(math.degrees(course[-1]), 1), after_half_s=round(math.degrees(course[min(15, len(course) - 1)]), 1), closes_after_s=round(len(course) / 30, 2))
-    tries, going = grasp(arm, slot, moment, hand, continuation.Early)
+    tries, going = grasp(arm, slot, moment, hand, continuation.Sinking if args.sinking else continuation.Early)
     last = tries[-1]
     if not last['success']:
         return dict(row, result='planner fails: ' + str(last['why'])[:60])
@@ -554,6 +554,7 @@ def main():
     parser.add_argument('--wide', type=int, default=0, help='instead: this many scenes of A for variety, with any freely lying piece 25 to 150 mm from the hand, from recordings of every command and --attempts')
     parser.add_argument('--attempts', type=Path, nargs='*', default=[], help='folders of a policy\'s attempts, for --wide')
     parser.add_argument('--near', action='store_true', help='with --wide: hands on the way to the grasp of the recording itself, --from-mm away, so that one lie asks to go on and close and the others to turn first')
+    parser.add_argument('--sinking', action='store_true', help='answers turn while they go down (grasp_continuation.Sinking) instead of turning at their height first')
     parser.add_argument('--small', action='store_true', help='with --hands-three, not with --two: the hand has to turn by 6 to 14 degrees, by as much the other way, or not at all')
     parser.add_argument('--from-mm', type=float, nargs=2, default=(8., 20.), metavar=('LEAST', 'MOST'), help='for --near')
     parser.add_argument('--three', action='store_true', help='with --wide: three lies a scene, one to stay at, one to turn 30 to 45 degrees for and one 60 to 75; one scene a pile, further moments only until it has one')

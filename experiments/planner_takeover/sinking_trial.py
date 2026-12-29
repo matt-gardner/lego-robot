@@ -1,0 +1,68 @@
+"""The same scenes answered once more with ``grasp_continuation.Sinking``: does a hand that has to turn come lower at once?
+
+usage: sinking_trial.py DATA STATES_DIR... --out OUT [--scenes 12] [--above 25 60] [--processes 1] [--seed 1]
+
+Takes scenes whose saved answers include one that turns by 15 degrees or more from ``--above`` millimetres over the piece, and answers all their hands again.
+OUT gets states/NAME.json, with the old rows as ``before``, and all/trajectories.
+"""
+import argparse
+import json
+import multiprocessing
+from pathlib import Path
+import time
+import traceback
+
+import turn_data  # First: sets thread counts before numpy.
+import numpy as np
+
+from collect_trajectories import ROBOT
+from so101 import arm_planner as planner
+from so101 import demo_recorder
+
+
+def redo(job):
+    args, path = job
+    old, began = json.loads(path.read_text()), time.time()
+    out = args.out / 'states' / path.name
+    if out.exists():
+        return path.stem, 'done before'
+    try:
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = turn_data.PATIENT_S
+        demo_recorder.engine(wheels=args.data / 'engine')
+        arm = planner.Arm(str(args.data / 'robot' / ROBOT))
+        rows = turn_data.three_hands(args, arm, {key: value for key, value in old.items() if key not in ('rows', 'seconds')})
+    except Exception as error:
+        rows = [dict(result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc())]
+    out.write_text(json.dumps(dict(old, rows=rows, before=old['rows'], seconds=round(time.time() - began, 1)), default=float, indent=1))
+    return path.stem, [row['result'] for row in rows], round(time.time() - began)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('states', type=Path, nargs='+')
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--scenes', type=int, default=12)
+    parser.add_argument('--above', type=float, nargs=2, default=(25., 60.))
+    parser.add_argument('--processes', type=int, default=1)
+    parser.add_argument('--seed', type=int, default=1)
+    args = parser.parse_args()
+    args.three = args.two = args.sinking = True
+    args.small = args.evaluation = False
+    for name in ('states', 'all/trajectories'):
+        (args.out / name).mkdir(parents=True, exist_ok=True)
+    fits = []
+    for path in sorted(path for folder in args.states for path in folder.glob('*.json')):
+        doc = json.loads(path.read_text())
+        rows = [row for row in doc['rows'] if row.get('saved')]
+        if all('rolls_deg' in row for row in rows) and any(abs(row['rolls_deg']) >= 15 and args.above[0] <= row['hand_above_mm'] <= args.above[1] for row in rows) and any(abs(row['rolls_deg']) <= 8 for row in rows):
+            fits.append(path)
+    chosen = [fits[k] for k in np.random.default_rng(args.seed).permutation(len(fits))[:args.scenes]]
+    print(len(fits), 'scenes fit,', len(chosen), 'taken', flush=True)
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=1) as pool:
+        for done in pool.imap_unordered(redo, [(args, path) for path in chosen]):
+            print(*done, flush=True)
+
+
+if __name__ == '__main__':
+    main()
