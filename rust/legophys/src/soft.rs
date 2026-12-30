@@ -193,8 +193,8 @@ impl Problem {
                     // The pull is exact. The stiffness is rounded at both corners, less with every step: a step then
                     // feels the points it is about to run into.
                     let share = if round > 0. { 0.5 + 0.5 * x / (x * x + round * round).sqrt() } else if x > 0. { 1. } else { 0. };
-                    let part = if x > 0. { part } else { 0. };
-                    if share < 1e-3 && x <= 0. {
+                    // Friction does not ask whether the point is loaded now: that jump would leave no function to minimise.
+                    if share < 1e-3 && part == 0. {
                         continue;
                     }
                     let load = x.max(0.);
@@ -308,12 +308,10 @@ impl Problem {
                     let (f, d) = (&fixed[i], &dv[i]);
                     let at: T = std::array::from_fn(|k| v[i][k] + t * d[k]);
                     let (x, q, part) = answer(f, bound[i], w, &at);
-                    if x <= 0. {
-                        continue;
-                    }
                     let (dn, dd, dq) = (dot(&f.n, d), dot(d, d), dot(&q, d));
-                    s -= x * dn + part * dq;
-                    c += w * (dn * dn + part * (dd - dn * dn - if part < 1. { dq * dq / dot(&q, &q) } else { 0. }));
+                    let (load, share) = if x > 0. { (x, 1.) } else { (0., 0.) };
+                    s -= load * dn + part * dq;
+                    c += w * (share * dn * dn + part * (dd - dn * dn - if part < 1. { dq * dq / dot(&q, &q) } else { 0. }));
                 }
                 (s, c)
             };
@@ -351,7 +349,7 @@ impl Problem {
         }
         for i in 0..m {
             let (x, q, part) = answer(&fixed[i], bound[i], w, &v[i]);
-            let (load, part) = if x > 0. { (x, part) } else { (0., 0.) };
+            let load = x.max(0.);
             self.spots[i].impulse = std::array::from_fn(|k| load * fixed[i].n[k] + part * q[k]);
         }
         cost.rest = clock.elapsed().as_secs_f64() * 1e6 - cost.assembly - cost.factor;

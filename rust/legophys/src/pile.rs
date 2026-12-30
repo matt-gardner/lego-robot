@@ -235,9 +235,9 @@ fn normal_stale(
     // (not the GJK/EPA normal: parry's manifold normal for curved leaves
     // legitimately differs from it, and regenerating toward it every tick
     // flickers). Stale = the cold manifold's normal disagrees.
-    use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+    use rapier3d::parry::query::DefaultQueryDispatcher;
     let mut fresh: Vec<ContactManifold<(), V>> = Vec::new();
-    let _ = DefaultQueryDispatcher.contact_manifolds(&local, l1.as_ref(), l2.as_ref(), 0.005, &mut fresh, &mut None);
+    crate::guarded::manifolds(&DefaultQueryDispatcher, &local, l1.as_ref(), l2.as_ref(), 0.005, &mut fresh, &mut None);
     let Some(f) = fresh.iter().filter(|f| !f.points.is_empty()).min_by(|a, b| {
         let da = a.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
         let db = b.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
@@ -270,7 +270,7 @@ fn depth_stale(
     let Some(l1) = crate::collision::leaf(first, m.subshape1) else { return false };
     // Exact convex depth of this leaf pair (GJK/EPA) vs the cached deepest
     // witness.
-    let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
+    let Some(c) = crate::guarded::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
         return false;
     };
     let stale = c.dist < 0. && c.dist < deep.dist - 0.005;
@@ -613,16 +613,15 @@ impl Pair {
             WARM_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.manifolds.clear();
             self.workspace = None;
-            crate::hull_support::Dispatcher
-                .contact_manifolds(
-                    legacy_relative,
-                    first.as_ref(),
-                    second.as_ref(),
-                    prediction,
-                    &mut self.manifolds,
-                    &mut self.workspace,
-                )
-                .unwrap();
+            crate::guarded::manifolds(
+                &crate::hull_support::Dispatcher,
+                legacy_relative,
+                first.as_ref(),
+                second.as_ref(),
+                prediction,
+                &mut self.manifolds,
+                &mut self.workspace,
+            );
         }
         if catalog {
             // FN2: exact SAT face normal for shallow polyhedral face contacts
@@ -667,7 +666,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         if tube::apart(l1, l2, &local, 0.005) {
             continue;
         }
-        let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else { continue };
+        let Some(c) = crate::guarded::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else { continue };
         if !(c.dist < deep - 0.005) {
             continue;
         }
@@ -690,6 +689,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
     }
 }
 mod direct;
+mod fast_contacts;
 mod realtime;
 mod rest;
 mod sleep;
@@ -2612,6 +2612,9 @@ pub(crate) fn advance_scene_cc1(
     }
     // Arm worlds: the redo must also start from the arm's pre-step state (prepare/integrate mutate it).
     let mut robot = robot;
+    if let Some((r, t)) = robot.as_mut().filter(|_| crate::realtime() && unified_arm) {
+        return realtime::tick(geometry, poses, bodies, dt, gravity, r, *t);
+    }
     let p0 = poses.to_vec();
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     // Groups in which nothing changes are left out (sleep.rs).
@@ -2750,6 +2753,9 @@ fn advance_scene(
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
     let mut robot = robot;
+    if let Some((r, _)) = &robot {
+        fast_contacts::shadow(geometry, poses, r);
+    }
     use crate::narrow_profile as np_;
     let _step_span = np_::Span::new(np_::STEP_TOTAL);
     let bounds_span = np_::Span::new(np_::BOUNDS);
@@ -3454,9 +3460,6 @@ fn advance_scene(
             None => projections.clear(),
         }
     }
-    if unified && crate::realtime() {
-        projections.clear();
-    }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -3533,14 +3536,7 @@ fn advance_scene(
         }
         return depth;
     }
-    if unified && crate::realtime() {
-        let (r, t) = robot.as_mut().expect("unified implies a robot");
-        let search = timing.elapsed().as_secs_f64() * 1e6;
-        r.prepare(*t, dt, poses, bodies, geometry);
-        let arm_search = timing.elapsed().as_secs_f64() * 1e6 - search;
-        realtime::solve(bodies, &mut contacts, &gaps, r, poses, geometry, gravity, dt, search, arm_search);
-        r.integrate(dt, bodies, &corrections, false);
-    } else if unified {
+    if unified {
         let (r, t) = robot.as_mut().expect("unified implies a robot");
         let t0 = *t;
         let k = direct::substeps(substep_count());
@@ -4307,9 +4303,7 @@ fn advance_scene(
     if let Some((r, _)) = robot {
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::RepairBegin,Some(poses),bodies,&());
-        if unified && crate::realtime() {
-            // The contacts' springs push overlap out.
-        } else if unified {
+        if unified {
             // Pile-pile overlap is the pile pipeline's job (pre-integration projections, D1, CC1) exactly as in catalog
             // worlds; only the arm's own geometric stabilisation against the new pile poses remains.
             let stage = Instant::now();

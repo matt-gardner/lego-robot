@@ -237,32 +237,58 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
     // end face resting on a surface gets a face manifold (clip4 wall cell on
     // the table had ONE witness at a clip corner and pivoted/sank 3.5 mm).
     let mut seeds:Vec<(Contact,(f32,f32))>=Vec::new();
-    let mut consider=|a:f32,b:f32,margin:f32| {
-        let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};
+    let quick=QUICK.with(|q|q.get());
+    let back=pose.inverse();
+    // A cap lies beyond the bore along its axis: a partner that ends before it is out of its reach.
+    let reaches=|a:f32,margin:f32| {
+        let axis=Vector3::new(a.cos(),0.,a.sin());
+        (pose*other.local_support_point(&back.transform_vector(&axis))).coords.dot(&axis)>=t.bore as f32-margin
+    };
+    let reached=|b:f32,margin:f32| other_tube.is_none_or(|(tube,_)| {
+        let axis=Vector3::new(b.cos(),0.,b.sin());
+        (back*t.outer.local_support_point(&pose.transform_vector(&axis))).coords.dot(&axis)>=tube.bore as f32-margin
+    });
+    let mut consider=|a:f32,b:f32,margin:f32,built:Option<(&CapShape,Option<&CapShape>)>| {
+        let fresh=if built.is_none() {let Some(s)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};Some(s)} else {None};
+        let first=built.map_or_else(||fresh.as_ref().unwrap(),|x|x.0);
         let found=if let Some((tube,planes))=other_tube {
-            let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {return;};
-            contact_support_map_support_map(pose,&first,&second,margin)
-        }else{contact_support_map_support_map(pose,&first,other,margin)};
+            if let Some((_,Some(second)))=built {contact_support_map_support_map(pose,first,second,margin)} else {
+                let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {return;};
+                contact_support_map_support_map(pose,first,&second,margin)
+            }
+        }else{contact_support_map_support_map(pose,first,other,margin)};
         if let Some(c)=found {
             seeds.push((c,(a,b)));
             if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}
         }
     };
     let initial_margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(std::f32::consts::TAU/24.).cos());
-    for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin);}}
+    if quick {
+        let axis=|a:f32|Vector3::new(a.cos(),0.,a.sin());
+        let ours:Vec<(f32,CapShape)>=first_angles.iter().filter(|&&a|reaches(a,initial_margin)).filter_map(|&a|Some((a,CapShape::new(t,clips,axis(a))?))).collect();
+        if let Some((tube,planes))=other_tube {
+            let theirs:Vec<(f32,CapShape)>=second_angles.iter().filter(|&&b|reached(b,initial_margin)).filter_map(|&b|Some((b,CapShape::new(tube,planes,axis(b))?))).collect();
+            for (a,first) in &ours {for (b,second) in &theirs {consider(*a,*b,initial_margin,Some((first,Some(second))));}}
+        } else {
+            for (a,first) in &ours {consider(*a,0.,initial_margin,Some((first,None)));}
+        }
+    } else {
+        for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin,None);}}
+    }
     drop(consider);
     // Local refinement of a seed (the deepest, and under ANNULAR_REGIONS each
     // separate seed region).
     let refine=|start:Contact,origin:(f32,f32)|->Contact {
         let (mut best,mut selected)=(start,origin);
         let mut step=std::f32::consts::TAU/12.;
-        for _ in 0..8 {
+        for _ in 0..if quick {4} else {8} {
             let origin=selected;step*=0.5;
             for i in -1..=1 {for j in if other_tube.is_some(){-1..=1}else{0..=0} {
                 if i==0 && j==0 {continue;}
                 let a=origin.0+i as f32*step;let b=origin.1+j as f32*step;
-                let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
                 let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
+                if quick && !(reaches(a,margin) && reached(b,margin)) {continue;}
+                let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
                 let found=if let Some((tube,planes))=other_tube {
                     let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {continue;};
                     contact_support_map_support_map(pose,&first,&second,margin)

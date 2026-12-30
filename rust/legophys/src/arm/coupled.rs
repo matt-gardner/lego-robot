@@ -309,6 +309,17 @@ impl Robot {
     pub fn frames(&self) -> [Pose; 6] {
         self.frames_at(self.q.into())
     }
+    /// The speed of a link's points at `origin` (mm), and its spin, from the joints' speeds.
+    pub(crate) fn link_speed(frames: &[Pose; 6], link: usize, origin: &V) -> [[f64; 6]; 6] {
+        let (linear, angular) = jacobians(frames, link, origin * 0.001);
+        std::array::from_fn(|i| std::array::from_fn(|j| if i < 3 { linear[(i, j)] * 1000. } else { angular[(i - 3, j)] }))
+    }
+    pub(crate) fn link_shapes(&self) -> &[SharedShape] {
+        &self.shapes
+    }
+    pub(crate) fn link_friction(&self, link: usize) -> f64 {
+        self.model.contact_friction(link)
+    }
     /// Link frames (mm) at an arbitrary joint vector; pure, no state change.
     pub fn frames_at(&self, q: [f64; 6]) -> [Pose; 6] {
         self.model.frames(q).map(|mut p| {
@@ -411,16 +422,15 @@ impl Robot {
                     continue;
                 }
                 let mut manifolds = Vec::<ContactManifold<(), ()>>::new();
-                DefaultQueryDispatcher
-                    .contact_manifolds(
-                        &frames[i].inv_mul(&frames[j]).cast(),
-                        self.shapes[i].as_ref(),
-                        self.shapes[j].as_ref(),
-                        0.,
-                        &mut manifolds,
-                        &mut None,
-                    )
-                    .unwrap();
+                crate::guarded::manifolds(
+                    &DefaultQueryDispatcher,
+                    &frames[i].inv_mul(&frames[j]).cast(),
+                    self.shapes[i].as_ref(),
+                    self.shapes[j].as_ref(),
+                    0.,
+                    &mut manifolds,
+                    &mut None,
+                );
                 let gap = manifolds
                     .iter()
                     .filter(|m| driver.allowed.contains(&(i, j, m.subshape1, m.subshape2)))
@@ -848,6 +858,10 @@ impl Robot {
         }
         self.contacts.clear();
         self.rows.clear();
+        if crate::realtime() {
+            // The real-time step finds and solves the contacts itself (pile/realtime.rs).
+            return;
+        }
         let margin = if self.legacy { 0.01 } else { 0.6 };
         let bounds_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_BOUNDS);
         let bounds: Vec<_> = poses
@@ -874,16 +888,15 @@ impl Robot {
                 let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
                 let arm_face_clip = !self.legacy && !crate::env_flag!("LEGOPHYS_NO_ARM_FACE_CLIP");
                 let old_manifolds = if arm_face_clip { pair.manifolds.clone() } else { Vec::new() };
-                crate::hull_support::Dispatcher
-                    .contact_manifolds(
-                        &f.inv_mul(p).cast(),
-                        self.shapes[i].as_ref(),
-                        geometry.shape(b).as_ref(),
-                        margin,
-                        &mut pair.manifolds,
-                        &mut pair.workspace,
-                    )
-                    .unwrap();
+                crate::guarded::manifolds(
+                    &crate::hull_support::Dispatcher,
+                    &f.inv_mul(p).cast(),
+                    self.shapes[i].as_ref(),
+                    geometry.shape(b).as_ref(),
+                    margin,
+                    &mut pair.manifolds,
+                    &mut pair.workspace,
+                );
                 // parry 0.17 pfm_pfm (3D) always appends GJK's closest point
                 // (UNKNOWN features) after the clipped feature contacts, with
                 // no duplicate check: on a vertex-face contact it is the same
@@ -1061,16 +1074,15 @@ impl Robot {
                         continue;
                     }
                     let mut manifolds = Vec::<ContactManifold<(), ()>>::new();
-                    DefaultQueryDispatcher
-                        .contact_manifolds(
-                            &frames[i].inv_mul(&frames[j]).cast(),
-                            self.shapes[i].as_ref(),
-                            self.shapes[j].as_ref(),
-                            0.01,
-                            &mut manifolds,
-                            &mut None,
-                        )
-                        .unwrap();
+                    crate::guarded::manifolds(
+                        &DefaultQueryDispatcher,
+                        &frames[i].inv_mul(&frames[j]).cast(),
+                        self.shapes[i].as_ref(),
+                        self.shapes[j].as_ref(),
+                        0.01,
+                        &mut manifolds,
+                        &mut None,
+                    );
                     for m in manifolds {
                         if !driver.allowed.contains(&(i, j, m.subshape1, m.subshape2)) {
                             continue;

@@ -18,6 +18,9 @@ pub(crate) mod seam;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
+mod guarded;
+mod fast_touch;
+mod poly_roots;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
 pub mod pile;
@@ -165,23 +168,13 @@ fn refresh_deep_pair(
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), V>>,
     workspace: &mut Option<rapier3d::parry::query::ContactManifoldsWorkspace>,
 ) {
-    use rapier3d::parry::query::PersistentQueryDispatcher;
     if manifolds
         .iter()
         .any(|m| m.points.iter().any(|p| p.dist < -0.03))
     {
         manifolds.clear();
         *workspace = None;
-        hull_support::Dispatcher
-            .contact_manifolds(
-                relative,
-                first.as_ref(),
-                second.as_ref(),
-                0.,
-                manifolds,
-                workspace,
-            )
-            .unwrap();
+        guarded::manifolds(&hull_support::Dispatcher, relative, first.as_ref(), second.as_ref(), 0., manifolds, workspace);
     }
 }
 
@@ -219,12 +212,10 @@ pub(crate) fn cold_deeper_than(
     relative: &rapier3d::na::Isometry3<f64>,
     thr: f64,
 ) -> bool {
-    use rapier3d::parry::query::{ContactManifold, PersistentQueryDispatcher};
+    use rapier3d::parry::query::ContactManifold;
     let rel32 = relative.cast();
     let mut manifolds = Vec::<ContactManifold<(), V>>::new();
-    hull_support::Dispatcher
-        .contact_manifolds(&rel32, first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None)
-        .unwrap();
+    guarded::manifolds(&hull_support::Dispatcher, &rel32, first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None);
     let raw = |m: &ContactManifold<(), V>| m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
     let mut order: Vec<usize> = (0..manifolds.len()).collect();
     order.sort_by(|&x, &y| raw(&manifolds[x]).total_cmp(&raw(&manifolds[y])));
@@ -268,18 +259,9 @@ pub(crate) fn deepest_contacts_per_leaf(
     second_annuli: &collision::Annuli,
     relative: &rapier3d::na::Isometry3<f64>,
 ) -> Vec<(u32, u32, f64, V, rapier3d::na::Point3<f64>)> {
-    use rapier3d::parry::query::{ContactManifold, PersistentQueryDispatcher};
+    use rapier3d::parry::query::ContactManifold;
     let mut manifolds = Vec::<ContactManifold<(), V>>::new();
-    hull_support::Dispatcher
-        .contact_manifolds(
-            &relative.cast(),
-            first.as_ref(),
-            second.as_ref(),
-            0.,
-            &mut manifolds,
-            &mut None,
-        )
-        .unwrap();
+    guarded::manifolds(&hull_support::Dispatcher, &relative.cast(), first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None);
     tube::repair_invalid(first, second, &relative.cast(), &mut manifolds);
     tube::COLD_QUERY.with(|f| f.set(true));
     tube::refine(
@@ -406,6 +388,12 @@ fn stick_first_on() -> bool {
 
 fn exact_on() -> bool {
     !stock_override() && std::env::var("LEGOPHYS_STICK_EXACT").is_ok_and(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no"))
+}
+
+thread_local! {
+    /// Groups (root, pieces) whose exact sticking solution was accepted last time. Asking the filter whether they
+    /// slide would most likely be in vain. It is only asked to save time, so this never changes a result.
+    static HELD: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = Default::default();
 }
 
 thread_local! {
@@ -696,6 +684,7 @@ fn stick_first(
     };
     // Rolling rows change the start of the exact solve during the sweeps; then the filter has to wait for their end.
     let ask_filter = stick_filter::on() && exact_on() && exact_this_substep() && !with_extra && !certify_on() && !collapse_on() && !diag && !stage_on;
+    let held = |r: usize, pieces: usize| HELD.with(|h| h.borrow().contains(&(r, pieces)));
     for _ in 0..limit {
         sweeps += 1;
         if with_extra {
@@ -799,7 +788,7 @@ fn stick_first(
                     }
                     let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
                     let irows: Vec<(usize, [V; 3])> = (0..contacts.len()).filter(|&ci| has(&contacts[ci]) && rows[ci].1 != 0.).map(|ci| (ci, rows[ci].0)).collect();
-                    open[r] && crate::stick_exact::certainly_slides(b, contacts, &island, &irows)
+                    open[r] && !held(r, island.len()) && crate::stick_exact::certainly_slides(b, contacts, &island, &irows)
                 });
                 if kept {
                     for (x, (v, w)) in b.iter_mut().zip(&saved_b).enumerate().filter(|(i, _)| !fixed[*i]).map(|(_, x)| x) {
@@ -898,7 +887,7 @@ fn stick_first(
                 };
                 match fast {
                     Some(s) => s,
-                    None => crate::stick_exact::solve_island(b, contacts, &island, &irows, &[]),
+                    None => crate::stick_exact::solve_island(b, contacts, &island, &irows, &[], !held(r, island.len())),
                 }
             };
             exact_n.0 += 1;
@@ -1002,7 +991,7 @@ fn stick_first(
                     let mut res_prev = f64::INFINITY;
                     while !converged && it < desaxce {
                         it += 1;
-                        let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
+                        let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off, true);
                         exact_n.2 += st2.seconds;
                         stg[2] += st2.seconds;
                         stg[4] += 1.;
@@ -1162,6 +1151,17 @@ fn stick_first(
         eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
     }
     let (mut accepted, mut rejected) = (0usize, 0usize);
+    if stick_filter::on() {
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            for r in (0..nb).filter(|&r| exact_ran[r]) {
+                h.retain(|x| x.0 != r);
+                if !bad[r] {
+                    h.insert((r, (0..nb).filter(|&i| !fixed[i] && root[i] == r).count()));
+                }
+            }
+        });
+    }
     if certify_on() && exact_ran.iter().any(|x| *x) {
         CERTIFIED.with(|m| {
             let mut m = m.borrow_mut();

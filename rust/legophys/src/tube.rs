@@ -102,7 +102,7 @@ pub(crate) fn repair_invalid(
             |p| (p.fid1, p.fid2),
         );
         m.points.clear();
-        if let Ok(Some(c)) = rapier3d::parry::query::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
+        if let Some(c) = crate::guarded::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
             m.local_n1 = pos1.rotation.inverse() * *c.normal1;
             m.local_n2 = pos2.rotation.inverse() * *c.normal2;
             m.points.push(rapier3d::parry::query::TrackedContact::new(
@@ -201,51 +201,18 @@ thread_local! { static PRODUCER: std::cell::Cell<&'static str> = const { std::ce
 
 type D3 = Vector3<f64>;
 
-/// Candidate set containing every real root of a polynomial (coefficients
-/// low → high): roots are separated by the roots of p', so bisect every sign
-/// change between consecutive critical points within the Cauchy bound; the
-/// critical points themselves are included too (they carry any even-
-/// multiplicity root). Callers evaluate candidates, so extras are harmless.
-fn poly_roots(c: &[f64]) -> Vec<f64> {
-    let mut c = c.to_vec();
-    while c.len() > 1 && c.last().unwrap().abs() <= 1e-300 { c.pop(); }
-    let n = c.len() - 1;
-    if n == 0 { return Vec::new(); }
-    if n == 1 { return vec![-c[0] / c[1]]; }
-    let lead = c[n];
-    let bound = 1. + c[..n].iter().map(|x| (x / lead).abs()).fold(0., f64::max);
-    let d: Vec<f64> = (1..=n).map(|k| c[k] * k as f64).collect();
-    let mut pts = vec![-bound];
-    let mut crit: Vec<f64> = poly_roots(&d).into_iter().filter(|x| x.abs() < bound).collect();
-    crit.sort_by(f64::total_cmp);
-    pts.extend(crit.iter().copied());
-    pts.push(bound);
-    let ev = |x: f64| c.iter().rev().fold(0., |acc, k| acc * x + k);
-    let mut out = crit;
-    for w in pts.windows(2) {
-        let (mut lo, mut hi) = (w[0], w[1]);
-        let (flo, fhi) = (ev(lo), ev(hi));
-        if flo == 0. { out.push(lo); continue; }
-        if flo.signum() == fhi.signum() { continue; }
-        for _ in 0..200 {
-            let mid = 0.5 * (lo + hi);
-            if mid == lo || mid == hi { break; }
-            if ev(mid).signum() == flo.signum() { lo = mid } else { hi = mid }
-        }
-        out.push(0.5 * (lo + hi));
-    }
-    out
-}
-
 /// All θ in (-π, π] with k0 + k1 cosθ + k2 sinθ + k3 cos2θ + k4 sin2θ = 0: with
 /// t = tan(θ/2) this is a quartic times (1+t²)²; θ = π is checked directly.
-fn trig2_roots(k: &[f64; 5]) -> Vec<f64> {
+fn trig2_roots(k: &[f64; 5]) -> impl Iterator<Item = f64> {
     let [k0, k1, k2, k3, k4] = *k;
     // (1+t²)² f: cos = (1-t²)/(1+t²), sin = 2t/(1+t²), cos2 = ((1-t²)² - 4t²)/(1+t²)², sin2 = 4t(1-t²)/(1+t²)².
     let c = [k0 + k1 + k3, 2. * k2 + 4. * k4, 2. * k0 - 6. * k3, 2. * k2 - 4. * k4, k0 - k1 + k3];
-    let mut out: Vec<f64> = poly_roots(&c).into_iter().map(|t| 2. * t.atan()).collect();
-    out.push(std::f64::consts::PI);
-    out
+    let found = crate::poly_roots::roots(&c);
+    (0..found.len()).map(move |i| 2. * found[i].atan()).chain([std::f64::consts::PI])
+}
+thread_local! {
+    /// The real-time step's searches (pile/fast_contacts.rs): micrometres are enough.
+    pub(crate) static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 // `tilted` runs the global branch-and-bound only for a cylinder partner (a stud
@@ -301,7 +268,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
 /// returned. LEGOPHYS_NO_TILTED_MEMO=1 disables it. Off in unit tests
 /// (switches are read live there) unless a test forces it via MEMO_FORCE.
 fn tilted_memo(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
-    if (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
+    if QUICK.with(|q| q.get()) || (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
         return tilted_block(t,other,pose,margin);
     }
     type Key=([u32;10],u64,usize,bool);
@@ -1188,10 +1155,16 @@ impl Tube {
             bore,
         };
         let coarse = std::f32::consts::TAU / 12.;
+        let quick = QUICK.with(|q| q.get());
         let at = |cap: &mut Cap, a: f32, step: f32| {
             TILTED_CALLS.with(|t| { let (n, s) = t.get(); t.set((n, s + 1)); });
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
-            contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
+            let reach = prediction + bore * (1. - (step * 0.5).cos());
+            // All of this cap lies beyond the bore along its axis: a partner that ends before it is out of reach.
+            if quick && (pose * other.local_support_point(&pose.inverse_transform_vector(&cap.axis))).coords.dot(&cap.axis) < bore - reach {
+                return None;
+            }
+            contact_support_map_support_map(pose, &*cap, other, reach)
         };
         if crate::env_flag!("LEGOPHYS_TILTED_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START")
             && BNB_PARTNER.with(|b| b.get()) {
@@ -1238,7 +1211,8 @@ impl Tube {
             let mut local = c0;
             let mut angle = a0;
             let mut step = coarse / (1u32 << skip) as f32;
-            for _pass in (1 + skip)..9 {
+            // Quick: down to a degree, which leaves less than a micrometre of a stud's wall.
+            for _pass in (1 + skip)..if quick { 6 } else { 9 } {
                 let witness = local.as_ref().unwrap();
                 // Refine to the last pass unless the witness is exact (a flat
                 // end). Stopping at the first in-band witness made the depth
@@ -1358,9 +1332,17 @@ impl Tube {
         let mut best_r = (f64::MIN, 0f64);
         let mut best_e = (0f64, None::<f64>);
         for (p0, a, b, cut) in curves {
+            // The whole curve outside the slab, beyond the ends of the stud or short of the bore has no candidate. The
+            // spare millionths leave every close case to the tests of the single points below.
+            let swing = |x: f64, y: f64| x.hypot(y) * (1. + 1e-6) + 1e-6;
+            if p0.y.abs() * (1. - 1e-6) - swing(a.y, b.y) > ht
+                || (p0.x.hypot(p0.z) + swing(a.x.hypot(a.z), b.x.hypot(b.z))) * (1. + 1e-6) < bore
+                || cut.is_some() && (p0 - c).dot(&u).abs() * (1. - 1e-6) - swing(a.dot(&u), b.dot(&u)) - 1e-9 * (p0 - c).norm() > h
+            {
+                continue;
+            }
             let p = |th: f64| p0 + a * th.cos() + b * th.sin();
-            let valid = |th: f64| {
-                let q = p(th);
+            let valid = |q: &D3| {
                 let t_ok = match cut { None => true, Some(_) => { let t = (q - c).dot(&u); t.abs() <= h * (1. + 1e-12) } };
                 t_ok && q.y.abs() <= ht * (1. + 1e-12)
             };
@@ -1387,11 +1369,9 @@ impl Tube {
                 let tl = lin((p0 - c).dot(&u), a.dot(&u), b.dot(&u));
                 eqs.push(sub(tl, lin(h, 0., 0.))); eqs.push(sub(tl, lin(-h, 0., 0.)));
             }
-            let mut ths: Vec<f64> = Vec::new();
-            for e in &eqs { ths.extend(trig2_roots(e)); }
-            for th in ths {
-                if !valid(th) { continue; }
+            for th in eqs.iter().flat_map(trig2_roots) {
                 let q = p(th);
+                if !valid(&q) { continue; }
                 let rr = q.x.hypot(q.z);
                 if rr < bore { continue; }
                 let az = q.z.atan2(q.x);
