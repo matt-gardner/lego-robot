@@ -66,6 +66,7 @@ SEARCH_S = 20.  # Processor's seconds to look for them in one attempt.
 AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was too slow in the round's own corrections.
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
 FROM_REST = os.environ.get('FROM_REST') == '1'  # With RANKS: only the moments of ``from_rest``.
+WAY_ONLY = os.environ.get('WAY_ONLY') == '1'  # With FROM_REST: of these only "under way".
 
 
 def right_already(arm, recording, motion, ticks, first, not_these, most):
@@ -264,6 +265,8 @@ def from_rest(arm, recording, line, motion, ticks, first):
     near = [k for k in far if (arrives - ticks[k]) * DT <= 4]
     if near or far:
         found.append(((near[len(near) // 2] if near else far[-1]), 'under way'))
+    if WAY_ONLY:
+        return [row for row in found if row[1] == 'under way']
     return found
 
 
