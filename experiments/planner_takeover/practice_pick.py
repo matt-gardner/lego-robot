@@ -91,12 +91,15 @@ def main():
     parser.add_argument('way', type=Path)
     parser.add_argument('--updates', nargs='*')
     parser.add_argument('--most', type=int, default=4)
+    parser.add_argument('--places', action='store_true', help='places that never lifted the piece, instead of grasps')
+    parser.add_argument('--only', type=Path, help='attempts to look at')
     args = parser.parse_args()
+    only = set(args.only.read_text().split()) if args.only else set()
     arm, tasks, solved, stays = new_starts.begin(args.data), defaultdict(list), Counter(), {}
     barred = set(json.loads((args.data.parent / 'other-commands/dagger-7/barred-piles.json').read_text())['barred']) | set((args.data.parent / 'other-commands/short-winner/piles.txt').read_text().split())
     for line in map(json.loads, (args.attempts / 'attempts.jsonl').read_text().rpartition('\n')[0].splitlines()):
         pile = line['trajectory'].split('/')[0]
-        if line['command'] != 'grasp' or args.updates and line['attempt'].split('-')[0] not in args.updates or pile in barred or ask_only(pile):
+        if line['command'] != ('place' if args.places else 'grasp') or args.only and not line['success'] and line['attempt'] not in only or args.updates and line['attempt'].split('-')[0] not in args.updates or pile in barred or ask_only(pile):
             continue
         solved[pile, line['target']] += line['success']
         if not line['success']:
