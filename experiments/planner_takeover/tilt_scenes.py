@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import time
 import traceback
@@ -226,7 +227,7 @@ def main():
     small, large = ([job for job in order if (job[3] < 80) == few] for few in (True, False))
     todo = [job[:3] for pair in zip(small, large) for job in pair] + [job[:3] for job in (small[len(large):] or large[len(small):])]  # Both sizes in turns, so that a run broken off has half of each.
     print(len(todo), 'piles', flush=True)
-    todo = [(*job, steep) for steep in (True, False) for job in todo]  # Leans of 20 degrees and more are rarer: first those of every pile, then one piece each with less.
+    todo = [(*job, steep) for steep in ((False, True) if os.environ.get('LESS_FIRST') == '1' else (True, False)) for job in todo]  # Leans of 20 degrees and more are rarer: first those of every pile, then one piece each with less.
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for pile, said, seconds in pool.imap_unordered(check, todo, chunksize=1):
             print(pile, seconds, 's', said, flush=True)
