@@ -707,7 +707,7 @@ impl World {
         }
         let Some(last) = &self.impulse_observer.last else { return Ok(None) };
         let me = Some(body_id);
-        let contacts = last.pairs.iter().filter(|r| r.a.body_id == me || r.b.body_id == me).map(|r| {
+        let contacts = last.all_pairs().filter(|r| r.a.body_id == me || r.b.body_id == me).map(|r| {
             let body_is_a = r.a.body_id == me;
             let other = if body_is_a { &r.b } else { &r.a };
             (body_is_a, other.kind, other.link_id.or(other.body_id), r.impulse_on_b_world_ns, r.normal_impulse_on_b_world_ns)
@@ -721,7 +721,7 @@ impl World {
         if body_id.is_some_and(|id| id >= self.bodies.len()) {
             return Err(PyValueError::new_err("unknown body ID (arm link IDs use a separate namespace)"));
         }
-        let mut last = serde_json::to_value(&self.impulse_observer.last)
+        let mut last = serde_json::to_value(self.impulse_observer.last.as_ref().map(|l| l.complete()))
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let detail = self.impulse_observer.last.as_ref().is_some_and(|l| l.substep_detail);
         if let (false, Some(object)) = (detail, last.as_object_mut()) {
@@ -1178,6 +1178,9 @@ impl World {
         result.set_item("roll_rows", stats.roll_rows)?;
         result.set_item("roll_active", stats.roll_active)?;
         result.set_item("zero_plus_hits", stats.zero_plus_hits)?;
+        result.set_item("rounds", stats.rounds)?;
+        result.set_item("woken_by_arm", stats.woken_by_arm)?;
+        result.set_item("rounds_ended_settled_stuck_limit", stats.rounds_ended)?;
         {
             let pr: Vec<(usize, usize, u64, u64, u64)> = crate::narrow_profile::PAIR_ROWS.with(|m| {
                 let mut v: Vec<_> = m.borrow().iter().map(|(k, c)| (k[0], k[1], c[0], c[1], c[2])).collect();
@@ -1219,6 +1222,10 @@ impl World {
     /// restored (LEGOPHYS_REST_REUSE=1; zeros when off).
     fn rest_counts(&self) -> (u64, u64) {
         self.rest.counts
+    }
+    /// Pieces the last tick left out because nothing changes in their groups (pile/sleep.rs).
+    fn pieces_left_out(&self) -> usize {
+        self.rest.sleep.out.iter().filter(|&&group| group != 0).count()
     }
     fn speeds(&self) -> Vec<(f64, f64)> {
         self.bodies[1..]

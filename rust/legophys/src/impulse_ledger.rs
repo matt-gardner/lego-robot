@@ -172,6 +172,9 @@ pub(crate) struct Ledger {
     pub record_capacity: usize,
     pub missing_producers: Vec<&'static str>,
     pub pairs: Vec<PairImpulse>,
+    /// Rows of the groups that were left out of this tick because it changes nothing in them (pile/sleep.rs).
+    #[cfg_attr(feature = "python", serde(skip_serializing))]
+    held: std::sync::Arc<Vec<PairImpulse>>,
     pub pose_corrections: Vec<PoseCorrection>,
     pub gravity: Vec<GravityImpulse>,
     pub integration_steps: Vec<IntegrationStep>,
@@ -230,6 +233,33 @@ impl Observer {
 
 thread_local! { static CURRENT: RefCell<Option<Ledger>> = const { RefCell::new(None) }; }
 
+impl Ledger {
+    /// All rows. The rows of one body stand in the order in which they were recorded.
+    pub fn all_pairs(&self) -> impl Iterator<Item = &PairImpulse> {
+        self.held.iter().chain(&self.pairs)
+    }
+    /// The same ledger with the held rows among its own.
+    #[cfg(feature = "python")]
+    pub fn complete(&self) -> Self {
+        Self { pairs: self.all_pairs().cloned().collect(), held: Default::default(), ..self.clone() }
+    }
+}
+
+/// Rows of groups that are left out of the current tick.
+pub(crate) fn hold(rows: std::sync::Arc<Vec<PairImpulse>>) {
+    CURRENT.with(|s| {
+        if let Some(l) = s.borrow_mut().as_mut() {
+            l.unresolved_subshape_endpoints += rows.iter().flat_map(|r| [&r.a, &r.b]).filter(|e| e.subshape_resolution == "unresolved").count();
+            l.held = rows;
+        }
+    });
+}
+
+/// Copies of the current tick's own rows of which `wanted` says so.
+pub(crate) fn rows_of(wanted: impl Fn(&PairImpulse) -> bool) -> Vec<PairImpulse> {
+    CURRENT.with(|s| s.borrow().as_ref().map_or(Vec::new(), |l| l.pairs.iter().filter(|r| wanted(r)).cloned().collect()))
+}
+
 pub(crate) fn active() -> bool { CURRENT.with(|s| s.borrow().is_some()) }
 
 /// A capture is active AND it requested substep-resolved detail.
@@ -249,7 +279,7 @@ impl Capture {
             static_reaction_impulses_complete: !arm, physical_angular_conservation_validated: false,
             unresolved_subshape_endpoints: 0, dropped_records: 0, record_capacity: MAX_RECORDS,
             missing_producers: if arm { vec!["arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
-            pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(), integration_steps: Vec::new(),
+            pairs: Vec::new(), held: Default::default(), pose_corrections: Vec::new(), gravity: Vec::new(), integration_steps: Vec::new(),
             substeps: 1, body_velocities: Vec::new(), discarded_attempts: 0,
             joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,
             arm_rows_final_recorded: 0, arm_metadata_misses: 0, arm_final_pass_observed: false,

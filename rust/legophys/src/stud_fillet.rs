@@ -48,7 +48,7 @@ pub(crate) fn round(
             if na.y >= 0. && na.dot(&rho_dir) >= 0. {
                 // q must be the other leaf's support along -na (to the 5 um
                 // contact slop): otherwise the other side is a face there.
-                let sm = other.as_support_map()?;
+                let sm = crate::hull_support::support_map(other)?;
                 let dir_o = other_to_cyl.rotation.inverse() * -na;
                 let s = other_to_cyl * sm.local_support_point(&dir_o);
                 if (-na).dot(&(s - q)) <= 0.005 {

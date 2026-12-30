@@ -82,6 +82,10 @@ impl<K: std::hash::Hash + Eq, T> ByAddress<K, T> {
         }
         self.facts.get(key)
     }
+    /// To change what is remembered; call after `get` as well.
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut T> {
+        self.facts.get_mut(key)
+    }
     /// Call after `get`, which decides whether older facts still hold.
     pub fn insert(&mut self, key: K, fact: T) {
         self.facts.insert(key, fact);
@@ -160,7 +164,7 @@ pub(crate) struct FaceHit {
 }
 
 fn face_side(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<f32>) -> Option<(f32, usize, Vector3<f32>)> {
-    let sm = other.as_support_map()?;
+    let sm = crate::hull_support::support_map(other)?;
     let fs = faces(face)?;
     let support = |dir: &Vector3<f32>| pos * sm.local_support_point(&pos.inverse_transform_vector(dir));
     if fs.len() <= 6 {
@@ -406,7 +410,7 @@ pub(crate) fn correct_poly<D>(
         if !(gap >= -SHALLOW && gap <= band) {
             continue;
         }
-        let Some(sm) = other.as_support_map() else { continue };
+        let Some(sm) = crate::hull_support::support_map(other) else { continue };
         let s = pos * sm.local_support_point(&pos.inverse_transform_vector(&-n));
         if !in_face(face, k, &(s - n * gap)) {
             continue;

@@ -850,7 +850,7 @@ impl Robot {
                 let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
                 let arm_face_clip = !self.legacy && !crate::env_flag!("LEGOPHYS_NO_ARM_FACE_CLIP");
                 let old_manifolds = if arm_face_clip { pair.manifolds.clone() } else { Vec::new() };
-                DefaultQueryDispatcher
+                crate::hull_support::Dispatcher
                     .contact_manifolds(
                         &f.inv_mul(p).cast(),
                         self.shapes[i].as_ref(),
@@ -1113,6 +1113,13 @@ impl Robot {
                 pile::audit_pair(stage, step, i, b, &pair.manifolds);
             }
         }
+    }
+    /// Boxes around the links that they do not leave within `dt`, `margin` (mm) wider than their present speeds say.
+    pub fn reach(&self, margin: f64, dt: f64) -> [rapier3d::parry::bounding_volume::Aabb; 6] {
+        const LENGTH: f64 = 600.; // No point of the arm is farther (mm) from any of its joints.
+        let frames = self.frames();
+        let travel = self.dq.iter().map(|w| w.abs()).sum::<f64>() * LENGTH * dt;
+        std::array::from_fn(|i| self.shapes[i].compute_aabb(&frames[i].cast()).loosened((margin + travel) as f32))
     }
     pub fn mark_dynamic_contacts(&self, touched: &mut [bool]) {
         for row in &self.rows {

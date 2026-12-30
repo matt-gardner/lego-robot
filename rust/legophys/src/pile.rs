@@ -4,7 +4,7 @@ use rapier3d::{
     parry::{
         bounding_volume::BoundingVolume,
         query::{
-            ContactManifold, ContactManifoldsWorkspace, DefaultQueryDispatcher,
+            ContactManifold, ContactManifoldsWorkspace,
             PersistentQueryDispatcher,
         },
         shape::SharedShape,
@@ -600,7 +600,7 @@ impl Pair {
         // e.g. exact touching seeded from a cached normal. Retry once cold
         // (no cached normals, points or workspace) instead of aborting.
         let warm = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            DefaultQueryDispatcher.contact_manifolds(
+            crate::hull_support::Dispatcher.contact_manifolds(
                 legacy_relative,
                 first.as_ref(),
                 second.as_ref(),
@@ -613,7 +613,7 @@ impl Pair {
             WARM_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.manifolds.clear();
             self.workspace = None;
-            DefaultQueryDispatcher
+            crate::hull_support::Dispatcher
                 .contact_manifolds(
                     legacy_relative,
                     first.as_ref(),
@@ -687,6 +687,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
     }
 }
 mod rest;
+mod sleep;
 mod still;
 #[cfg(all(feature = "python", not(test)))]
 mod python;
@@ -2606,23 +2607,55 @@ pub(crate) fn advance_scene_cc1(
     }
     // Arm worlds: the redo must also start from the arm's pre-step state (prepare/integrate mutate it).
     let mut robot = robot;
-    let r0 = robot.as_ref().map(|(r, _)| (**r).clone());
     let p0 = poses.to_vec();
+    let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
+    // Groups in which nothing changes are left out (sleep.rs).
+    let sleeping = unified_arm && sleep::on() && !crate::impulse_ledger::substep_detail() && !crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM");
+    if sleeping {
+        let near = robot.as_ref().map(|(r, _)| sleep::near_arm(r, geometry, &p0, dt));
+        rest::with_sleep(|s| {
+            s.begin(&p0, bodies, crate::impulse_ledger::active(), |b| near.as_ref().is_some_and(|near| near(b)));
+            s.undo = cache.iter().filter(|(k, _)| !s.both_out(k.0, k.1)).map(|(k, pair)| (*k, pair.clone())).collect();
+        });
+    } else {
+        rest::with_sleep(|s| *s = Default::default());
+    }
+    let r0 = robot.as_ref().map(|(r, _)| (**r).clone());
     // The redo must start from the same warm start: the first pass writes its
     // impulses back into the pair cache, and warm-starting the redo with them
     // would apply the impact a second time. Snapshot only the impulses
     // (the whole pair cache, parry workspaces included, is restored).
     // LEGOPHYS_CC1_KEEP_WARM=1: old behaviour (A/B).
-    let c0 = (!crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM")).then(|| cache.clone());
-    let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
+    let c0 = (!sleeping && !crate::env_flag!("LEGOPHYS_CC1_KEEP_WARM")).then(|| cache.clone());
     let band = |i: usize, v: &V, w: &V| ((v.norm() + w.norm() * body_reach(geometry, &p0[i], i)) * dt) as f32;
     let ledger_mark = crate::impulse_ledger::mark();
-    let depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
+    let mut depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
     // The bands the first pass's rows were actually built with.
     let mut pre: Vec<f32> = CC1_USED.with(|u| std::mem::take(&mut *u.borrow_mut()));
+    if sleeping && rest::with_sleep(|s| s.reached) {
+        // The arm got to a group that was left out. It moves faster within a tick than anything it can do in earnest,
+        // but if it happens the tick is done again with every piece.
+        crate::narrow_profile::woken();
+        take_back(poses, &p0, bodies, &b0, cache);
+        rest::with_sleep(|s| s.take_in_all());
+        if let (Some((r, _)), Some(r0)) = (robot.as_mut(), &r0) {
+            **r = r0.clone();
+        }
+        crate::impulse_ledger::rewind(&ledger_mark);
+        rest::with_sleep(|s| s.undo = cache.clone());
+        depth = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
+        pre = CC1_USED.with(|u| std::mem::take(&mut *u.borrow_mut()));
+    }
+    let depth = depth;
+    let end = |poses: &[Isometry3<f64>], bodies: &[Body], cache: &BTreeMap<(usize, usize), Pair>| {
+        if sleeping {
+            rest::with_sleep(|s| s.end(&p0, &b0, poses, bodies, cache));
+        }
+    };
     pre[0] = 0.;
     let post: Vec<f32> = (0..bodies.len()).map(|i| if i == 0 { 0. } else { band(i, &bodies[i].velocity, &bodies[i].spin) }).collect();
     if !(1..bodies.len()).any(|i| post[i] > pre[i]) {
+        end(poses, bodies, cache);
         return depth;
     }
     // Only a miss matters: a body whose post-solve swept box reaches a
@@ -2639,6 +2672,7 @@ pub(crate) fn advance_scene_cc1(
     };
     let flags = cc1_missed_bodies(&aabbs, &pre, &post, exact);
     if !flags.iter().any(|&f| f) {
+        end(poses, bodies, cache);
         return depth;
     }
     if crate::env_flag_usize("LEGOPHYS_DIAG_CC1").is_some() {
@@ -2658,6 +2692,10 @@ pub(crate) fn advance_scene_cc1(
             }
         })
         .collect();
+    if sleeping {
+        take_back(poses, &p0, bodies, &b0, cache);
+        rest::with_sleep(|s| s.take_in_all());
+    }
     poses.copy_from_slice(&p0);
     for (b, (v, w)) in bodies.iter_mut().zip(&b0) {
         b.velocity = *v;
@@ -2674,7 +2712,27 @@ pub(crate) fn advance_scene_cc1(
     CC1_HINT.with(|h| *h.borrow_mut() = Some(hint));
     let d2 = advance_scene(geometry, poses, bodies, cache, dt, gravity, robot.as_mut().map(|(r, t)| (&mut **r, *t)));
     CC1_HINT.with(|h| *h.borrow_mut() = None);
+    end(poses, bodies, cache);
     d2
+}
+
+/// Poses, speeds and contacts as they were before the tick (sleep.rs keeps the pairs that took part).
+fn take_back(
+    poses: &mut [Isometry3<f64>],
+    p0: &[Isometry3<f64>],
+    bodies: &mut [Body],
+    b0: &[(V, V)],
+    cache: &mut BTreeMap<(usize, usize), Pair>,
+) {
+    poses.copy_from_slice(p0);
+    for (b, (v, w)) in bodies.iter_mut().zip(b0) {
+        b.velocity = *v;
+        b.spin = *w;
+    }
+    rest::with_sleep(|s| {
+        cache.retain(|k, _| s.both_out(k.0, k.1));
+        cache.append(&mut s.undo);
+    });
 }
 
 fn advance_scene(
@@ -2764,7 +2822,14 @@ fn advance_scene(
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
         bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
-        for a in 0..b {
+    }
+    // All pairs but those of groups that are left out (sleep.rs), second body first.
+    let mut work: Vec<(usize, usize)> = rest::with_sleep(|s| {
+        (1..poses.len()).flat_map(|b| (0..b).map(move |a| (b, a))).filter(|&(b, a)| bounds[a].intersects(&bounds[b]) && !s.both_out(a, b)).collect()
+    });
+    let mut late = false;
+    while !work.is_empty() {
+        for (b, a) in std::mem::take(&mut work) {
             if !bounds[a].intersects(&bounds[b]) {
                 continue;
             }
@@ -2775,6 +2840,8 @@ fn advance_scene(
             candidate_pairs += 1;
             let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
+            let comparing = rest::with_sleep(|s| s.comparing(a, b));
+            let before = comparing.then(|| (pair.manifolds.clone(), pair.curved_warm.clone()));
             if a == 0 && geometry.static_parts.is_some() {
                 // Rows from the whole compound cannot be reinterpreted by the
                 // prefix (leaf ids past it do not exist there).
@@ -2789,6 +2856,9 @@ fn advance_scene(
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             let witnesses_before = spin_witnesses.len();
             let kept = if slow[a] && slow[b] { still_pairs.reuse((a, b), pair, poses, prediction) } else { None };
+            if comparing {
+                rest::with_sleep(|s| s.note((a, b), before.filter(|_| kept.is_some())));
+            }
             if let Some(added) = kept {
                 spin_witnesses.extend(std::iter::repeat((a, b)).take(added));
             } else {
@@ -3236,8 +3306,34 @@ fn advance_scene(
                 corrections[a] -= shift * bodies[a].inverse_mass;
             }
             times[1] += pair_clock.elapsed().as_secs_f64();
+            if contacts.len() > pair_first {
+                let deepest = contacts.len();
+                let deepest = gaps[pair_first..deepest].iter().fold(0f64, |m, g| m.max(-g)) as f32;
+                rest::with_sleep(|s| {
+                    if s.out.is_empty() {
+                        return;
+                    }
+                    if s.out[b] != 0 || a != 0 && s.out[a] != 0 {
+                        // A piece that takes part touches a group that was left out: the group is needed after all.
+                        work.extend(s.take_in_now(if s.out[b] != 0 { b } else { a }, cache));
+                        late = true;
+                    }
+                    s.contact([a, b], deepest);
+                });
+            }
         }
     }
+    if late {
+        // In the order in which they would have come.
+        projections.sort_by_key(|p| (p.1, p.0));
+    }
+    // What is left out keeps its speed, which is none.
+    rest::with_sleep(|s| {
+        for b in (1..poses.len()).filter(|&b| s.out.get(b).is_some_and(|&g| g != 0)) {
+            bodies[b].velocity = V::zeros();
+        }
+        depth = depth.max(s.deepest());
+    });
     // (0.6.8's squeeze softening is removed in 0.6.9: with Rapier-style
     // substeps and scoped F1 the s49/s65/s214 squeeze explosions no longer
     // form, and the soft rows let steady clamps creep: pile_s54 4.16 mm vs
@@ -3258,13 +3354,11 @@ fn advance_scene(
     if speculative && contacts.len() > 1 {
         let _sort_span = np_::Span::new(np_::ROW_SORT);
         let mut order: Vec<usize> = (0..contacts.len()).collect();
-        let key = |c: &Contact| {
-            let p = poses[c.pair[0]] * geometry.center(c.pair[0]) + c.arms[0];
-            (c.pair[0] != 0, p.z)
-        };
+        let centers: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
+        let keys: Vec<(bool, f64)> = contacts.iter().map(|c| (c.pair[0] != 0, (centers[c.pair[0]] + c.arms[0]).z)).collect();
         order.sort_by(|&i, &j| {
-            let (a, b) = (key(&contacts[i]), key(&contacts[j]));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            let pair = |i: usize| (contacts[i].pair[1], contacts[i].pair[0]);
+            keys[i].0.cmp(&keys[j].0).then(keys[i].1.total_cmp(&keys[j].1)).then_with(|| pair(i).cmp(&pair(j)))
         });
         contacts = order.iter().map(|&i| contacts[i].clone()).collect();
         slots = order.iter().map(|&i| slots[i]).collect();
@@ -3439,7 +3533,8 @@ fn advance_scene(
         let limit = 512usize;
         let per = substep_sweeps().unwrap_or(limit.div_ceil(k));
         let n = poses.len();
-        for b in 1..n {
+        let resting: Vec<bool> = rest::with_sleep(|s| (0..n).map(|b| s.out.get(b).is_some_and(|&g| g != 0)).collect());
+        for b in (1..n).filter(|&b| !resting[b]) {
             bodies[b].velocity -= gravity * (dt - h);
         }
         let mut disp = vec![V::zeros(); n];
@@ -3469,7 +3564,7 @@ fn advance_scene(
                 crate::impulse_ledger::velocities("pre_gravity", bodies, if s == 0 { -gravity * h } else { V::zeros() });
             }
             if s > 0 {
-                for b in 1..n {
+                for b in (1..n).filter(|&b| !resting[b]) {
                     bodies[b].velocity += gravity * h;
                 }
             }
@@ -3509,6 +3604,7 @@ fn advance_scene(
             let plan = rest_on.then(|| {
                 let mut touched = vec![false; bodies.len()];
                 r.mark_dynamic_contacts(&mut touched);
+                rest::with_sleep(|s| s.arm_touches(&touched));
                 rest::enter(bodies, &mut contacts, &touched)
             });
             let mut open: Vec<Contact> = Vec::new();
@@ -4195,9 +4291,11 @@ fn advance_scene(
     }
     // Anchored curved rows: next tick's warm starts (pairs without one this
     // tick forget theirs).
-    for (key, pair) in cache.iter_mut() {
-        pair.curved_warm = curved_next.remove(key).unwrap_or_default();
-    }
+    rest::with_sleep(|s| {
+        for (key, pair) in cache.iter_mut().filter(|(k, _)| !s.both_out(k.0, k.1)) {
+            pair.curved_warm = curved_next.remove(key).unwrap_or_default();
+        }
+    });
     #[cfg(all(test, feature="python"))]
     if let Some((r,_))=robot.as_ref(){r.passive_stage(stage::Event::DriftBegin,Some(poses),bodies,&(dt,&corrections));}
     for i in 1..poses.len() {

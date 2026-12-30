@@ -153,8 +153,8 @@ pub(crate) fn solid_contact(first:&SharedShape,first_clips:&[ClipPlane],second:&
     second_clips:&[ClipPlane],pose:&Isometry3<f32>,prediction:f32)->Vec<Contact> {
     let a=if first_clips.is_empty(){None}else{first.as_cylinder().and_then(|c|SolidClip::new(c,first_clips))};
     let b=if second_clips.is_empty(){None}else{second.as_cylinder().and_then(|c|SolidClip::new(c,second_clips))};
-    let asupport=a.as_ref().map(|s|s as &dyn SupportMap).or_else(||if first_clips.is_empty(){first.as_support_map()}else{None});
-    let bsupport=b.as_ref().map(|s|s as &dyn SupportMap).or_else(||if second_clips.is_empty(){second.as_support_map()}else{None});
+    let asupport=a.as_ref().map(|s|s as &dyn SupportMap).or_else(||if first_clips.is_empty(){crate::hull_support::support_map(first.as_ref())}else{None});
+    let bsupport=b.as_ref().map(|s|s as &dyn SupportMap).or_else(||if second_clips.is_empty(){crate::hull_support::support_map(second.as_ref())}else{None});
     let single:Vec<Contact>=match (asupport,bsupport) {(Some(a),Some(b))=>contact_support_map_support_map(pose,a,b,prediction).into_iter().collect(),_=>Vec::new()};
     // Flat face of a clipped cylinder on a polygonal face (s1092: 24246p09's half-height
     // cylinder cap 0.24 mm deep in a 3069bpx0 box): the support of a flat face is a tie,

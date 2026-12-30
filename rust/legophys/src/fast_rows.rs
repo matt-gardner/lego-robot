@@ -291,6 +291,7 @@ pub(crate) fn sweeps(
                 since = if change < 0.5 * best { 0 } else { since + 1 };
                 best = best.min(change);
                 if change <= l.settled * l.settled || since == STUCK || round + 1 == l.rounds {
+                    crate::narrow_profile::rounds(round, if change <= l.settled * l.settled { 0 } else if since == STUCK { 1 } else { 2 });
                     break;
                 }
                 gather(&rows, &mut now);

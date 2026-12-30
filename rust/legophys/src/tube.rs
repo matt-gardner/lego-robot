@@ -268,7 +268,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
             let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
             return clipped::contact(t,clips,pose,&solid,None,margin);
         }
-        return other.as_support_map().map_or_else(Vec::new,|support|
+        return crate::hull_support::support_map(other.as_ref()).map_or_else(Vec::new,|support|
             clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
     }
     set_prod(if other_tube.is_some() {"annular"} else if other.as_cuboid().is_some() {"ring"}
@@ -337,7 +337,7 @@ fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec
     let mut contacts=Vec::new();
     {
         {
-            let support=other.as_support_map().unwrap();
+            let support=crate::hull_support::support_map(other.as_ref()).unwrap();
             BNB_PARTNER.with(|b| b.set(other.as_cylinder().is_some()));
             STUD.with(|s| s.set(other.as_cylinder().copied()));
             POLY.with(|p| *p.borrow_mut() = crate::flat_patch::polytope(other.as_ref()));
@@ -1072,6 +1072,8 @@ impl Tube {
         margin: f32,
     ) -> Vec<Contact> {
         use rapier3d::parry::query::PointQuery;
+        let fast = crate::hull_support::Fast::of(hull);
+        let project = |q: &Point3<f32>, solid: bool| fast.map_or_else(|| hull.project_local_point(q, solid), |f| f.project_local_point(q, solid));
         let up = pose.rotation.inverse() * Vector3::y();
         let centre = pose.inverse_transform_point(&Point3::origin());
         let faces = hull.faces();
@@ -1101,8 +1103,8 @@ impl Tube {
                 let foot = q - nf * gap;
                 // A penetrating sample must be inside the hull (not past its
                 // far side); see ring(). Off: LEGOPHYS_RING_NO_SLAB_BOUND.
-                let inside = gap >= 0. || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND") || hull.contains_local_point(&q);
-                if inside && gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
+                let inside = gap >= 0. || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND") || project(&q, true).is_inside;
+                if inside && gap <= margin && (project(&foot, false).point - foot).norm() < 1e-4 {
                     points.push(Contact::new(p, foot, n1, rapier3d::na::Unit::new_unchecked(nf), gap));
                     break;
                 }
