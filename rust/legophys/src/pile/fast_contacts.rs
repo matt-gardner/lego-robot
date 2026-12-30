@@ -227,7 +227,7 @@ impl Finder {
 }
 
 /// Processor time of this thread (s): other programs on the machine do not count.
-fn busy() -> f64 {
+pub(crate) fn busy() -> f64 {
     #[repr(C)]
     struct Time { s: i64, ns: i64 }
     extern "C" { fn clock_gettime(clock: i32, time: *mut Time) -> i32; }

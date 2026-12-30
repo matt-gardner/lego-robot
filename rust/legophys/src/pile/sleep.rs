@@ -46,7 +46,7 @@ pub(crate) struct Sleep {
 }
 
 pub(crate) fn on() -> bool {
-    !crate::env_flag!("LEGOPHYS_NO_SLEEP") && rest::on() && still::on() && rest::stands_still()
+    !crate::env_flag!("LEGOPHYS_NO_SLEEP") && !crate::realtime() && rest::on() && still::on() && rest::stands_still()
 }
 
 fn same_pose(a: &Isometry3<f64>, b: &Isometry3<f64>) -> bool {

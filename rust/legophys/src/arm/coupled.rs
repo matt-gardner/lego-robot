@@ -73,6 +73,9 @@ struct Cache {
 
 /// A row of the arm as the direct solver sees it.
 pub(crate) struct Touch {
+    /// Link of the arm; 6 and more: between two links.
+    pub link: usize,
+    pub gap: f64,
     pub body: usize,
     /// Resists turning as well, up to this length times the load across the normal.
     pub turns: Option<f64>,
@@ -305,6 +308,11 @@ impl Robot {
     }
     pub fn frames(&self) -> [Pose; 6] {
         self.frames_at(self.q.into())
+    }
+    /// The speed of a link's points at `origin` (mm), and its spin, from the joints' speeds.
+    pub(crate) fn link_speed(frames: &[Pose; 6], link: usize, origin: &V) -> [[f64; 6]; 6] {
+        let (linear, angular) = jacobians(frames, link, origin * 0.001);
+        std::array::from_fn(|i| std::array::from_fn(|j| if i < 3 { linear[(i, j)] * 1000. } else { angular[(i - 3, j)] }))
     }
     pub(crate) fn link_shapes(&self) -> &[SharedShape] {
         &self.shapes
@@ -850,6 +858,10 @@ impl Robot {
         }
         self.contacts.clear();
         self.rows.clear();
+        if crate::realtime() {
+            // The real-time step finds and solves the contacts itself (pile/realtime.rs).
+            return;
+        }
         let margin = if self.legacy { 0.01 } else { 0.6 };
         let bounds_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_BOUNDS);
         let bounds: Vec<_> = poses
@@ -1181,6 +1193,8 @@ impl Robot {
     /// For the direct solver: the joints' speeds, their inverse mass (per impulse in the solver's unit), and the rows.
     pub fn direct(&self) -> (Q, super::dynamics::Mass, Vec<Touch>) {
         let rows = self.rows.iter().map(|r| Touch {
+            link: r.slot.0,
+            gap: r.gap,
             body: r.slot.1,
             turns: (!self.legacy && r.slot.0 >= 4 && r.slot.1 != 0).then(row_sweep::roll_mm),
             arm: r.arm,

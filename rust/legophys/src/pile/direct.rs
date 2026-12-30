@@ -246,7 +246,7 @@ fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut [crate::ro
 }
 
 /// The order of elimination; that of the last solve if the same bodies touch.
-fn order(nodes: usize, joined: Vec<(usize, usize)>) -> std::rc::Rc<Symbolic> {
+pub(super) fn order(nodes: usize, joined: Vec<(usize, usize)>) -> std::rc::Rc<Symbolic> {
     type Known = Option<(usize, Vec<(usize, usize)>, std::rc::Rc<Symbolic>)>;
     thread_local! { static LAST: std::cell::RefCell<Known> = const { std::cell::RefCell::new(None) }; }
     LAST.with(|last| {

@@ -690,6 +690,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
 }
 mod direct;
 mod fast_contacts;
+mod realtime;
 mod rest;
 mod sleep;
 mod still;
@@ -2611,6 +2612,9 @@ pub(crate) fn advance_scene_cc1(
     }
     // Arm worlds: the redo must also start from the arm's pre-step state (prepare/integrate mutate it).
     let mut robot = robot;
+    if let Some((r, t)) = robot.as_mut().filter(|_| crate::realtime() && unified_arm) {
+        return realtime::tick(geometry, poses, bodies, dt, gravity, r, *t);
+    }
     let p0 = poses.to_vec();
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     // Groups in which nothing changes are left out (sleep.rs).

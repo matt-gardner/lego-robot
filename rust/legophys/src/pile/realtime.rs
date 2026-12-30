@@ -1,0 +1,172 @@
+//! The real-time step (LEGOPHYS_REALTIME=1): one implicit step per tick for the pile and the arm together, from one
+//! contact search (fast_contacts.rs) and one solve with slightly soft contacts (src/soft.rs).
+use super::*;
+use crate::fast_touch::Touch;
+use crate::newton::{Six, FIXED};
+use crate::soft::{Law, Pair as Couple, Problem, Spot};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+struct Settings {
+    /// Stiffness of a contact point, N/m.
+    stiffness: f64,
+    ease: f64,
+    keep: f64,
+    steps: usize,
+    settled: f64,
+    round: f64,
+    shrink: f64,
+    /// Ticks per line of the log; 0: none.
+    log: usize,
+}
+
+fn settings() -> &'static Settings {
+    static S: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
+    let setting = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+    S.get_or_init(|| Settings {
+        stiffness: setting("LEGOPHYS_SOFT_K", 3e4),
+        ease: setting("LEGOPHYS_SOFT_EASE", 4e-3),
+        keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
+        steps: setting("LEGOPHYS_SOFT_STEPS", 60.) as usize,
+        settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
+        round: setting("LEGOPHYS_SOFT_ROUND", 0.),
+        shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
+        log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Memory {
+    finder: Option<fast_contacts::Finder>,
+    touches: Vec<Touch>,
+    /// Last impulse on the second body, by pair and point.
+    impulses: HashMap<([u32; 2], u32), V>,
+}
+
+/// Processor time of this thread, microseconds.
+pub(crate) fn busy() -> f64 {
+    fast_contacts::busy() * 1e6
+}
+
+fn at_origin(v: &V, spin: &V, com: &V) -> [f64; 6] {
+    let v = v - spin.cross(com);
+    [v.x, v.y, v.z, spin.x, spin.y, spin.z]
+}
+
+/// Mass of a body about the common origin.
+fn mass(b: &Body, com: &V) -> Six {
+    let m = 1. / b.inverse_mass;
+    let x = com.cross_matrix() * m;
+    let turn = b.inverse_inertia.try_inverse().expect("a piece without inertia") - com.cross_matrix() * x;
+    let mut out = [[0.; 6]; 6];
+    for i in 0..3 {
+        out[i][i] = m;
+        for j in 0..3 {
+            out[i][j + 3] = -x[(i, j)];
+            out[i + 3][j] = x[(i, j)];
+            out[i + 3][j + 3] = turn[(i, j)];
+        }
+    }
+    out
+}
+
+pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, robot: &mut arm::coupled::Robot, t: f64) -> f32 {
+    let o = settings();
+    let n = poses.len();
+    let clock = busy();
+    let mut memory = rest::with_realtime(std::mem::take);
+    let Memory { finder, touches, impulses } = &mut memory;
+    let frames = robot.frames();
+    let links = fast_contacts::Links { shapes: robot.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| robot.link_friction(i)) };
+    finder.get_or_insert_with(|| fast_contacts::Finder::new(0.05)).find(geometry, poses, &links, touches);
+    let searched = busy();
+    let (before, _, _) = robot.direct();
+    robot.prepare(t, dt, poses, bodies, geometry);
+    let (free, inverse, _) = robot.direct();
+    let armed = busy();
+
+    let mut node = vec![FIXED; n];
+    let members: Vec<usize> = (1..n).filter(|&b| bodies[b].inverse_mass != 0.).collect();
+    members.iter().enumerate().for_each(|(k, &b)| node[b] = k);
+    let arm = members.len();
+    let mut com: Vec<V> = (0..n).map(|b| (poses[b] * geometry.center(b)).coords).collect();
+    let origin = members.iter().map(|&b| com[b]).sum::<V>() / members.len().max(1) as f64;
+    com.iter_mut().for_each(|c| *c -= origin);
+    let mut p = Problem { mass: Vec::with_capacity(arm + 1), free: Vec::with_capacity(arm + 1), pairs: Vec::with_capacity(touches.len()), spots: Vec::with_capacity(4 * touches.len()) };
+    let mut u = Vec::with_capacity(arm + 1);
+    for &b in &members {
+        let x = &bodies[b];
+        p.mass.push(mass(x, &com[b]));
+        u.push(at_origin(&x.velocity, &x.spin, &com[b]));
+        p.free.push(at_origin(&(x.velocity + gravity * dt), &x.spin, &com[b]));
+    }
+    let joints = inverse.try_inverse().expect("the arm's mass matrix");
+    p.mass.push(std::array::from_fn(|i| std::array::from_fn(|j| joints[(i, j)])));
+    p.free.push(free.into());
+    u.push(before.into());
+    let speeds: [Six; 6] = std::array::from_fn(|i| arm::coupled::Robot::link_speed(&frames, i, &origin));
+    for touch in touches.iter() {
+        let [a, b] = touch.pair.map(|b| b as usize);
+        let link = b.checked_sub(n);
+        let nodes = [node[a], if link.is_some() { arm } else { node[b] }];
+        let from = p.spots.len();
+        for s in &touch.points[..touch.count as usize] {
+            let impulse = impulses.get(&(touch.pair, s.id)).copied().unwrap_or_else(V::zeros);
+            p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into() });
+        }
+        p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
+    }
+    let built = busy();
+    let order = direct::order(arm + 1, p.joined());
+    let ordered = busy();
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, trace: o.log == 1 };
+    let cost = p.solve(&law, &mut u, &order, o.steps, o.settled);
+    let solved = busy();
+
+    impulses.clear();
+    let ids = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id)));
+    impulses.extend(ids.zip(&p.spots).map(|(id, s)| (id, V::from(s.impulse))));
+    for (k, &b) in members.iter().enumerate() {
+        let spin = V::new(u[k][3], u[k][4], u[k][5]);
+        let velocity = V::new(u[k][0], u[k][1], u[k][2]) + spin.cross(&com[b]);
+        bodies[b].spin = spin;
+        bodies[b].velocity = velocity;
+        let centre = geometry.center(b);
+        let middle = poses[b] * centre + velocity * dt;
+        poses[b].rotation = UnitQuaternion::from_scaled_axis(spin * dt) * poses[b].rotation;
+        poses[b].translation.vector = middle.coords - poses[b].rotation * centre.coords;
+    }
+    robot.take_direct(u[arm].into(), std::iter::empty());
+    robot.integrate(dt, bodies, &[], false);
+    let deepest = p.spots.iter().fold(0f64, |d, s| d.max(-s.gap));
+    if o.log > 0 {
+        let hand: V = touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair[1] as usize >= n).flat_map(|(_, c)| &p.spots[c.spots.clone()]).map(|s| V::from(s.impulse)).sum();
+        let newtons = hand.norm() * arm::coupled::BRICK_KG * 1e-3 / dt;
+        let done = busy();
+        log(o.log, [cost.steps as f64, cost.searches as f64, p.spots.len() as f64, p.pairs.len() as f64, order.blocks() as f64, cost.change, newtons,
+            searched - clock, armed - searched, built - armed + done - solved, ordered - built, cost.assembly, cost.factor, cost.rest, done - clock], deepest * 1e3);
+    }
+    rest::with_realtime(|m| *m = memory);
+    deepest as f32
+}
+
+/// Print the mean of every `every` ticks.
+fn log(every: usize, now: [f64; 15], deepest: f64) {
+    thread_local! { static SUMS: RefCell<(usize, [f64; 15], f64, f64)> = const { RefCell::new((0, [0.; 15], 0., 0.)) }; }
+    SUMS.with(|s| {
+        let (ticks, sums, worst, most) = &mut *s.borrow_mut();
+        *ticks += 1;
+        sums.iter_mut().zip(now).for_each(|(s, x)| *s += x);
+        *worst = worst.max(deepest);
+        *most = most.max(now[0]);
+        if *ticks == every {
+            let m = sums.map(|x| x / every as f64);
+            eprintln!("SOFT steps {:.1} (most {most:.0}) searches {:.1} points {:.0} planes {:.0} blocks {:.0} last change {:.3} mm/s hand {:.1} N | us: search {:.0} arm {:.0} build {:.0} order {:.0} assembly {:.0} factor {:.0} rest {:.0} whole {:.0} | deepest {worst:.0} um",
+                m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14]);
+            *ticks = 0;
+            *sums = [0.; 15];
+            *worst = 0.;
+            *most = 0.;
+        }
+    });
+}

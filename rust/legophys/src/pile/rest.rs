@@ -85,6 +85,9 @@ pub(crate) struct Memory {
     /// carry it, in a trailer of its own.
     #[cfg_attr(feature = "python", serde(skip))]
     pub pressing: u32,
+    /// Of the real-time step: its contact finder and last impulses. Not in snapshots yet: a restored world starts cold.
+    #[cfg_attr(feature = "python", serde(skip))]
+    pub realtime: super::realtime::Memory,
 }
 
 impl Memory {
@@ -114,6 +117,11 @@ pub(crate) fn with_sleep<R>(f: impl FnOnce(&mut super::sleep::Sleep) -> R) -> R 
 /// Whether the arm is pressing on a large group; `f` may change for how many ticks.
 pub(crate) fn with_pressing<R>(f: impl FnOnce(&mut u32) -> R) -> R {
     MEMORY.with(|m| f(&mut m.borrow_mut().pressing))
+}
+
+/// What the real-time step keeps from tick to tick.
+pub(crate) fn with_realtime<R>(f: impl FnOnce(&mut super::realtime::Memory) -> R) -> R {
+    MEMORY.with(|m| f(&mut m.borrow_mut().realtime))
 }
 
 /// Whether a group that is reused stands still, instead of moving at a speed below the limit.
