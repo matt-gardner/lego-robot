@@ -403,6 +403,12 @@ fn exact_on() -> bool {
 }
 
 thread_local! {
+    /// Groups (root, pieces) whose exact sticking solution was accepted last time. Asking the filter whether they
+    /// slide would most likely be in vain. It is only asked to save time, so this never changes a result.
+    static HELD: std::cell::RefCell<std::collections::HashSet<(usize, usize)>> = Default::default();
+}
+
+thread_local! {
     /// (substep index, substep count) of the pile solve in progress; (0, 1) outside substepping.
     pub(crate) static SUBSTEP: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 1)) };
     /// perf LEGOPHYS_STICK_SKIP_CERTIFIED: islands (sorted dynamic body set) the exact path certified on its last
@@ -690,6 +696,7 @@ fn stick_first(
     };
     // Rolling rows change the start of the exact solve during the sweeps; then the filter has to wait for their end.
     let ask_filter = stick_filter::on() && exact_on() && exact_this_substep() && !with_extra && !certify_on() && !collapse_on() && !diag && !stage_on;
+    let held = |r: usize, pieces: usize| HELD.with(|h| h.borrow().contains(&(r, pieces)));
     for _ in 0..limit {
         sweeps += 1;
         if with_extra {
@@ -793,7 +800,7 @@ fn stick_first(
                     }
                     let island: Vec<usize> = (0..nb).filter(|&i| !fixed[i] && root[i] == r).collect();
                     let irows: Vec<(usize, [V; 3])> = (0..contacts.len()).filter(|&ci| has(&contacts[ci]) && rows[ci].1 != 0.).map(|ci| (ci, rows[ci].0)).collect();
-                    open[r] && crate::stick_exact::certainly_slides(b, contacts, &island, &irows)
+                    open[r] && !held(r, island.len()) && crate::stick_exact::certainly_slides(b, contacts, &island, &irows)
                 });
                 if kept {
                     for (x, (v, w)) in b.iter_mut().zip(&saved_b).enumerate().filter(|(i, _)| !fixed[*i]).map(|(_, x)| x) {
@@ -892,7 +899,7 @@ fn stick_first(
                 };
                 match fast {
                     Some(s) => s,
-                    None => crate::stick_exact::solve_island(b, contacts, &island, &irows, &[]),
+                    None => crate::stick_exact::solve_island(b, contacts, &island, &irows, &[], !held(r, island.len())),
                 }
             };
             exact_n.0 += 1;
@@ -996,7 +1003,7 @@ fn stick_first(
                     let mut res_prev = f64::INFINITY;
                     while !converged && it < desaxce {
                         it += 1;
-                        let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off);
+                        let st2 = crate::stick_exact::solve_island(b, contacts, &island, &irows, &off, true);
                         exact_n.2 += st2.seconds;
                         stg[2] += st2.seconds;
                         stg[4] += 1.;
@@ -1156,6 +1163,17 @@ fn stick_first(
         eprintln!("STICKEXACT islands {} solved {} total_ms {:.2} max_iter {}", exact_n.0, exact_n.1, exact_n.2 * 1e3, exact_n.3);
     }
     let (mut accepted, mut rejected) = (0usize, 0usize);
+    if stick_filter::on() {
+        HELD.with(|h| {
+            let mut h = h.borrow_mut();
+            for r in (0..nb).filter(|&r| exact_ran[r]) {
+                h.retain(|x| x.0 != r);
+                if !bad[r] {
+                    h.insert((r, (0..nb).filter(|&i| !fixed[i] && root[i] == r).count()));
+                }
+            }
+        });
+    }
     if certify_on() && exact_ran.iter().any(|x| *x) {
         CERTIFIED.with(|m| {
             let mut m = m.borrow_mut();
