@@ -3,7 +3,7 @@
 Failed grasps on training piles that are taught (not barred, not only asked). OUT_HES is for own_attempts.py with RANKS (moments given in before-lift/chosen), OUT_WAY with FROM_REST=1 WAY_ONLY=1.
 stays   before the first closing the hand stays within 10 mm and 10 degrees for over 2 s, under 40 mm beside the piece and under 60 mm over it, jaws open
 stuck   of these: the order lies 4 mm or more under the hand (median) and it touches something for over half the time. Corrected from the last decision at which nothing is touched and the hand is 3 mm or more over where it
-        touches next ("last free"), and from the one 1 s earlier ("hover"). Never from the stuck state itself.
+        touches next ("last free"), and from the one 2 s earlier, or 1 s where the try has no more ("hover"). Never from the stuck state itself.
 waits   the others: 1 s into the stay ("wandering": the nearest right grasp, by the usual smallest move)
 Of a task (pile and piece) at most --most moments in each of the two sets, different attempts first; tasks without any success and piles with 40 pieces and more first. The audit has the last word.
 """
@@ -60,7 +60,7 @@ def look(arm, folder, line):
             touch = next((tick for tick, touched in rows if tick > ticks[k] and touched), None)
             if touch is not None and arm.site(joints[ticks[k]])[2] - arm.site(joints[min(touch, len(joints) - 1)])[2] >= .003:
                 moments = [(k, 'last free')]
-                before = next((i for i in range(k - 1, -1, -1) if ticks[k] - ticks[i] >= 500 and ticks[i] >= first and not last(rows, ticks[i])), None)
+                before = next((i for gap in (1000, 500) for i in range(k - 1, -1, -1) if ticks[k] - ticks[i] >= gap and ticks[i] >= first and not last(rows, ticks[i])), None)  # While another turn or side can still be chosen.
                 if before is not None:
                     moments.append((before, 'hover'))
                 break
