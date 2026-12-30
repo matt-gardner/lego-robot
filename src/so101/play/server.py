@@ -46,10 +46,10 @@ class Refused(ValueError):
 def physics(pipe, robot, wheels, interrupt):
     """Runs in a process of its own: do what the server asks of the table, one thing after another."""
     from so101 import arm_planner as planner
-    from so101.demo_recorder import engine
+    from so101.demo_recorder import FAST_ENGINE, engine
     from so101.play import table as tables
 
-    engine(wheels=wheels)
+    engine(FAST_ENGINE, wheels)
     table = tables.Table(planner.Arm(str(robot)))
     while True:
         try:
