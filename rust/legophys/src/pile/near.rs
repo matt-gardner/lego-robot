@@ -8,6 +8,7 @@
 //! cannot add up unseen. A pair without contacts is left alone until it could have closed its known distance.
 use super::*;
 use rapier3d::parry::bounding_volume::Aabb;
+use rapier3d::parry::query::TrackedContact;
 use std::collections::HashMap;
 
 /// Links of the arm are numbered from here where a pair names its first body.
@@ -58,6 +59,30 @@ impl std::hash::Hasher for Mixed {
 pub(crate) fn limit() -> Option<f64> {
     static V: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     *V.get_or_init(|| std::env::var("LEGOPHYS_NEAR_PAIRS").ok().and_then(|s| s.parse().ok()).filter(|v| *v > 0.))
+}
+
+/// An overlap (mm) of the arm and a piece beyond this is looked at once more from nothing.
+pub(crate) const DOUBTED: f32 = -0.1;
+
+/// The smallest gap of all contacts; infinite without any.
+pub(crate) fn deepest(manifolds: &[ContactManifold<(), V>]) -> f32 {
+    manifolds.iter().flat_map(|m| &m.points).map(|p| p.dist).fold(f32::INFINITY, f32::min)
+}
+
+/// Start contacts with the loads of the nearest old ones of the same parts, within 0.1 mm.
+pub(crate) fn take_loads(manifolds: &mut [ContactManifold<(), V>], old: &[ContactManifold<(), V>]) {
+    for m in manifolds {
+        for o in old.iter().filter(|o| (o.subshape1, o.subshape2) == (m.subshape1, m.subshape2)) {
+            let mut free: Vec<_> = o.points.iter().collect();
+            for p in &mut m.points {
+                // Each load is handed on once, so that the sum stays the same.
+                let far = |q: &TrackedContact<V>| (q.local_p1 - p.local_p1).norm();
+                if let Some(k) = (0..free.len()).min_by(|&i, &j| far(free[i]).total_cmp(&far(free[j]))).filter(|&k| far(free[k]) < 0.1) {
+                    p.data = free.swap_remove(k).data;
+                }
+            }
+        }
+    }
 }
 
 /// Largest distance that a point of the second piece inside the region has moved, seen from the first piece. `middle` is

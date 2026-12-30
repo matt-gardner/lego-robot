@@ -937,6 +937,30 @@ impl Robot {
                 if crate::arm::seam::enabled() {
                     crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &pair.start.cast(), &mut pair.manifolds);
                 }
+                if near_limit.is_some() && pile::near::deepest(&pair.manifolds) < pile::near::DOUBTED {
+                    // Detection that goes on from its last result now and then finds millimetres of overlap where the
+                    // two hardly touch, and the piece is thrown off. Looked at from nothing the pair comes out right.
+                    let rel: Isometry3<f32> = pair.start.cast();
+                    let (mut again, mut workspace) = (Vec::new(), None);
+                    DefaultQueryDispatcher
+                        .contact_manifolds(&rel, self.shapes[i].as_ref(), geometry.shape(b).as_ref(), margin, &mut again, &mut workspace)
+                        .unwrap();
+                    crate::pile::drop_gjk_duplicates(&mut again);
+                    crate::tube::repair_invalid(&self.shapes[i], geometry.shape(b), &rel, &mut again);
+                    crate::tube::refine(&self.shapes[i], geometry.shape(b), &crate::collision::SOLID, geometry.annuli(b), &rel, margin, &mut again);
+                    pile::near::take_loads(&mut again, &old_manifolds);
+                    if arm_face_clip {
+                        crate::face_normal::correct_poly(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, margin, &mut again);
+                        crate::face_clip::refine(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, margin, &mut again, &old_manifolds);
+                    }
+                    if crate::arm::seam::enabled() {
+                        crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &rel, &mut again);
+                    }
+                    if pile::near::deepest(&again) > pile::near::deepest(&pair.manifolds) - pile::near::DOUBTED / 2. {
+                        pair.manifolds = again;
+                        pair.workspace = workspace;
+                    }
+                }
                 drop(manifold_span);
                 if near_limit.is_some() {
                     near.found(key, &pair.manifolds, &pair.start, margin, 0, || {

@@ -1339,20 +1339,30 @@ While the hand presses on a pile, a hundred pieces hang together in one group of
 force only from neighbour to neighbour, so the load reaches the table after thousands of sweeps (8 such problems
 needed about 400 to more than 20000 until no impulse changed by 3e-7 N s in a sweep), and every substep ran to its limit of 128, far from the answer. That is a stiff
 chain, not a cycle and not a tolerance just missed. Three opt-in settings from 0.6.25; without them results are those of
-0.6.24 to the last bit.
+0.6.24 to the last bit. **Only the last one is fit for use; the first two change pushes and must stay off.**
 
-- `LEGOPHYS_GRIP_WIDE=N` (48 is the tested value; needs `LEGOPHYS_GRIP_LOCAL` above 1) makes up to N sweeps with
-  momentum over the arm's whole groups (`wide` in `src/fast_rows.rs`) instead of 128 with rounds around the arm. The
-  momentum begins again when the way turns back or a sweep changes far more than the one before, and the last three
-  sweeps go without it. Rounds around the arm still follow each sweep while the arm presses on a piece from two sides or
-  touches one below 1.5 g: without them light pieces are lost from the grip. It is about as accurate as 0.6.24 on such
-  a pile, not more: neither is converged.
-- `LEGOPHYS_NEAR_PAIRS=v` (3e-3 mm tested; `src/pile/near.rs`) replaces `LEGOPHYS_STILL_PAIRS`. Contacts are kept while no
-  point of the region where two pieces meet has moved by more than v against the other piece since they were found;
-  their gaps are carried along. It also holds between the links of the arm and the pieces, whose contacts were found
-  anew every substep: 42% of the time of one measured grasp.
+- `LEGOPHYS_GRIP_WIDE=N`: do not use. Up to N sweeps with momentum over the arm's whole groups (`wide` in
+  `src/fast_rows.rs`) instead of 128 with rounds around the arm; while the arm presses on a piece from two sides or
+  touches one below 1.5 g the 128 sweeps with rounds run as before. In the recorded push of pile_1215 it presses
+  30-40% less hard with 48 sweeps and the piece ends 12 mm from the goal; 96 sweeps miss by as much. 0.6.23, 0.6.24
+  and 512 plain sweeps agree with each other and end at 0.6 mm.
+- `LEGOPHYS_NEAR_PAIRS=v`: do not use. Contacts are kept while no point of the region where two pieces meet has moved by
+  more than v mm since they were found (`src/pile/near.rs`), also between arm and pieces. At 3e-3 the pushes of
+  pile_0946 and pile_1946 miss by 12 and 73 mm, at 1e-3 that of pile_1946 by 77 mm, against 3 to 6 mm in 0.6.23,
+  0.6.24 and with 512 sweeps. Finding the contacts of the arm and of all pieces it touches anew does not cure pile_1946.
 - `LEGOPHYS_PAIR_THREADS=N` looks for contacts on N threads, same result to the last bit. For a single simulation with
-  free cores; it gains nothing where every core has its own simulation.
+  free cores; it gains nothing where every core has its own simulation. 4 threads: about 1.25 times as fast while the
+  hand goes down and presses on pile_0113 (two runs each, alternating, on a busy machine).
+
+Both together were compared with 0.6.24 and 0.6.23 on 78 recordings and 60 grasps of a model. Successes 0.6.24 / both /
+0.6.23: recorded grasps 26/25/25 of 26, places 26/24/24 of 26, pushes 23/21/26 of 26, model grasps 30/23/24 of 60. The
+recordings were made in 0.6.23, which favours it. While the hand holds its press on pile_0113 both together were no
+faster than 0.6.24.
+
+Detection of a contact between arm and piece can return millimetres of overlap where the two hardly touch (8.4 and
+11.6 mm in 2 of 116 runs with both settings; looked at from nothing the same pose came out right in the case traced).
+The piece is thrown off. With `LEGOPHYS_NEAR_PAIRS` such a pair is looked at again from nothing. It was never above
+0.41 mm in about 250 runs of 0.6.23 and 0.6.24, which do not have this check.
 
 Tried and dropped: a Newton solve of the whole group (50 to 300 factorisations per substep, because pieces rest on far
 more contacts than needed); sweeping only the rows that still change (5% faster, and once a pile flew apart).
