@@ -752,8 +752,14 @@ class Room:
         self.points, self.tree = cKDTree(points), cKDTree(np.vstack([points, *near]))
 
     def kept(self, arm, way):
-        """Whether the hand keeps the room through the joints ``way``, whose first and last are its ends."""
-        hands = np.array([(site := arm.site(q))[:3] + rotation(site[3:]) @ JAW_FACE for q in way])
+        """Whether the hand keeps the room through the joints ``way``, whose first and last are its ends. Looks every 2 mm or closer, whatever the distance between them."""
+        middle = lambda q: (site := arm.site(q))[:3] + rotation(site[3:]) @ JAW_FACE
+        way = [np.asarray(q, float) for q in way]
+        dense = [way[0]]
+        for before, after in zip(way, way[1:]):
+            steps = max(1, int(np.ceil(np.linalg.norm(middle(after) - middle(before)) / .002)))
+            dense += [before + (after - before) * step / steps for step in range(1, steps + 1)]
+        way, hands = dense, np.array([middle(q) for q in dense])
         gaps, gone = self.points.query(hands)[0], np.linalg.norm(hands[:, :2] - hands[0, :2], axis=1)
         left = np.linalg.norm(hands[:, :2] - hands[-1, :2], axis=1)
         leaving = True

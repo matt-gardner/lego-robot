@@ -281,6 +281,24 @@ def test_a_push_goes_on_after_a_stroke_that_fell_short():
     assert first and {k for k, _ in first} < {k for k, _ in found} and all(130 <= shown[k] < 200 for k, _ in first)
 
 
+def test_the_way_to_the_next_stroke_keeps_away_from_the_piece():
+    piece = planner.surface_points(BRICK)
+    piece = piece - [*((piece.min(0) + piece.max(0)) / 2)[:2], piece[:, 2].min()]
+    half, top = piece[:, 0].max(), piece[:, 2].max()
+    place = lambda x, y, z: np.array([x, y, z, 0., 0., 0.]) - np.r_[planner.JAW_FACE, 0., 0., 0.]
+    ball = .002  # The hand is one.
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], 1., 0., 0., 0.], hits=lambda q, tree: bool(tree.query_ball_point(q[:3] + planner.JAW_FACE, ball)))
+    room, low = planner.Room(piece), .004
+    before, behind = place(half + .003, 0., low), place(-half - .008, 0., low)
+    over = lambda height: [before, place(half + .003, 0., top + height), place(-half - .008, 0., top + height), behind]
+    assert room.kept(arm, over(.014)) and not room.kept(arm, over(.006))
+    aside = piece[:, 1].max()
+    round_it = lambda gap: [before, place(half + .015, 0., low), place(half + .015, aside + gap, low), place(-half - .008, aside + gap, low), behind]
+    assert room.kept(arm, round_it(.012)) and not room.kept(arm, round_it(.005))
+    assert not room.kept(arm, [before, behind])  # Through the piece, though both ends are allowed: what lies between counts.
+    assert room.kept(arm, [behind, place(-half - .030, 0., low), behind])  # Straight back from it.
+
+
 def test_given_moments_take_the_last_decision_by_then():
     times = [4., 4.5, 5., 5.5]
     assert driver.given_moments(times, [[5.2, 'pushed back'], [4.5, 'pushed back early']]) == {1: 'pushed back early', 2: 'pushed back'}
