@@ -31,8 +31,10 @@ def main():
     for key, row in rows.items():
         side = docs[key]['correction']['side']
         reason = ', '.join(row['named']) or ('barred pile' if row['pile'] in barred or docs[key]['pile_sha256'] in hashes else '') or ('in an earlier list' if key in earlier else '') or ('another piece moves, no grasp known' if row['no_grasp_known'] else '')
-        if not reason and side['place'] != 'right' and row['start_side'] < 5:
+        if not reason and side['place'] not in ('right', 'down turned', 'other piece') and row['start_side'] < 5:
             reason = 'under 5 mm beside'
+        if not reason and side['place'] == 'down turned' and abs(row['start_turn']) < 10:
+            reason = 'under 10 degrees to turn'
         if reason:
             why[key] = reason
     scenes = defaultdict(list)
@@ -71,7 +73,7 @@ def main():
     size = lambda row: '80+' if row['pieces'] >= 80 else '40-79'
     print(len(rows), 'audited,', len(use), 'to use from', len({row['pile'] for row in use.values()}), 'piles,', len({mark['id'] for mark in marks.values()}), 'scenes;', dict(Counter(map(size, use.values()))), '; own positions', dict(Counter(str(mark['own']) for mark in marks.values())))
     print('left out:', Counter(why.values()).most_common(8))
-    for place in ('right', 'near', 'far', 'own', 'other side'):
+    for place in ('right', 'near', 'far', 'own', 'other side', 'down beside', 'down turned', 'other piece'):
         some = [use[key] for key in use if marks[key]['place'] == place]
         if some:
             q = lambda name: np.percentile([row[name] for row in some], [10, 50, 90]).round(1).tolist()
