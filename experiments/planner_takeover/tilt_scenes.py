@@ -8,7 +8,6 @@ answers for each such piece the whole grasp "from rest", and as in down_scenes.p
         on the way   two starts, 30 to 55 and 60 to 85 per cent of the way from rest to over the piece, 1.5 s and more before the closing
         lean begun   45 to 90 mm over the right place, the hand leaning 40 to 70 per cent of what it must
         down beside  or instead of it 8 to 25 mm beside, in half of these scenes the wrist 15 to 40 degrees off as well
-        right        over the right place and leaning already, in a third of the scenes
         other piece  the hand of "down beside", told another piece
         Marks: lean_deg planned, with_piece: whether the hand leans as the piece does.
 Only an answer that succeeds in the simulator is kept, by the usual rules of turn_data.answer.
@@ -188,6 +187,8 @@ def check(job):
                     rows += found if isinstance(found, list) else [found]
                 except Exception as error:
                     rows.append(dict(result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc()))
+                if 'planner fails' in rows[-1]['result']:
+                    break  # After a failure from rest the nearer starts nearly always fail too (in 10 of 10 scenes), often after minutes.
             path.write_text(json.dumps(dict(job, rows=rows, seconds=round(time.time() - began, 1)), default=float, indent=1))
             said.append([row['lean_deg'], *(f"{one.get('place', '')}: {one['result']}" for one in rows)])
     except Exception as error:
@@ -219,9 +220,11 @@ def main():
         for path in sorted((args.data / 'trajectories' / pile).glob('traj_*/trajectory.json')):
             doc = json.loads(path.read_bytes())
             if doc['command']['phrase'] in ('grasp', 'place') and doc['success'] and not doc['sft_exclusion'] and 'engine' in doc:
-                todo.append((args, pile, f'{pile}/{path.parent.name}'))
+                todo.append((args, pile, f'{pile}/{path.parent.name}', size))
                 break
-    todo = [todo[k] for k in np.random.default_rng(args.seed).permutation(len(todo))][:args.count]
+    order = [todo[k] for k in np.random.default_rng(args.seed).permutation(len(todo))][:args.count]
+    small, large = ([job for job in order if (job[3] < 80) == few] for few in (True, False))
+    todo = [job[:3] for pair in zip(small, large) for job in pair] + [job[:3] for job in (small[len(large):] or large[len(small):])]  # Both sizes in turns, so that a run broken off has half of each.
     print(len(todo), 'piles', flush=True)
     todo = [(*job, steep) for steep in (True, False) for job in todo]  # Leans of 20 degrees and more are rarer: first those of every pile, then one piece each with less.
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
