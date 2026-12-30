@@ -1223,6 +1223,10 @@ impl World {
     fn rest_counts(&self) -> (u64, u64) {
         self.rest.counts
     }
+    /// Pieces the last tick left out because nothing changes in their groups (pile/sleep.rs).
+    fn pieces_left_out(&self) -> usize {
+        self.rest.sleep.out.iter().filter(|&&group| group != 0).count()
+    }
     fn speeds(&self) -> Vec<(f64, f64)> {
         self.bodies[1..]
             .iter()

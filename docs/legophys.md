@@ -1268,6 +1268,11 @@ Two further switches need it and are off by default as well:
   while such a group is reused it stands still. Loaded piles otherwise creep at
   about 0.0003 mm/s, the solver's error, and are solved for ever.
 
+With all three on, groups in which a tick changes no bit are left out of the
+next ones (`src/pile/sleep.rs`, 0.6.26) until a piece or the arm reaches them or
+they are moved. Nothing is rounded to zero for this and no result changes.
+`LEGOPHYS_NO_SLEEP=1` turns it off and `World.pieces_left_out()` counts them.
+
 `rust/legophys/bench/rest_cases.py` on `helper/perf2/fast-pile` compares slopes
 near the friction limit, tipping planks and knocked-out blocks with full solving.
 

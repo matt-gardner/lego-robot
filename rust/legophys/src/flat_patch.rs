@@ -242,29 +242,32 @@ pub(crate) fn patch(r: &Region, other: &dyn Shape, pose: &Isometry3<f32>, predic
             }
         }
     }
-    if pts.is_empty() {
-        return None;
-    }
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // Ties go to the point that would stand last if all were sorted by gap, in the order found where gaps are equal.
+    let place = |a: usize, b: usize| pts[a].0.total_cmp(&pts[b].0).then(a.cmp(&b));
+    let first = (0..pts.len()).min_by(|&a, &b| place(a, b))?;
+    let best = |without: &[usize], size: &dyn Fn(&D) -> f64| {
+        let mut best: Option<(f64, usize)> = None;
+        for i in (0..pts.len()).filter(|i| !without.contains(i)) {
+            let s = size(&pts[i].1);
+            if best.is_none_or(|(b, j)| s.total_cmp(&b).then_with(|| place(i, j)).is_gt()) {
+                best = Some((s, i));
+            }
+        }
+        best
+    };
     // Deepest, farthest from it, then the points maximising the triangle and the quad area
     // (face_clip's reduction): a supported face keeps its corners.
     let area = |a: &D, b: &D, c: &D| (b - a).cross(&(c - a)).dot(&f);
-    let mut keep = vec![0usize];
-    let p0 = pts[0].1;
-    if let Some(i1) = (1..pts.len()).max_by(|&a, &b| (pts[a].1 - p0).norm().total_cmp(&(pts[b].1 - p0).norm())) {
-        if (pts[i1].1 - p0).norm() > 0.1 {
-            keep.push(i1);
-            let p1 = pts[i1].1;
-            if let Some(i2) = (1..pts.len()).filter(|i| *i != i1).max_by(|&a, &b| area(&p0, &p1, &pts[a].1).abs().total_cmp(&area(&p0, &p1, &pts[b].1).abs())) {
-                let s2 = area(&p0, &p1, &pts[i2].1);
-                if s2.abs() > 1e-3 {
-                    keep.push(i2);
-                    if let Some(i3) = (1..pts.len()).filter(|i| !keep.contains(i)).max_by(|&a, &b| (-s2.signum() * area(&p0, &p1, &pts[a].1)).total_cmp(&(-s2.signum() * area(&p0, &p1, &pts[b].1)))) {
-                        if -s2.signum() * area(&p0, &p1, &pts[i3].1) > 1e-3 {
-                            keep.push(i3);
-                        }
-                    }
-                }
+    let mut keep = vec![first];
+    let p0 = pts[first].1;
+    if let Some((_, i1)) = best(&keep, &|p| (p - p0).norm()).filter(|b| b.0 > 0.1) {
+        keep.push(i1);
+        let p1 = pts[i1].1;
+        if let Some((_, i2)) = best(&keep, &|p| area(&p0, &p1, p).abs()).filter(|b| b.0 > 1e-3) {
+            keep.push(i2);
+            let side = -area(&p0, &p1, &pts[i2].1).signum();
+            if let Some((_, i3)) = best(&keep, &|p| side * area(&p0, &p1, p)).filter(|b| b.0 > 1e-3) {
+                keep.push(i3);
             }
         }
     }

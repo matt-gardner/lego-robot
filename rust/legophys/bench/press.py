@@ -6,12 +6,16 @@ or on the densest spot of the pile. Prints one JSON line: seconds of computing p
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path
+from types import SimpleNamespace
 
 parser = argparse.ArgumentParser()
 parser.add_argument('case'); parser.add_argument('--wheel'); parser.add_argument('--set', nargs='*', default=[]); parser.add_argument('--out')
 parser.add_argument('--no-profile', action='store_true'); parser.add_argument('--ticks', type=int, default=1000); parser.add_argument('--save')
 parser.add_argument('--start', type=int, default=0); parser.add_argument('--depth', type=float, default=-.012)
+parser.add_argument('--states', help='save the world here every 50 ticks, for one_tick.py (not for replays)')
+parser.add_argument('--wall', action='store_true', help='elapsed time instead of processor time; needed if the engine uses threads')
 args = parser.parse_args()
+clock = time.perf_counter if args.wall else time.thread_time  # Processor time holds still when others use the machine.
 if args.wheel:
     sys.path.insert(0, args.wheel)
 SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1', 'LEGOPHYS_STILL_PAIRS': '1',
@@ -26,6 +30,7 @@ import legophys
 from so101 import arm_planner as planner, demo_recorder
 demo_recorder.engine.active = ('bench', SETTINGS)
 demo_recorder.engine = lambda *a, **k: legophys
+demo_recorder.time = SimpleNamespace(**vars(time) | dict(perf_counter=clock))
 from so101.trajectory_data import load_trajectory
 
 DATA = Path('/mnt/dockyard/lego-robot-data/data')
@@ -68,14 +73,14 @@ if kind == 'replay':
     first = dict(grasp=('hold', demo.in_hand), place=('rest', lambda: demo.pose), push=('approach', demo.centre)).get(command)
     if not args.no_profile:
         world.narrow_profile(reset=True)
-    began = time.perf_counter()
+    began = clock()
     for phase, request in zip(phases, requested, strict=True):
         if first and before is None and phase == first[0]:
             before = first[1]()
         recorder.phase, recorder.request = str(phase), np.asarray(request, float)
         recorder.tick()
         note(world, recorder.step_seconds[-1])
-    whole = time.perf_counter() - began
+    whole = clock() - began
     success, report = (True, {}) if command == 'view' else getattr(demo, f'{command}_result')(before)  # A view needs only poses.
     by = {p: round(float(np.sum(np.array(steps)[phases == p]) / (np.sum(phases == p) * .002)), 2) for p in dict.fromkeys(phases.tolist())}
     finish(world, dict(command=command, success=bool(success), recorded=t.doc['success'], report={k: (round(v, 3) if isinstance(v, float) else v) for k, v in report.items()}, by_phase=by,
@@ -98,5 +103,8 @@ else:
     for k in range(args.ticks):  # Down in half the time, then pressing.
         u = 0. if kind == 'free' else min(1., (k + 1) / (args.ticks / 2))
         world.control((q + (end - q) * u).tolist())
-        s = time.perf_counter(); world.step(1); note(world, time.perf_counter() - s)
+        s = clock(); world.step(1); note(world, clock() - s)
+        if args.states and k % 50 == 49:
+            Path(args.states).mkdir(parents=True, exist_ok=True)
+            (Path(args.states) / f"pressed-{name.split('/')[-2]}-{k:05}.state").write_bytes(world.save())
     finish(world, dict(spot=[round(float(v), 2) for v in spot]))

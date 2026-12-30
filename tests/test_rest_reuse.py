@@ -15,7 +15,7 @@ if not hasattr(legophys.World, 'rest_counts'):
 # Needs 0.6.21 (the last one 0.6.22); earlier engines ignore these.
 STILL = dict(LEGOPHYS_STILL_PAIRS='1', LEGOPHYS_REST_LIMIT='1e-3', LEGOPHYS_GRIP_SWEEPS='4', LEGOPHYS_GRIP_TOL='1e-3')
 ROUNDS = STILL | dict(LEGOPHYS_GRIP_SWEEPS='1', LEGOPHYS_GRIP_LOCAL='64', LEGOPHYS_GRIP_SETTLED='1e-2')  # Needs 0.6.23.
-VERSION = tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('.')))
+VERSION = tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('+')[0].split('.')))
 needs_still = pytest.mark.skipif(VERSION < (0, 6, 21), reason='needs legophys 0.6.21 or later')
 newest = pytest.mark.parametrize('more', [STILL, pytest.param(ROUNDS, marks=pytest.mark.skipif(VERSION < (0, 6, 23), reason='needs legophys 0.6.23 or later'))], ids=['still', 'rounds'])
 
@@ -54,6 +54,14 @@ def test_still_pairs_and_the_ledger_agree(more):
     assert report['reused'] and not report['solved'] and report['still'] == report['pieces'], report
     assert report['force'] < 1e-3 and report['moment'] < 1e-3 < report['largest_couple'], report
     assert engine('sequence', '0', reuse=True, **more) == engine('sequence', '.01,.02,.01,0', reuse=True, **more)
+
+
+@pytest.mark.skipif(not hasattr(legophys.World, 'pieces_left_out'), reason='needs a build that leaves out unchanged groups')
+@pytest.mark.parametrize('ledger', [0, 1])
+def test_leaving_out_unchanged_groups_changes_no_bit(ledger):
+    left_out, full = (engine('leaving_out', ledger, reuse=True, LEGOPHYS_NO_SLEEP=off, **ROUNDS) for off in ('0', '1'))
+    assert left_out['most'] > 5 and left_out['woken'] and not full['most'], (left_out, full)
+    assert left_out['digest'] == full['digest'] and left_out['counts'] == full['counts']
 
 
 @needs_still

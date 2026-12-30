@@ -1,6 +1,6 @@
 """Stepping behind test_rest_reuse.py; the engine reads its settings once, so every setting needs its own process.
 
-usage: rest_reuse_run.py motion LEDGER | balance | sequence NAMES | resume | impulses | slide SHARE   (settings from the environment; prints JSON)
+usage: rest_reuse_run.py motion LEDGER | leaving_out LEDGER | balance | sequence NAMES | resume | impulses | slide SHARE   (settings from the environment; prints JSON)
 """
 import copy
 import hashlib
@@ -47,6 +47,26 @@ def motion(ledger):
     schedule = FIXTURE['schedule']
     run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 2]] + [(goal, 3) for goal, _ in schedule[CLOSING + 2:CLOSING + 60]], digest)
     return dict(digest=digest.hexdigest(), counts=world.rest_counts())
+
+
+def leaving_out(ledger):
+    """Like `motion`, then the arm sweeps through the pile; also how many pieces each tick left out, and the last ledger."""
+    world, digest, left_out = build(), hashlib.sha256(), []
+    if int(ledger):
+        world.configure_impulse_ledger()
+    schedule = FIXTURE['schedule']
+    down = [float(q) for q in schedule[CLOSING - 1][0]]
+    stages = [(schedule[0][0], 800)] + [(goal, max(1, ticks // 8)) for goal, ticks in schedule[1:CLOSING + 1]]
+    stages += [([down[0] + turn, *down[1:]], 60) for turn in (.1, .25, .4, 0.)] + [(schedule[0][0], 400)]
+    for goal, ticks in stages:
+        for _ in range(ticks):
+            run(world, [(goal, 1)], digest)
+            left_out.append(world.pieces_left_out())
+            if int(ledger) and len(left_out) % 50 == 0:
+                last = world.impulse_ledger()['last_native_interval']
+                digest.update(json.dumps([last['pairs'], last['gravity']], sort_keys=True).encode())
+    woken = sum(b < a for a, b in zip(left_out, left_out[1:]))
+    return dict(digest=digest.hexdigest(), counts=world.rest_counts(), most=max(left_out), woken=woken)
 
 
 def balance():
@@ -144,4 +164,4 @@ def slide(share):
 
 if __name__ == '__main__':
     what, *values = sys.argv[1:]
-    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, impulses=impulses, slide=lambda share: slide(float(share)))[what](*values)))
+    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), leaving_out=leaving_out, balance=balance, sequence=sequence, resume=resume, impulses=impulses, slide=lambda share: slide(float(share)))[what](*values)))
