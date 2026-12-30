@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 import multiprocessing
+import os
 from pathlib import Path
 import time
 import traceback
@@ -29,7 +30,7 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT
 
 turning = side.turning
-HIGH, BESIDE, TURNED, LOW, ABOVE, ENOUGH_S = (.015, .050), (.008, .025), (15., 40.), (.002, .008), .022, 700.
+HIGH, BESIDE, TURNED, LOW, ABOVE, ENOUGH_S = (.015, .050), (.008, .025), (15., 40.), (.002, .008), .022, 3.5 * float(os.environ.get('TRY_SECONDS', 200))
 
 
 def travel(arm, trial, goal, over):
