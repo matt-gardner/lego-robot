@@ -2434,9 +2434,9 @@ fn grip_tolerance() -> f64 {
     *T.get_or_init(|| std::env::var("LEGOPHYS_GRIP_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
 }
 
-/// Inverse mass (bodies are measured in 2x4 bricks) of a gram. A lighter piece that the arm pushes needs rounds around the
+/// Inverse mass (bodies are measured in 2x4 bricks) of 1.5 g. A lighter piece that the arm pushes needs rounds around the
 /// arm even if nothing presses back from the other side.
-const LIGHT: f64 = arm::coupled::BRICK_KG / 1e-3;
+const LIGHT: f64 = arm::coupled::BRICK_KG / 1.5e-3;
 
 /// LEGOPHYS_GRIP_WIDE=N: while the arm touches a piece, up to N sweeps per substep with momentum over its whole group.
 fn grip_wide() -> Option<usize> {
@@ -3707,7 +3707,7 @@ fn advance_scene(
                 touched = vec![false; bodies.len()];
                 r.mark_dynamic_contacts(&mut touched);
             }
-            let pinched = match crate::env_flag_usize("LEGOPHYS_DIAG_WIDE_LOCAL") { Some(0) => false, Some(1) => true, _ => r.pinches() || (1..bodies.len()).any(|i| touched[i] && bodies[i].inverse_mass > LIGHT) } && rounds > 1;
+            let pinched = rounds > 1 && (r.pinches() || (1..bodies.len()).any(|i| touched[i] && bodies[i].inverse_mass > LIGHT));
             let (mut group, mut per) = (None, per);
             if let Some(limit) = wide.filter(|_| touched.contains(&true)) {
                 group = Some(connected(bodies, solving, &touched));

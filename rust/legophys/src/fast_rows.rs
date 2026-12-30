@@ -396,6 +396,8 @@ impl Around {
 const CALM: usize = 3;
 /// Largest share of the last step that is taken once more. Beyond it, contacts that open and close make it overshoot.
 const SHARE: f64 = 0.9;
+/// Growth of the largest squared change from one sweep to the next that begins the momentum again.
+const GROWN: f64 = 16.;
 /// Every so many sweeps all rows are asked, in between only those that touch or carry something.
 const LOOK: usize = 4;
 
@@ -429,6 +431,7 @@ fn wide(
     let mut last_speeds: Vec<Speed> = Vec::new();
     let (mut last_arm, mut from_arm): (Vec<V>, Vec<V>) = (Vec::new(), Vec::new());
     let (mut pace, mut residual, mut done) = (1f64, f64::INFINITY, 0);
+    let mut before = f64::INFINITY;
     while done < limit {
         let whole = done % LOOK == 0 || done + CALM >= limit;
         let some: &[u32] = if whole { &all } else { &busy };
@@ -479,7 +482,10 @@ fn wide(
                 back += (y - now).dot(&(now - x));
             }
         }
-        let share = if first || back > 0. || done + CALM >= limit {
+        // So does a sweep that changes much more than the one before: contacts that opened or closed threw it off the way.
+        let thrown = residual > GROWN * before;
+        before = residual;
+        let share = if first || back > 0. || thrown || done + CALM >= limit {
             pace = 1.;
             0.
         } else {
