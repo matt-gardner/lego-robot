@@ -441,6 +441,10 @@ pub(crate) fn refine_warm(
             m.points.clear();
             continue;
         }
+        let timed = (QUICK.with(|q| q.get()) && crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER")).then(|| {
+            let kind = |s: &SharedShape, t: bool, clips: usize| format!("{}{}", if t { "tube" } else if s.as_cylinder().is_some() { "cyl" } else if s.as_cuboid().is_some() { "box" } else { "hull" }, if clips > 0 { format!("/{clips}") } else { String::new() });
+            (std::time::Instant::now(), format!("{} {}", kind(leaf(first, m.subshape1), a.is_some(), first_clips.len()), kind(leaf(second, m.subshape2), b.is_some(), second_clips.len())))
+        });
         let (contacts,swap)=match (a,b) {
             (Some(t),b)=>(tube_contacts(&t,leaf(second,m.subshape2),b.as_ref(),first_clips,second_clips,&local,margin),false),
             (None,Some(t))=>(tube_contacts(&t,leaf(first,m.subshape1),None,second_clips,first_clips,&local.inverse(),margin),true),
@@ -448,7 +452,9 @@ pub(crate) fn refine_warm(
                 (clipped::solid_contact(leaf(first,m.subshape1),first_clips,leaf(second,m.subshape2),second_clips,&local,margin),false),
             _=>continue,
         };
-        if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") {
+        if let Some((clock, kinds)) = timed {
+            eprintln!("TUBEQ \t{:.2}\t{kinds} via {}\t{}", clock.elapsed().as_secs_f64() * 1e6, PRODUCER.with(|p| p.get()), contacts.len());
+        } else if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") {
             eprintln!("TUBEPROD sub ({},{}) swap {} via {} n {} ny {:.3} min_dist {:.4}", m.subshape1, m.subshape2, swap,
                 PRODUCER.with(|p| p.get()), contacts.len(), contacts.first().map_or(9., |c| c.normal1.y), contacts.iter().map(|c| c.dist).fold(f32::MAX, f32::min));
         }
@@ -1139,6 +1145,11 @@ impl Tube {
         points
     }
 
+    /// Whether a shallow contact of the solid outer cylinder lies on material of the tube, not over the bore.
+    pub(crate) fn shows(&self, at: &Point3<f32>, dist: f32) -> bool {
+        dist > -0.3 && (at.x.hypot(at.z) >= self.bore as f32 - 1e-3)
+    }
+
     /// Search tangent caps at arbitrary attitude, refining the deepest
     /// witness around the bore where finite azimuth sampling leaves gaps.
     pub fn tilted(
@@ -1156,6 +1167,15 @@ impl Tube {
         };
         let coarse = std::f32::consts::TAU / 12.;
         let quick = QUICK.with(|q| q.get());
+        if quick {
+            // The tube is part of its solid cylinder: no contact there is none here, and a point there on material of
+            // the tube is the tube's own. Deep ones are left to the search, the partner may be inside the bore.
+            match contact_support_map_support_map(pose, &self.outer, other, prediction) {
+                None => return None,
+                Some(c) if self.shows(&c.point1, c.dist) => return Some(c),
+                _ => {}
+            }
+        }
         let at = |cap: &mut Cap, a: f32, step: f32| {
             TILTED_CALLS.with(|t| { let (n, s) = t.get(); t.set((n, s + 1)); });
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
@@ -1589,6 +1609,16 @@ impl Tube {
     pub fn tilted_extra(&self, pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, best: &Contact) -> Vec<Contact> {
         let bore = self.bore as f32;
         let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore };
+        if QUICK.with(|q| q.get()) {
+            // Both sides of the witness along the rim, as far as the tilt lets the rim come close.
+            let (slope, from) = (best.normal1.x.hypot(best.normal1.z), best.point1.z.atan2(best.point1.x));
+            return [-2f32, -0.8, 0.8, 2.].iter().filter_map(|turn| {
+                if best.dist + slope * self.outer.radius * (1. - turn.cos()) > prediction { return None; }
+                cap.axis = Vector3::new((from + turn).cos(), 0., (from + turn).sin());
+                contact_support_map_support_map(pose, &cap, other, prediction)
+                    .filter(|c| c.dist <= prediction && (c.point1 - best.point1).norm() >= 1.)
+            }).collect();
+        }
         let n = 24;
         // Clusters are kept in fixed azimuth order (first sample index), not
         // re-ranked by depth: near-equal depths otherwise swap the selected
@@ -1859,7 +1889,19 @@ impl Tube {
         let mut grid: Vec<Contact> = Vec::new();
         let mut angles = (0., 0.);
         let mut step = std::f32::consts::TAU / 12.;
-        for pass in 0..9 {
+        let mut passes = 0..9;
+        if QUICK.with(|q| q.get()) {
+            // As in `tilted`.
+            match contact_support_map_support_map(pose, &self.outer, &other.outer, prediction) {
+                None => return Vec::new(),
+                Some(c) if self.shows(&c.point1, c.dist) && other.shows(&c.point2, c.dist) => {
+                    best = Some(c);
+                    passes = 0..0;
+                }
+                _ => {}
+            }
+        }
+        for pass in passes {
             let base = angles;
             let range = if pass == 0 { 0..12 } else { -1..2 };
             for i in range.clone() {

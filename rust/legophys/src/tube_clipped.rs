@@ -230,6 +230,19 @@ fn angles(t:&Tube,clips:&[ClipPlane],center:Vector3<f32>)->Vec<f32> {
 
 pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn SupportMap,
     other_tube:Option<(&Tube,&[ClipPlane])>,prediction:f32)->Vec<Contact> {
+    if QUICK.with(|q|q.get()) {
+        // The tube is part of its clipped solid cylinder (see `tilted`). A flat face keeps the search below, for its patch.
+        let solid=|t:&Tube,clips:&[ClipPlane]|if clips.is_empty() {Some(None)} else {
+            ConvexCylinder::new(t.outer.radius as f64,t.outer.half_height as f64,clips).map(|s|Some(CapShape::Clipped(s)))
+        };
+        let Some(first)=solid(t,clips) else {return Vec::new();};
+        let one:&dyn SupportMap=first.as_ref().map_or(&t.outer as &dyn SupportMap,|s|s);
+        let second=match other_tube {None=>None,Some((b,c))=>{let Some(s)=solid(b,c) else {return Vec::new();};s}};
+        let two:&dyn SupportMap=second.as_ref().map_or(other,|s|s);
+        let Some(c)=contact_support_map_support_map(pose,one,two,prediction) else {return Vec::new();};
+        let flat=c.normal1.y.abs()>0.999 || clips.iter().any(|p|n(p).dot(&c.normal1.cast::<f64>())>0.999);
+        if !flat && t.shows(&c.point1,c.dist) && other_tube.is_none_or(|(b,_)|b.shows(&c.point2,c.dist)) {return vec![c];}
+    }
     let first_angles=angles(t,clips,pose.translation.vector);
     let second_angles=other_tube.map(|(b,c)|angles(b,c,pose.inverse().translation.vector)).unwrap_or_else(||vec![0.]);
     let mut best:Option<Contact>=None;let mut selected=(0f32,0f32);
