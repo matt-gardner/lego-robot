@@ -49,14 +49,16 @@ def run(folder, name, repeats):
         state, took = file.read_bytes(), []
         for _ in range(repeats):
             world = legophys.World.restore(state)
-            began = time.thread_time()
             world.step(1)
-            took.append(time.thread_time() - began)
-        extra = {}
-        if os.environ.get('LEGOPHYS_PROFILE_NARROW') == '1':
-            got = world.narrow_profile(reset=True)
-            extra = dict(rounds=got['rounds'], ended=got['rounds_ended_settled_stuck_limit'])
-        rows[file.stem] = dict(took=min(took), speeds=np.asarray(world.velocities()), joints=np.asarray(world.joints()), **extra)
+            speeds, joints = np.asarray(world.velocities()), np.asarray(world.joints())
+            extra = {}
+            if os.environ.get('LEGOPHYS_PROFILE_NARROW') == '1':
+                got = world.narrow_profile(reset=True)
+                extra = dict(rounds=got['rounds'], ended=got['rounds_ended_settled_stuck_limit'])
+            began = time.thread_time()  # A restored world first rebuilds its caches: the time is that of the next ticks.
+            world.step(4)
+            took.append((time.thread_time() - began) / 4)
+        rows[file.stem] = dict(took=min(took), speeds=speeds, joints=joints, **extra)
     np.savez(folder / f'{name}.npz', **{k: np.array(v, dtype=object) for k, v in rows.items()})
 
 
