@@ -194,13 +194,14 @@ def time_left(whole, change, speed):
     return float(whole * (1 - np.interp(max(0., speed @ change / far) * whole / far, pace, u)))
 
 
-def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, near=NEAR, ramps=QUICK):
+def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, near=NEAR, ramps=QUICK, room=None):
     """The way of recordings from ``joints``: to rest above the piece, already turned, then straight down.
 
     Returns ``(way, ticks of the first part, height of the stop)`` or None. ``grasp`` needs ``site`` and ``up`` in metres,
     ``at`` (arm joints there), ``opened`` (jaw angle), ``heading`` and ``pitch``; the beginning of a stroke will do as well.
     A hand below the usual height of that stop rises no more than it must; one that is already above the grasp and turned
     only goes down. One that ``stands`` within ``near`` of the grasp, but not above it, gets going at once on the same way.
+    With ``room`` (a ``planner.Room``) the hand keeps that from the pieces.
     """
     joints, up, end = np.asarray(joints, float), np.asarray(grasp['up'], float), np.r_[grasp['at'], grasp['opened']]
     here = arm.site(joints)
@@ -228,7 +229,7 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
             first = smooth_way([joints, above], speed, [seconds])
         first = np.clip(first, limits[:, 0], limits[:, 1])
         last = np.clip(smooth_way([above, end], np.zeros(6), [DESCENT[0] * math.sqrt(min(1., stop / DESCENT[2]))]), limits[:, 0], limits[:, 1])
-        if free(first, False) and free(last, True) and arm.reaches([above, end]):
+        if free(first, False) and free(last, True) and arm.reaches([above, end]) and (room is None or room.kept(arm, [joints, *np.vstack([first, last])[::25], end])):
             return np.vstack([first, last]), len(first), stop
         if height >= STOPS[0]:
             return None  # As in recordings: the highest stop within reach, or another grasp.
