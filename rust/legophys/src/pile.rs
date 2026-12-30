@@ -235,9 +235,9 @@ fn normal_stale(
     // (not the GJK/EPA normal: parry's manifold normal for curved leaves
     // legitimately differs from it, and regenerating toward it every tick
     // flickers). Stale = the cold manifold's normal disagrees.
-    use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+    use rapier3d::parry::query::DefaultQueryDispatcher;
     let mut fresh: Vec<ContactManifold<(), V>> = Vec::new();
-    let _ = DefaultQueryDispatcher.contact_manifolds(&local, l1.as_ref(), l2.as_ref(), 0.005, &mut fresh, &mut None);
+    crate::guarded::manifolds(&DefaultQueryDispatcher, &local, l1.as_ref(), l2.as_ref(), 0.005, &mut fresh, &mut None);
     let Some(f) = fresh.iter().filter(|f| !f.points.is_empty()).min_by(|a, b| {
         let da = a.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
         let db = b.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
@@ -270,7 +270,7 @@ fn depth_stale(
     let Some(l1) = crate::collision::leaf(first, m.subshape1) else { return false };
     // Exact convex depth of this leaf pair (GJK/EPA) vs the cached deepest
     // witness.
-    let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
+    let Some(c) = crate::guarded::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.) else {
         return false;
     };
     let stale = c.dist < 0. && c.dist < deep.dist - 0.005;
@@ -613,16 +613,15 @@ impl Pair {
             WARM_RETRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.manifolds.clear();
             self.workspace = None;
-            crate::hull_support::Dispatcher
-                .contact_manifolds(
-                    legacy_relative,
-                    first.as_ref(),
-                    second.as_ref(),
-                    prediction,
-                    &mut self.manifolds,
-                    &mut self.workspace,
-                )
-                .unwrap();
+            crate::guarded::manifolds(
+                &crate::hull_support::Dispatcher,
+                legacy_relative,
+                first.as_ref(),
+                second.as_ref(),
+                prediction,
+                &mut self.manifolds,
+                &mut self.workspace,
+            );
         }
         if catalog {
             // FN2: exact SAT face normal for shallow polyhedral face contacts
@@ -667,7 +666,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         if tube::apart(l1, l2, &local, 0.005) {
             continue;
         }
-        let Ok(Some(c)) = rapier3d::parry::query::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else { continue };
+        let Some(c) = crate::guarded::contact(&Isometry3::identity(), l1.as_ref(), &local, l2.as_ref(), 0.005) else { continue };
         if !(c.dist < deep - 0.005) {
             continue;
         }

@@ -16,6 +16,7 @@ pub(crate) mod seam;
 #[cfg(test)]
 mod contact_checks;
 mod narrow_profile;
+mod guarded;
 mod poly_roots;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
@@ -164,23 +165,13 @@ fn refresh_deep_pair(
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), V>>,
     workspace: &mut Option<rapier3d::parry::query::ContactManifoldsWorkspace>,
 ) {
-    use rapier3d::parry::query::PersistentQueryDispatcher;
     if manifolds
         .iter()
         .any(|m| m.points.iter().any(|p| p.dist < -0.03))
     {
         manifolds.clear();
         *workspace = None;
-        hull_support::Dispatcher
-            .contact_manifolds(
-                relative,
-                first.as_ref(),
-                second.as_ref(),
-                0.,
-                manifolds,
-                workspace,
-            )
-            .unwrap();
+        guarded::manifolds(&hull_support::Dispatcher, relative, first.as_ref(), second.as_ref(), 0., manifolds, workspace);
     }
 }
 
@@ -218,12 +209,10 @@ pub(crate) fn cold_deeper_than(
     relative: &rapier3d::na::Isometry3<f64>,
     thr: f64,
 ) -> bool {
-    use rapier3d::parry::query::{ContactManifold, PersistentQueryDispatcher};
+    use rapier3d::parry::query::ContactManifold;
     let rel32 = relative.cast();
     let mut manifolds = Vec::<ContactManifold<(), V>>::new();
-    hull_support::Dispatcher
-        .contact_manifolds(&rel32, first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None)
-        .unwrap();
+    guarded::manifolds(&hull_support::Dispatcher, &rel32, first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None);
     let raw = |m: &ContactManifold<(), V>| m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
     let mut order: Vec<usize> = (0..manifolds.len()).collect();
     order.sort_by(|&x, &y| raw(&manifolds[x]).total_cmp(&raw(&manifolds[y])));
@@ -267,18 +256,9 @@ pub(crate) fn deepest_contacts_per_leaf(
     second_annuli: &collision::Annuli,
     relative: &rapier3d::na::Isometry3<f64>,
 ) -> Vec<(u32, u32, f64, V, rapier3d::na::Point3<f64>)> {
-    use rapier3d::parry::query::{ContactManifold, PersistentQueryDispatcher};
+    use rapier3d::parry::query::ContactManifold;
     let mut manifolds = Vec::<ContactManifold<(), V>>::new();
-    hull_support::Dispatcher
-        .contact_manifolds(
-            &relative.cast(),
-            first.as_ref(),
-            second.as_ref(),
-            0.,
-            &mut manifolds,
-            &mut None,
-        )
-        .unwrap();
+    guarded::manifolds(&hull_support::Dispatcher, &relative.cast(), first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None);
     tube::repair_invalid(first, second, &relative.cast(), &mut manifolds);
     tube::COLD_QUERY.with(|f| f.set(true));
     tube::refine(

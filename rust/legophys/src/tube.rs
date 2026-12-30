@@ -102,7 +102,7 @@ pub(crate) fn repair_invalid(
             |p| (p.fid1, p.fid2),
         );
         m.points.clear();
-        if let Ok(Some(c)) = rapier3d::parry::query::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
+        if let Some(c) = crate::guarded::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
             m.local_n1 = pos1.rotation.inverse() * *c.normal1;
             m.local_n2 = pos2.rotation.inverse() * *c.normal2;
             m.points.push(rapier3d::parry::query::TrackedContact::new(
