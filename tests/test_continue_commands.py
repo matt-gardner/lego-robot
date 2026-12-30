@@ -281,6 +281,26 @@ def test_a_push_goes_on_after_a_stroke_that_fell_short():
     assert first and {k for k, _ in first} < {k for k, _ in found} and all(130 <= shown[k] < 200 for k, _ in first)
 
 
+def test_a_hand_that_leaves_a_piece_short_of_its_goal_is_called_back():
+    frames, half = np.arange(300), np.ptp(planner.surface_points(BRICK), axis=0)[0] / 2
+    x = .27 + .018 * np.clip((frames - 60) / 30, 0, 1)  # One stroke, 12 mm short of the goal.
+    bodies = np.tile(np.array([.2, 0., REST, *FLAT]), (300, 1, 1))
+    bodies[:, 0, 0] = x
+    joints = np.zeros((300, 6))
+    joints[:, :3] = np.c_[x - half - .006, np.zeros(300), REST + .2 * np.clip((frames - 110) / 120, 0, 1)]  # Then it rises by 200 mm and stays there.
+    arm = SimpleNamespace(site=lambda q: np.r_[q[:3], 1., 0., 0., 0.])
+    recording = SimpleNamespace(command=dict(target_index=0, goal_xy=[.3, 0.]), pile=SimpleNamespace(part_bytes=(BRICK,)))
+    shown = np.arange(0, 300, 5)
+    taken = [(int(frame / 30 / driver.DT), joints[np.minimum(frame + np.arange(50), 299)]) for frame in shown]
+    moments = lambda **which: driver.stroke_moments(arm, joints, bodies, recording, taken, shown, 6, **which)
+    found = moments(left=(.008, .025), leaving=True)
+    assert [name for _, name in found] == ['after a stroke', 'leaves its piece', 'gone from its piece']
+    after, leaves, gone = (int(shown[k]) for k, _ in found)
+    assert 90 <= after <= 110 < leaves < 140 and 165 <= gone <= 190
+    assert not moments(left=(.015, .025), leaving=True)
+    assert {name for _, name in moments(left=(.008, .025))} == {'after a stroke'}
+
+
 def test_goals_in_different_directions_include_one_that_suits_the_hand():
     pile, rng, several, round_it = scene(), np.random.default_rng(1), 0, 0
     turned = lambda a, b: abs((a - b + np.pi) % (2 * np.pi) - np.pi)
