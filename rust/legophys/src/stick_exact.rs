@@ -96,6 +96,7 @@ pub(crate) fn solve_island(
     island: &[usize],
     rows: &[(usize, [V; 3])],
     extra_bias: &[f64],
+    ask_filter: bool,
 ) -> ExactStats {
     let t0 = std::time::Instant::now();
     let mut col = vec![usize::MAX; b.len()];
@@ -120,7 +121,7 @@ pub(crate) fn solve_island(
             undo(&mut v0, d, c.arms[1], -c.impulse, b);
         }
     }
-    if crate::stick_filter::on() && filter(b, contacts, island, &col, &v0, rows, extra_bias) {
+    if ask_filter && crate::stick_filter::on() && filter(b, contacts, island, &col, &v0, rows, extra_bias) {
         return ExactStats { ok: false, iterations: 0, seconds: t0.elapsed().as_secs_f64() };
     }
     // P = M (upper triangle), q = -M v0
