@@ -1336,8 +1336,8 @@ for small tubes above the table gives some gaps up to about 0.04 mm too small.
 ## A hand pressing on a big pile
 
 While the hand presses on a pile, a hundred pieces hang together in one group of about 1800 contacts. A sweep passes
-force only from neighbour to neighbour, so the load reaches the table after thousands of sweeps (measured on 16 such
-problems: 500 to more than 20000), and every substep ran to its limit of 128, far from the answer. That is a stiff
+force only from neighbour to neighbour, so the load reaches the table after thousands of sweeps (8 such problems
+needed about 400 to more than 20000 until no impulse changed by 3e-7 N s in a sweep), and every substep ran to its limit of 128, far from the answer. That is a stiff
 chain, not a cycle and not a tolerance just missed. Three opt-in settings from 0.6.25; without them results are those of
 0.6.24 to the last bit.
 
