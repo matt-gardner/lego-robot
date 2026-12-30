@@ -7,7 +7,7 @@ look    a pile as its recordings begin: every piece in reach, those that lean 10
 answers for each such piece the whole grasp "from rest", and as in down_scenes.py (a model fails before the closing, on its way to the leaning pose):
         on the way   two starts, 30 to 55 and 60 to 85 per cent of the way from rest to over the piece, 1.5 s and more before the closing
         lean begun   45 to 90 mm over the right place, the hand leaning 40 to 70 per cent of what it must
-        down beside  the same 8 to 25 mm beside, in half of the scenes the wrist 15 to 40 degrees off as well
+        down beside  or instead of it 8 to 25 mm beside, in half of these scenes the wrist 15 to 40 degrees off as well
         right        over the right place and leaning already, in a third of the scenes
         other piece  the hand of "down beside", told another piece
         Marks: lean_deg planned, with_piece: whether the hand leans as the piece does.
@@ -151,10 +151,9 @@ def upright_hands(arm, scene, target, obstacles, grasp, jaw, draw, limits, also=
             way[5] = jaw
             if side.free(arm, obstacles, way):
                 found.append(('on the way', way, np.zeros(2)))
-        leaning = down.moved(arm, grasp, jaw, np.zeros(2), high)
-        if draw.random() < 1 / 3 and leaning is not None and side.free(arm, obstacles, leaning):
-            found.append(('right', leaning, np.zeros(2)))
-        return [('lean begun', over, np.zeros(2)), *found], high
+        if draw.random() < .5 and any(name == 'down beside' for name, *_ in found):  # At most four answers are used of one piece: two starts on the way, one near it, and the whole from rest.
+            return found, high
+        return [('lean begun', over, np.zeros(2)), *(row for row in found if row[0] == 'on the way')], high
     return None
 
 
@@ -165,7 +164,7 @@ def from_rest(args, arm, job):
 
 
 def check(job):
-    args, pile, recording = job
+    args, pile, recording, steep = job
     began, said = time.time(), []
     down.hands = upright_hands
     try:
@@ -176,7 +175,7 @@ def check(job):
             path.write_text(json.dumps(look(args, arm, pile, recording)))
         seen = json.loads(path.read_text())
         said.append(f"looked at {seen['looked']} of {seen['in_reach']}: {[row['lean_deg'] for row in seen['found']]}")
-        for row in sorted(seen['found'], key=lambda row: not row['steep'])[:args.each]:
+        for row in [row for row in seen['found'] if row['steep']][:args.each] if steep else [row for row in seen['found'] if not row['steep']][:1]:
             name = f"{pile}-tilt{args.seed}-{row['target']}"
             path = args.out / 'states' / f'{name}.json'
             if path.exists():
@@ -224,6 +223,7 @@ def main():
                 break
     todo = [todo[k] for k in np.random.default_rng(args.seed).permutation(len(todo))][:args.count]
     print(len(todo), 'piles', flush=True)
+    todo = [(*job, steep) for steep in (True, False) for job in todo]  # Leans of 20 degrees and more are rarer: first those of every pile, then one piece each with less.
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for pile, said, seconds in pool.imap_unordered(check, todo, chunksize=1):
             print(pile, seconds, 's', said, flush=True)
