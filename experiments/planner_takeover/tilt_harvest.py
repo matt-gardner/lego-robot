@@ -85,7 +85,7 @@ def lists(results, out, tilts, population, earlier):
         turn, first = abs(seen.get('turn') or 0), seen.get('seen150')
         reason = ', '.join(row['named']) or ('in an earlier list' if key in earlier else '') or ('sight not measured' if 'error' in seen else '')
         reason = reason or ('no fitting grasp known' if row['no_grasp_known'] else '') or ('stands right already' if row['start_side'] < 5 and row['start_high'] < 5 and row['start_turn'] < 10 else '')
-        reason = reason or ('turns before the piece is seen' if turn >= 15 and (first is None or (seen.get('done150') or 0) > .5) else '') or ('over 4 of this piece' if tasks[row['pile'], row['target']] >= MOST else '')
+        reason = reason or ('piece never seen before the closing' if first is None else '') or ('turns before the piece is seen' if turn >= 15 and (seen.get('done150') or 0) > .5 else '') or ('over 4 of this piece' if tasks[row['pile'], row['target']] >= MOST else '')
         if reason:
             why[key] = reason
             continue

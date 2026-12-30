@@ -26,6 +26,7 @@ import down_scenes as down  # First: sets thread counts before numpy.
 import numpy as np
 from scipy.spatial import cKDTree
 
+import look_first_replan as looking
 import side_scenes as side
 import turn_data as turning
 from collect_trajectories import ROBOT
@@ -46,12 +47,35 @@ def answer(args, arm, trial, trajectory, job, name, more):
     kept = turning.SEEN, turning.INSIDE, turning.TIE, turning.OFF_LEAST
     turning.SEEN, turning.INSIDE, turning.TIE, turning.OFF_LEAST = 0, 0., -math.inf, math.inf  # The arm swings round, and the hand with it: turns seen from above mean nothing yet.
     try:
+        turning.grasp = look_first
         return ANSWER(args, arm, trial, trajectory, job, name, more)
     finally:
+        turning.grasp = GRASP
         turning.SEEN, turning.INSIDE, turning.TIE, turning.OFF_LEAST = kept
 
 
 turning.answer = answer
+GRASP = turning.grasp
+
+
+def look_first(arm, slot, moment, hand, make):
+    """In the place of ``turn_data.grasp`` for hands far off: look_first_replan.py's way, that turns the wrist only once the camera has the piece. Of 85 plain answers from there 42 had turned before."""
+    demo_recorder.ATTEMPT_LIMIT, tries, skip = min(turning.TRY_S, turning.LIMITED), [], []
+    for _ in range(3):
+        trial = slot.begin(moment)
+        demo = trial.demo
+        told, off = looking.told_point(f"{demo.target} {np.round(hand, 5).tolist()}", demo.scene, demo.target)
+        going = looking.LookFirst(trial, told, looking.Eye(demo.arm, demo.scene, demo.target))
+        report = going.run('as recorded', skip)
+        report.update(kind='look twice' if len(going.story['looks']) > 1 else 'look first', look=going.story, told_off_mm=off)
+        tries.append(report)
+        if report['success'] or report.get('no_plan'):
+            break
+        skip.append(np.asarray(report['grasp'], float))
+    demo_recorder.ATTEMPT_LIMIT = turning.PATIENT_S
+    if not tries[-1]['success']:  # Nothing free to look from, or half hidden (5 of 6): the plain way, which is kept if it turns little before the piece is seen.
+        return GRASP(arm, slot, moment, hand, make)
+    return tries, going
 
 
 def over(arm, scene, target, joints):
