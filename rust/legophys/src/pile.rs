@@ -3630,55 +3630,7 @@ fn advance_scene(
             // stop at the tolerance, short of the accuracy it had. Such groups keep all their sweeps unless
             // LEGOPHYS_GRIP_TOL says when they are settled.
             let tolerance = if plan.as_ref().is_some_and(|p| p.arm) { grip_tolerance() } else { 1e-6 };
-            // LEGOPHYS_GRIP_SWEEPS=N: the arm's own contacts are swept N times per sweep of the pile. A gram held
-            // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
-            // piece creeps out. Only these few rows need it.
-            let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
-            let ask = std::cell::Cell::new(crate::fast_rows::Ask::All);
-            let arm_impulses = std::cell::RefCell::new(Vec::new());
-            let rounds = crate::env_flag_usize("LEGOPHYS_GRIP_LOCAL").unwrap_or(1);
-            let mut touched = Vec::new();
-            if rounds > 1 {
-                touched = vec![false; bodies.len()];
-                r.mark_dynamic_contacts(&mut touched);
-            }
-            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled() });
-            // The arm's group directly, if it is large; then the sweeps are for the others.
-            let mut direct = direct::solve(bodies, solving, &mut rolling, r);
-            let per = if direct.is_some() && direct::sweeps_after() > 0 { direct = None; direct::sweeps_after() } else { per };
-            if let Some((held, rolled)) = &direct {
-                let mut others: Vec<Contact> = solving.iter().zip(held).filter(|(_, h)| !**h).map(|(c, _)| c.clone()).collect();
-                let mut turning: Vec<crate::rolling::Row> = rolling.iter().zip(rolled).filter(|(_, h)| !**h).map(|(r, _)| r.clone()).collect();
-                if !others.is_empty() {
-                    crate::solve_around(bodies, &mut others, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut turning, b, c), None);
-                }
-                let (mut others, mut turning) = (others.into_iter(), turning.into_iter());
-                solving.iter_mut().zip(held).filter(|(_, h)| !**h).for_each(|(c, _)| *c = others.next().unwrap());
-                rolling.iter_mut().zip(rolled).filter(|(_, h)| !**h).for_each(|(r, _)| *r = turning.next().unwrap());
-            }
-            if direct.is_none() { crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
-                match ask.get() {
-                    crate::fast_rows::Ask::All => {}
-                    crate::fast_rows::Ask::Add => {
-                        r.nudge(&arm_impulses.borrow(), b);
-                        return 0.;
-                    }
-                    what => {
-                        let change = if what == crate::fast_rows::Ask::Arm { r.sweep(b) } else { 0. };
-                        r.impulses(&mut arm_impulses.borrow_mut());
-                        return change;
-                    }
-                }
-                let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(&mut rolling, b, c) };
-                for _ in 0..grip_sweeps {
-                    let change = r.sweep(b);
-                    largest = largest.max(change);
-                    if change <= 1e-12 {
-                        break;
-                    }
-                }
-                largest
-            }, local); }
+            direct::solve_all(bodies, solving, &mut rolling, r, per, tolerance);
             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
             if let Some(mut p) = plan {
                 for (&ci, c) in p.open.iter().zip(open) {

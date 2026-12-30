@@ -382,13 +382,21 @@ impl Problem {
         self.rows
             .iter()
             .map(|r| {
+                let one = r.mu == 0. && r.law == Law::Contact;
                 let mut s = [if bias { r.bias } else { 0. }, 0., 0.];
                 for e in 0..r.nodes {
                     let x = &u[r.node[e]];
-                    for k in 0..3 {
-                        for j in 0..6 {
-                            s[k] = r.map[e][k][j].mul_add(x[j], s[k]);
-                        }
+                    let m = &r.map[e];
+                    // In two halves, so that they can go side by side.
+                    let part = |m: &[f64; 6]| {
+                        let a = m[0].mul_add(x[0], m[2].mul_add(x[2], m[4] * x[4]));
+                        let b = m[1].mul_add(x[1], m[3].mul_add(x[3], m[5] * x[5]));
+                        a + b
+                    };
+                    s[0] += part(&m[0]);
+                    if !one {
+                        s[1] += part(&m[1]);
+                        s[2] += part(&m[2]);
                     }
                 }
                 s
@@ -405,10 +413,14 @@ impl Problem {
             }
             for e in 0..r.nodes {
                 let to = &mut g[r.node[e]];
-                for k in 0..3 {
+                let m = &r.map[e];
+                if p[1] == 0. && p[2] == 0. {
                     for j in 0..6 {
-                        to[j] = r.map[e][k][j].mul_add(p[k], to[j]);
+                        to[j] = m[0][j].mul_add(p[0], to[j]);
                     }
+                } else {
+                    let old = *to;
+                    *to = std::array::from_fn(|j| m[0][j].mul_add(p[0], m[1][j].mul_add(p[1], m[2][j].mul_add(p[2], old[j]))));
                 }
             }
         }
@@ -513,6 +525,8 @@ impl Problem {
         }
         let mut h = vec![ZERO; order.blocks()];
         let (mut gap, mut count) = (f64::INFINITY, 0);
+        let (mut miss, mut lamb) = (vec![[0.; 3]; m], vec![[0.; 3]; m]);
+        let (mut scale, mut square) = (vec![[[0.; 3]; 3]; m], vec![[[0.; 3]; 3]; m]);
         for step in 0..=o.steps {
             gap = (0..m).map(|i| match kind[i] { 2 => dot(&x[i], &z[i]), 1 => x[i][0] * z[i][0], _ => 0. }).sum::<f64>() / cones;
             // Balls: impulse radius s / sqrt(s^2 + e^2), e shrinking with the gap.
@@ -558,8 +572,6 @@ impl Problem {
             for i in 0..n {
                 h[order.at(i, i).0] = self.mass[i];
             }
-            let mut miss = vec![[0.; 3]; m];
-            let (mut scale, mut square, mut lamb) = (vec![[[0.; 3]; 3]; m], vec![[[0.; 3]; 3]; m], vec![[0.; 3]; m]);
             for i in 0..m {
                 let mu = self.rows[i].mu;
                 match kind[i] {
@@ -577,25 +589,36 @@ impl Problem {
                         lamb[i] = app(&s, &z[i]);
                         square[i] = std::array::from_fn(|a| std::array::from_fn(|b| dot(&s[a], &s[b])));
                         let k = &square[i];
+                        // A contact that is all but open holds nothing.
+                        if k[0][0] < 1e-5 * weight[i][0] && k[1][1] + k[2][2] < 1e-5 * weight[i][1] {
+                            continue;
+                        }
                         add_full(&mut h, &self.rows[i], &places[i], &[[k[0][0] / (mu * mu), k[0][1] / mu, k[0][2] / mu], [k[1][0] / mu, k[1][1], k[1][2]], [k[2][0] / mu, k[2][1], k[2][2]]]);
                     }
                     1 => {
                         miss[i][0] = g[i][0] - z[i][0];
-                        add_one(&mut h, &self.rows[i], &places[i], x[i][0] / z[i][0]);
+                        square[i][0][0] = x[i][0] / z[i][0];
+                        if square[i][0][0] > 1e-5 * weight[i][0] {
+                            add_one(&mut h, &self.rows[i], &places[i], square[i][0][0]);
+                        }
                     }
                     _ => if matrix[i] != [0.; 4] { add(&mut h, &self.rows[i], &places[i], matrix[i]) },
                 }
             }
             order.factor(&mut h);
             // Steps for given right hand sides of the complementarity.
-            let direction = |c: &[T]| {
+            let direction = |c: Option<&[T]>| {
+                // W (lamb \ c); without c it is the pure step to zero, and that is -x.
+                let aim: Vec<T> = match c {
+                    None => x.iter().map(|x| [-x[0], -x[1], -x[2]]).collect(),
+                    Some(c) => (0..m).map(|i| match kind[i] { 2 => app(&scale[i], &div(&lamb[i], &c[i])), 1 => [c[i][0] / z[i][0], 0., 0.], _ => [0.; 3] }).collect(),
+                };
                 let push: Vec<T> = (0..m).map(|i| match kind[i] {
                     2 => {
-                        let t = app(&scale[i], &div(&lamb[i], &c[i]));
-                        let q = app(&square[i], &miss[i]);
+                        let (t, q) = (&aim[i], app(&square[i], &miss[i]));
                         [(t[0] - q[0]) / self.rows[i].mu, t[1] - q[1], t[2] - q[2]]
                     }
-                    1 => [(c[i][0] - x[i][0] * miss[i][0]) / z[i][0], 0., 0.],
+                    1 => [aim[i][0] - square[i][0][0] * miss[i][0], 0., 0.],
                     _ => [0.; 3],
                 }).collect();
                 let force = self.gather(&push);
@@ -606,25 +629,18 @@ impl Problem {
                 let dg = units(&self.speeds(&du, false));
                 let mut dx = vec![[0.; 3]; m];
                 let mut dz = vec![[0.; 3]; m];
+                let mut t = f64::INFINITY;
                 for i in 0..m {
                     match kind[i] {
                         2 => {
                             dz[i] = std::array::from_fn(|k| dg[i][k] + miss[i][k]);
-                            let (t, q) = (app(&scale[i], &div(&lamb[i], &c[i])), app(&square[i], &dz[i]));
-                            dx[i] = std::array::from_fn(|k| t[k] - q[k]);
+                            let q = app(&square[i], &dz[i]);
+                            dx[i] = std::array::from_fn(|k| aim[i][k] - q[k]);
+                            t = t.min(reach(&x[i], &dx[i])).min(reach(&z[i], &dz[i]));
                         }
                         1 => {
                             dz[i][0] = dg[i][0] + miss[i][0];
-                            dx[i][0] = (c[i][0] - x[i][0] * dz[i][0]) / z[i][0];
-                        }
-                        _ => {}
-                    }
-                }
-                let mut t = f64::INFINITY;
-                for i in 0..m {
-                    match kind[i] {
-                        2 => t = t.min(reach(&x[i], &dx[i])).min(reach(&z[i], &dz[i])),
-                        1 => {
+                            dx[i][0] = aim[i][0] - square[i][0][0] * dz[i][0];
                             if dx[i][0] < 0. { t = t.min(-x[i][0] / dx[i][0]); }
                             if dz[i][0] < 0. { t = t.min(-z[i][0] / dz[i][0]); }
                         }
@@ -634,20 +650,20 @@ impl Problem {
                 (du, dg, dx, dz, t)
             };
             let first: Vec<T> = (0..m).map(|i| match kind[i] { 2 => mul(&lamb[i], &lamb[i]).map(|v| -v), 1 => [-x[i][0] * z[i][0], 0., 0.], _ => [0.; 3] }).collect();
-            let (_, _, ax, az, t) = direction(&first);
+            let (_, _, ax, az, t) = direction(None);
             let sigma = (1. - t.min(1.)).powi(3);
             let second: Vec<T> = (0..m).map(|i| match kind[i] {
                 2 => {
                     // Mehrotra's correction in the scaled space: W^-1 dx = lamb \ c - W dz.
                     let wz = app(&scale[i], &az[i]);
-                    let wx: T = { let t = div(&lamb[i], &first[i]); std::array::from_fn(|k| t[k] - wz[k]) };
+                    let wx: T = std::array::from_fn(|k| -lamb[i][k] - wz[k]);
                     let q = mul(&wx, &wz);
                     [first[i][0] - q[0] + sigma * gap, first[i][1] - q[1], first[i][2] - q[2]]
                 }
                 1 => [first[i][0] - ax[i][0] * az[i][0] + sigma * gap, 0., 0.],
                 _ => [0.; 3],
             }).collect();
-            let (du, dg, dx, dz, t) = direction(&second);
+            let (du, dg, dx, dz, t) = direction(Some(&second));
             let t = (0.99 * t).min(1.);
             for i in 0..n {
                 (0..6).for_each(|k| u[i][k] += t * du[i][k]);
@@ -1053,19 +1069,27 @@ fn add_full(h: &mut [Six], r: &Row, at: &[(usize, bool); 3], w: &[[f64; 3]; 3]) 
             }
         }
     }
-    let mut put = |to: usize, left: &[[f64; 6]; 3], right: &[[f64; 6]; 3]| {
+    // Only what lies on or below the diagonal of these is read, in pairs of columns.
+    let mut half = |to: usize, left: &[[f64; 6]; 3], right: &[[f64; 6]; 3]| {
         let block = &mut h[to];
+        for i in 0..6 {
+            let (a, b, c) = (left[0][i], left[1][i], left[2][i]);
+            for j in 0..(i & !1) + 2 {
+                block[i][j] = a.mul_add(right[0][j], b.mul_add(right[1][j], c.mul_add(right[2][j], block[i][j])));
+            }
+        }
+    };
+    half(at[0].0, &r.map[0], &right[0]);
+    if r.nodes == 2 {
+        half(at[1].0, &r.map[1], &right[1]);
+        let (left, right) = if at[2].1 { (&r.map[1], &right[0]) } else { (&r.map[0], &right[1]) };
+        let block = &mut h[at[2].0];
         for i in 0..6 {
             let (a, b, c) = (left[0][i], left[1][i], left[2][i]);
             for j in 0..6 {
                 block[i][j] = a.mul_add(right[0][j], b.mul_add(right[1][j], c.mul_add(right[2][j], block[i][j])));
             }
         }
-    };
-    put(at[0].0, &r.map[0], &right[0]);
-    if r.nodes == 2 {
-        put(at[1].0, &r.map[1], &right[1]);
-        if at[2].1 { put(at[2].0, &r.map[1], &right[0]) } else { put(at[2].0, &r.map[0], &right[1]) }
     }
 }
 

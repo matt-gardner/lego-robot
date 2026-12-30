@@ -1,42 +1,30 @@
-//! The group of pieces that the arm touches, solved by Newton steps with a sparse factorisation (src/newton.rs) instead
-//! of sweeps. Only for groups of at least LEGOPHYS_NEWTON rows (unset: never), where sweeps are far from converged.
+//! The group of pieces that the arm touches, solved by interior point steps with a sparse factorisation (src/newton.rs)
+//! where sweeps do not settle it. Only for groups of at least LEGOPHYS_NEWTON rows (unset: never).
 use super::*;
-use crate::newton::{Inside, Law, Options, Problem, Row, Six, Symbolic};
+use crate::newton::{Inside, Law, Problem, Row, Six, Symbolic};
 use rapier3d::na::Matrix6;
-
-fn setting(name: &str, default: f64) -> f64 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
-}
 
 struct Settings {
     rows: usize,
-    stiff: f64,
-    passes: usize,
-    settled: f64,
-    /// Ordinary sweeps of everything afterwards, instead of those of the other groups.
+    /// Sweeps before, steps, and sweeps after.
+    first: usize,
+    steps: usize,
     sweeps: usize,
+    settled: f64,
     dump: Option<String>,
-}
-
-pub(crate) fn sweeps_after() -> usize {
-    settings().sweeps
 }
 
 fn settings() -> &'static Settings {
     static S: std::sync::OnceLock<Settings> = std::sync::OnceLock::new();
+    let setting = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
     S.get_or_init(|| Settings {
         rows: setting("LEGOPHYS_NEWTON", 0.) as usize,
-        stiff: setting("LEGOPHYS_NEWTON_STIFF", 10.),
-        passes: setting("LEGOPHYS_NEWTON_PASSES", 1.) as usize,
-        settled: setting("LEGOPHYS_NEWTON_SETTLED", 0.1),
-        sweeps: setting("LEGOPHYS_NEWTON_SWEEPS", 0.) as usize,
+        first: setting("LEGOPHYS_NEWTON_FIRST", 24.) as usize,
+        steps: setting("LEGOPHYS_NEWTON_STEPS", 15.) as usize,
+        sweeps: setting("LEGOPHYS_NEWTON_SWEEPS", 16.) as usize,
+        settled: setting("LEGOPHYS_NEWTON_SETTLED", 1e-3),
         dump: std::env::var("LEGOPHYS_NEWTON_DUMP").ok(),
     })
-}
-
-fn setting_once() -> usize {
-    static S: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *S.get_or_init(|| setting("LEGOPHYS_NEWTON_INSIDE", 0.) as usize)
 }
 
 fn six(m: &Matrix6<f64>) -> Six {
@@ -68,24 +56,98 @@ fn row(ends: [Option<(usize, [[f64; 6]; 3])>; 2], bias: f64, mu: f64, law: Law, 
     r
 }
 
-/// Solve the arm's group, if it is large enough: speeds, impulses of its contacts, of the arm and of its rolling rows.
-/// Returns which contacts and which rolling rows it held; the others are left to the sweeps.
-pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut [crate::rolling::Row], robot: &mut arm::coupled::Robot) -> Option<(Vec<bool>, Vec<bool>)> {
+/// The rows around the arm swept with everything else (LEGOPHYS_GRIP_SWEEPS, LEGOPHYS_GRIP_LOCAL); the last change.
+pub(crate) fn sweep(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut [crate::rolling::Row], r: &mut arm::coupled::Robot, limit: usize, tolerance: f64) -> f64 {
+    use crate::fast_rows::{Ask, Local};
+    // LEGOPHYS_GRIP_SWEEPS=N: the arm's own contacts are swept N times per sweep of the pile. A gram held
+    // between heavy jaws converges slowly; stopped early, the grip force jumps from tick to tick and the
+    // piece creeps out. Only these few rows need it.
+    let grip_sweeps = crate::env_flag_usize("LEGOPHYS_GRIP_SWEEPS").unwrap_or(1).max(1);
+    let ask = std::cell::Cell::new(Ask::All);
+    let arm_impulses = std::cell::RefCell::new(Vec::new());
+    let rounds = crate::env_flag_usize("LEGOPHYS_GRIP_LOCAL").unwrap_or(1);
+    let mut touched = Vec::new();
+    if rounds > 1 {
+        touched = vec![false; bodies.len()];
+        r.mark_dynamic_contacts(&mut touched);
+    }
+    let local = touched.contains(&true).then(|| Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled() });
+    crate::solve_around(bodies, contacts, limit, tolerance, true, |b, c| {
+        match ask.get() {
+            Ask::All => {}
+            Ask::Add => {
+                r.nudge(&arm_impulses.borrow(), b);
+                return 0.;
+            }
+            what => {
+                let change = if what == Ask::Arm { r.sweep(b) } else { 0. };
+                r.impulses(&mut arm_impulses.borrow_mut());
+                return change;
+            }
+        }
+        let mut largest = if rolling.is_empty() { 0. } else { crate::rolling::sweep(rolling, b, c) };
+        for _ in 0..grip_sweeps {
+            let change = r.sweep(b);
+            largest = largest.max(change);
+            if change <= 1e-12 {
+                break;
+            }
+        }
+        largest
+    }, local)
+}
+
+/// Solve everything: by sweeps, unless the arm's group is large and a first few sweeps do not settle it. Then that
+/// group is solved directly from where they came to, and a few more sweeps set each contact right.
+pub(crate) fn solve_all(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut [crate::rolling::Row], robot: &mut arm::coupled::Robot, limit: usize, tolerance: f64) {
+    let o = settings();
+    let Some(inside) = group(bodies, contacts, robot) else {
+        sweep(bodies, contacts, rolling, robot, limit, tolerance);
+        return;
+    };
+    let parts = |x: &[[usize; 2]]| -> Vec<bool> { x.iter().map(|p| p.iter().any(|&b| inside[b])).collect() };
+    let mine = parts(&contacts.iter().map(|c| c.pair).collect::<Vec<_>>());
+    let rolls = parts(&rolling.iter().map(|r| r.pair).collect::<Vec<_>>());
+    let pick = |want: bool| -> Vec<Contact> { contacts.iter().zip(&mine).filter(|(_, m)| **m == want).map(|(c, _)| c.clone()).collect() };
+    let pick_rolls = |want: bool| -> Vec<crate::rolling::Row> { rolling.iter().zip(&rolls).filter(|(_, m)| **m == want).map(|(r, _)| r.clone()).collect() };
+    let (mut held, mut others) = (pick(true), pick(false));
+    let (mut held_rolls, mut other_rolls) = (pick_rolls(true), pick_rolls(false));
+    // Every call takes the mask of what the sticking solver must leave alone.
+    let mask = crate::STICK_EXCLUDE.with(|e| e.borrow().clone());
+    let masked = || crate::STICK_EXCLUDE.with(|e| *e.borrow_mut() = mask.clone());
+    if !others.is_empty() {
+        crate::solve_around(bodies, &mut others, limit, tolerance, true, |b, c| crate::rolling::sweep(&mut other_rolls, b, c), None);
+    }
+    masked();
+    let mut change = sweep(bodies, &mut held, &mut held_rolls, robot, o.first.min(limit), tolerance);
+    if change > tolerance {
+        let solved = solve(bodies, &mut held, &mut held_rolls, robot).is_some();
+        // The speeds are without the contacts' impulses now, which a solve puts in itself.
+        masked();
+        change = sweep(bodies, &mut held, &mut held_rolls, robot, if solved { o.sweeps } else { limit.saturating_sub(o.first).max(1) }, tolerance);
+    }
+    let _ = change;
+    let (mut held, mut others) = (held.into_iter(), others.into_iter());
+    contacts.iter_mut().zip(&mine).for_each(|(c, m)| *c = if *m { held.next() } else { others.next() }.unwrap());
+    let (mut held, mut others) = (held_rolls.into_iter(), other_rolls.into_iter());
+    rolling.iter_mut().zip(&rolls).for_each(|(r, m)| *r = if *m { held.next() } else { others.next() }.unwrap());
+}
+
+/// The bodies that contacts join with the arm, if these contacts are enough for a direct solve.
+fn group(bodies: &[Body], contacts: &[Contact], robot: &arm::coupled::Robot) -> Option<Vec<bool>> {
     let o = settings();
     if o.rows == 0 || contacts.len() < o.rows {
         return None;
     }
-    let n = bodies.len();
     let fixed: Vec<bool> = bodies.iter().map(|b| b.inverse_mass == 0.).collect();
-    let (dq, inverse, touches) = robot.direct();
-    let mut inside = vec![false; n];
-    touches.iter().filter(|t| !fixed[t.body]).for_each(|t| inside[t.body] = true);
+    let mut inside = vec![false; bodies.len()];
+    robot.mark_dynamic_contacts(&mut inside);
     if !inside.contains(&true) {
         return None;
     }
     loop {
         let mut grew = false;
-        for c in contacts.iter() {
+        for c in contacts {
             let [a, b] = c.pair;
             if !fixed[a] && !fixed[b] && inside[a] != inside[b] {
                 inside[a] = true;
@@ -97,9 +159,19 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut
             break;
         }
     }
-    let mine: Vec<bool> = contacts.iter().map(|c| c.pair.iter().any(|&b| inside[b])).collect();
-    if mine.iter().filter(|m| **m).count() < o.rows {
-        return None;
+    (contacts.iter().filter(|c| c.pair.iter().any(|&b| inside[b])).count() >= o.rows).then_some(inside)
+}
+
+/// Solve one group with the arm directly, from speeds that all impulses are part of. Leaves the speeds without the
+/// contacts' impulses, also where it gives up (None).
+fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut [crate::rolling::Row], robot: &mut arm::coupled::Robot) -> Option<()> {
+    let o = settings();
+    let n = bodies.len();
+    let (dq, inverse, touches) = robot.direct();
+    let mut inside = vec![false; n];
+    contacts.iter().flat_map(|c| c.pair).for_each(|b| inside[b] = bodies[b].inverse_mass != 0.);
+    for c in contacts.iter() {
+        c.apply(bodies, -c.impulse);
     }
     let mut node = vec![usize::MAX; n];
     let mut p = Problem { inverse: Vec::new(), mass: Vec::new(), free: Vec::new(), rows: Vec::new() };
@@ -121,7 +193,6 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut
     p.mass.push(six(&inverse.try_inverse()?));
     p.free.push(dq.into());
     let end = |b: usize, map: [[f64; 6]; 3]| (node[b] != usize::MAX).then_some((node[b], map));
-    // The arm's rows first: their impulses are in the speeds already.
     let mut places = Vec::new();
     for t in &touches {
         let f = frame(&t.normal);
@@ -134,52 +205,33 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut
         }
         places.push(of);
     }
+    let first_rolling = p.rows.len();
+    for r in rolling.iter() {
+        let f = frame(&r.normal);
+        let turn = |sign: f64| [V::zeros(), f[1], f[2]].map(|f| [0., 0., 0., sign * f.x, sign * f.y, sign * f.z]);
+        p.rows.push(row([end(r.pair[0], turn(-1.)), end(r.pair[1], turn(1.))], 0., r.bound, Law::Rolling, f.map(|f| f.dot(&r.impulse))));
+    }
+    // What these put into the speeds comes out again.
     let own: Vec<[f64; 3]> = p.rows.iter().map(|r| r.impulse).collect();
     let with = p.result(&own);
     for (free, with) in p.free.iter_mut().zip(&with) {
         *free = std::array::from_fn(|k| 2. * free[k] - with[k]);
     }
     let first_contact = p.rows.len();
-    for (c, _) in contacts.iter_mut().zip(&mine).filter(|(_, m)| **m) {
-        if let Some(w) = c.warm.take() {
-            c.impulse = w;
-        }
+    for c in contacts.iter() {
         let f = frame(&c.normal);
         let [a, b] = c.pair;
         p.rows.push(row([end(a, point(&f, &c.arms[0], -1.)), end(b, point(&f, &c.arms[1], 1.))], c.bias, if c.bias > 0. { 0. } else { c.friction }, Law::Contact, f.map(|f| f.dot(&c.impulse))));
     }
-    let first_rolling = p.rows.len();
-    let rolls: Vec<bool> = rolling.iter().map(|r| r.pair.iter().any(|&b| inside[b])).collect();
-    for (r, _) in rolling.iter().zip(&rolls).filter(|(_, m)| **m) {
-        let f = frame(&r.normal);
-        let turn = |sign: f64| [V::zeros(), f[1], f[2]].map(|f| [0., 0., 0., sign * f.x, sign * f.y, sign * f.z]);
-        p.rows.push(row([end(r.pair[0], turn(-1.)), end(r.pair[1], turn(1.))], 0., r.bound, Law::Rolling, f.map(|f| f.dot(&r.impulse))));
-    }
     if let Some(folder) = &o.dump {
         dump(&p, folder);
     }
-    let options = Options { stiff: o.stiff, steps: 30, settled: o.settled, passes: o.passes, freeze: false, heavy: 0., give: setting("LEGOPHYS_NEWTON_GIVE", 0.) };
     let order = Symbolic::new(p.free.len(), &p.joined());
-    let inside_steps = setting_once();
-    let impulses = if inside_steps > 0 {
-        let start = Inside { steps: inside_steps, gap: o.settled * 1e-2, start: 1., speed: 10. };
-        let (impulses, _, gap) = p.interior(&start, &order);
-        crate::narrow_profile::direct(gap.is_finite());
-        if !gap.is_finite() {
-            return None;
-        }
-        impulses
-    } else {
-        p.answer(&options, &order)?
-    };
-    let mut impulses_in = Vec::new();
-    if o.sweeps > 0 {
-        // Sweeps follow, and they put the pile's impulses in first.
-        impulses_in = impulses.clone();
-        impulses_in[first_contact..first_rolling].iter_mut().for_each(|x| *x = [0.; 3]);
-    }
-    let u = p.result(if o.sweeps > 0 { &impulses_in } else { &impulses });
-    if !u.iter().flatten().all(|x| x.is_finite()) {
+    let (impulses, _, gap) = p.interior(&Inside { steps: o.steps, gap: o.settled, start: 1., speed: 10. }, &order);
+    let u = p.result(&impulses[..first_contact].iter().copied().chain(contacts.iter().map(|_| [0.; 3])).collect::<Vec<_>>());
+    let good = gap.is_finite() && u.iter().chain([&[0.; 6]]).flatten().chain(impulses.iter().flatten()).all(|x| x.is_finite());
+    crate::narrow_profile::direct(good);
+    if !good {
         return None;
     }
     let world = |n: &V, x: &[f64; 3]| {
@@ -191,15 +243,9 @@ pub(crate) fn solve(bodies: &mut [Body], contacts: &mut [Contact], rolling: &mut
         bodies[b].spin = V::new(u[3], u[4], u[5]);
     }
     robot.take_direct(u[joints].into(), touches.iter().zip(&places).map(|(t, &i)| (world(&t.normal, &impulses[i]), if t.turns.is_some() { world(&t.normal, &impulses[i + 1]) } else { V::zeros() })));
-    let mut next = impulses[first_contact..first_rolling].iter();
-    for (c, _) in contacts.iter_mut().zip(&mine).filter(|(_, m)| **m) {
-        c.impulse = world(&c.normal, next.next().unwrap());
-    }
-    let mut next = impulses[first_rolling..].iter();
-    for (r, _) in rolling.iter_mut().zip(&rolls).filter(|(_, m)| **m) {
-        r.impulse = world(&r.normal, next.next().unwrap());
-    }
-    Some((mine, rolls))
+    rolling.iter_mut().zip(&impulses[first_rolling..]).for_each(|(r, x)| r.impulse = world(&r.normal, x));
+    contacts.iter_mut().zip(&impulses[first_contact..]).for_each(|(c, x)| c.impulse = world(&c.normal, x));
+    Some(())
 }
 
 /// For bench/newton: one text file per problem.
