@@ -689,6 +689,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
     }
 }
 mod direct;
+mod fast_contacts;
 mod rest;
 mod sleep;
 mod still;
@@ -2748,6 +2749,9 @@ fn advance_scene(
     robot: Option<(&mut arm::coupled::Robot, f64)>,
 ) -> f32 {
     let mut robot = robot;
+    if let Some((r, _)) = &robot {
+        fast_contacts::shadow(geometry, poses, r);
+    }
     use crate::narrow_profile as np_;
     let _step_span = np_::Span::new(np_::STEP_TOTAL);
     let bounds_span = np_::Span::new(np_::BOUNDS);

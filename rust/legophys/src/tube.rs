@@ -210,6 +210,10 @@ fn trig2_roots(k: &[f64; 5]) -> impl Iterator<Item = f64> {
     let found = crate::poly_roots::roots(&c);
     (0..found.len()).map(move |i| 2. * found[i].atan()).chain([std::f64::consts::PI])
 }
+thread_local! {
+    /// The real-time step's searches (pile/fast_contacts.rs): micrometres are enough.
+    pub(crate) static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 // `tilted` runs the global branch-and-bound only for a cylinder partner (a stud
 // entering the bore, where narrow wall basins hide between coarse caps);
@@ -264,7 +268,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
 /// returned. LEGOPHYS_NO_TILTED_MEMO=1 disables it. Off in unit tests
 /// (switches are read live there) unless a test forces it via MEMO_FORCE.
 fn tilted_memo(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
-    if (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
+    if QUICK.with(|q| q.get()) || (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
         return tilted_block(t,other,pose,margin);
     }
     type Key=([u32;10],u64,usize,bool);
@@ -1151,10 +1155,16 @@ impl Tube {
             bore,
         };
         let coarse = std::f32::consts::TAU / 12.;
+        let quick = QUICK.with(|q| q.get());
         let at = |cap: &mut Cap, a: f32, step: f32| {
             TILTED_CALLS.with(|t| { let (n, s) = t.get(); t.set((n, s + 1)); });
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
-            contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
+            let reach = prediction + bore * (1. - (step * 0.5).cos());
+            // All of this cap lies beyond the bore along its axis: a partner that ends before it is out of reach.
+            if quick && (pose * other.local_support_point(&pose.inverse_transform_vector(&cap.axis))).coords.dot(&cap.axis) < bore - reach {
+                return None;
+            }
+            contact_support_map_support_map(pose, &*cap, other, reach)
         };
         if crate::env_flag!("LEGOPHYS_TILTED_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START")
             && BNB_PARTNER.with(|b| b.get()) {
@@ -1201,7 +1211,8 @@ impl Tube {
             let mut local = c0;
             let mut angle = a0;
             let mut step = coarse / (1u32 << skip) as f32;
-            for _pass in (1 + skip)..9 {
+            // Quick: down to a degree, which leaves less than a micrometre of a stud's wall.
+            for _pass in (1 + skip)..if quick { 6 } else { 9 } {
                 let witness = local.as_ref().unwrap();
                 // Refine to the last pass unless the witness is exact (a flat
                 // end). Stopping at the first in-band witness made the depth

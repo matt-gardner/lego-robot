@@ -55,6 +55,24 @@ pub(crate) fn manifolds<D: Default + Clone, C: Default + Copy>(
     }
 }
 
+/// Two convex shapes: fills the given empty manifold, or leaves it empty without any answer.
+pub(crate) fn convex<D: Default + Clone, C: Default + Copy>(
+    dispatcher: &impl PersistentQueryDispatcher<D, C>,
+    relative: &Isometry3<f32>,
+    one: &dyn Shape,
+    two: &dyn Shape,
+    prediction: f32,
+    manifold: &mut ContactManifold<D, C>,
+) {
+    let answer = first(relative, |r, _| {
+        manifold.points.clear();
+        dispatcher.contact_manifold_convex_convex(r, one, two, None, None, prediction, manifold).unwrap()
+    });
+    if answer.is_none() {
+        manifold.points.clear();
+    }
+}
+
 /// `query::contact`; None as well if the shapes are not supported.
 pub(crate) fn contact(at: &Isometry3<f32>, one: &dyn Shape, other: &Isometry3<f32>, two: &dyn Shape, prediction: f32) -> Option<Contact> {
     first(other, |other, _| query::contact(at, one, other, two, prediction).ok().flatten()).flatten()

@@ -306,6 +306,12 @@ impl Robot {
     pub fn frames(&self) -> [Pose; 6] {
         self.frames_at(self.q.into())
     }
+    pub(crate) fn link_shapes(&self) -> &[SharedShape] {
+        &self.shapes
+    }
+    pub(crate) fn link_friction(&self, link: usize) -> f64 {
+        self.model.contact_friction(link)
+    }
     /// Link frames (mm) at an arbitrary joint vector; pure, no state change.
     pub fn frames_at(&self, q: [f64; 6]) -> [Pose; 6] {
         self.model.frames(q).map(|mut p| {

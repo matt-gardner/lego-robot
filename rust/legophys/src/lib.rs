@@ -18,6 +18,7 @@ pub(crate) mod seam;
 mod contact_checks;
 mod narrow_profile;
 mod guarded;
+mod fast_touch;
 mod poly_roots;
 #[cfg_attr(not(feature = "python"), allow(dead_code))]
 mod impulse_ledger;
