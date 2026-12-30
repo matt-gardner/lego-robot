@@ -79,8 +79,6 @@ pub(crate) struct Local<'a> {
     pub settled: f64,
     /// Bodies of the groups the arm touches, for momentum over the sweeps (LEGOPHYS_GRIP_WIDE, `wide`).
     pub group: Option<&'a [bool]>,
-    /// Whether the arm holds a piece between two of its contacts: then rounds follow each sweep there as well.
-    pub pinched: bool,
     pub kept: &'a std::cell::RefCell<Kept>,
 }
 
@@ -420,7 +418,6 @@ fn wide(
     let group = l.group.unwrap_or(&[]);
     let mut u: Vec<Speed> = b.iter().map(take).collect();
     let moving: Vec<usize> = (0..b.len()).filter(|&i| group[i]).collect();
-    let mut around = l.pinched.then(|| Around::new(rows, &b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia == M::zeros()).collect::<Vec<_>>(), l));
     let ours: Vec<bool> = rows.iter().map(|r| r.pair.iter().any(|&k| group[k as usize])).collect();
     // Rows that are not touching and carry nothing are half of all; most sweeps leave them out.
     let all: Vec<u32> = (0..rows.len() as u32).collect();
@@ -448,9 +445,6 @@ fn wide(
         }
         for &i in some {
             residual = residual.max(rows[i as usize].update(&mut u));
-        }
-        if let Some(around) = &mut around {
-            around.settle(b, rows, &mut u, extra, l);
         }
         if done == limit {
             break;
@@ -656,7 +650,7 @@ mod tests {
             0.
         };
         if momentum {
-            let l = Local { touched: &touched, ask: &ask, arm: &arm, rounds: 64, settled: 1e-2, group: Some(&group), pinched: false, kept: &kept };
+            let l = Local { touched: &touched, ask: &ask, arm: &arm, rounds: 64, settled: 1e-2, group: Some(&group), kept: &kept };
             solve_groups(&mut b, &mut c, limit, 0., &mut extra, &l);
         } else {
             crate::solve_with(&mut b, &mut c, limit, 0., true, |_, _| 0.);

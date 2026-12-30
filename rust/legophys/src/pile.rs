@@ -2438,7 +2438,7 @@ fn grip_tolerance() -> f64 {
 /// arm even if nothing presses back from the other side.
 const LIGHT: f64 = arm::coupled::BRICK_KG / 1.5e-3;
 
-/// LEGOPHYS_GRIP_WIDE=N: while the arm touches a piece, up to N sweeps per substep with momentum over its whole group.
+/// LEGOPHYS_GRIP_WIDE=N: while the arm touches pieces but holds none, up to N sweeps per substep with momentum over its whole group.
 fn grip_wide() -> Option<usize> {
     crate::env_flag_usize("LEGOPHYS_GRIP_WIDE").filter(|&n| n > 0)
 }
@@ -3707,9 +3707,11 @@ fn advance_scene(
                 touched = vec![false; bodies.len()];
                 r.mark_dynamic_contacts(&mut touched);
             }
+            // A gripped piece needs its forces far better settled than momentum leaves them: held that way it now and then
+            // lost touch with a jaw by a hair. Grips and pushed light pieces keep the 128 sweeps with rounds around the arm.
             let pinched = rounds > 1 && (r.pinches() || (1..bodies.len()).any(|i| touched[i] && bodies[i].inverse_mass > LIGHT));
             let (mut group, mut per) = (None, per);
-            if let Some(limit) = wide.filter(|_| touched.contains(&true)) {
+            if let Some(limit) = wide.filter(|_| touched.contains(&true) && !pinched) {
                 group = Some(connected(bodies, solving, &touched));
                 per = limit;
                 if let Some(p) = plan.as_ref().filter(|p| p.open != kept_for) {
@@ -3717,7 +3719,7 @@ fn advance_scene(
                     kept_for.clone_from(&p.open);
                 }
             }
-            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled(), group: group.as_deref(), kept: &kept_rows, pinched });
+            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled(), group: group.as_deref(), kept: &kept_rows });
             let problem = problem_dump::wanted(r, bodies.len())
                 .map(|i| (i, problem_dump::state(bodies, solving, r, crate::rolling::listed(&rolling))));
             crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
