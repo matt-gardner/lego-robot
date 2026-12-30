@@ -171,6 +171,15 @@ def test_the_model_may_be_silent_for_long_only_while_it_learns():
     assert worker.state()['usable']
 
 
+def test_the_choices_say_which_model_they_are_now():
+    worker = Worker()
+    worker.tell(dict(state='ready', models=dict(rl=dict(note='night-1, step 750'), best=dict(note='round 7'), other=dict(note='x'))))
+    worker.tell(dict(state='busy'))  # Saying nothing about them changes nothing.
+    assert worker.state()['models'] == dict(rl='Newest, hardly tested (night-1, step 750)', best='Best tested (round 7)')
+    worker.tell(dict(state='ready', models=dict(rl=dict(note='night-1, step 900'))))
+    assert '900' in worker.state()['models']['rl']
+
+
 def test_a_newer_job_replaces_one_that_waits_and_old_answers_are_ignored():
     worker, got = Worker(), []
     first = threading.Thread(target=lambda: got.append(worker.ask(dict(kind='look'), {}, lambda: True)))

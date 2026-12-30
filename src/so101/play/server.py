@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 import numpy as np
 
 PAGE = Path(__file__).with_name('page')
-MODELS = dict(best=dict(name='Best tested', note='turn-mix-6'), rl=dict(name='Newest, early and untested', note='rl-sft-1'))
+MODELS = dict(rl='Newest, hardly tested', best='Best tested')  # Which weights these are now, the model's side says: Worker.notes.
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png'}
 AWAY = 45.  # Seconds without a word from the model's side after which it counts as absent. It asks every 20.
 SILENCE = dict(waiting=1200., loading=90., busy=90.)  # The same after it said this: training goes first, or it has its hands full.
@@ -123,6 +123,7 @@ class Worker:
         self.clock, self.condition = clock, threading.Condition()
         self.job = self.answer = None
         self.seen, self.told, self.used = -1e9, dict(state='off'), clock()
+        self.notes = {}  # What each choice of MODELS stands for at the moment, such as 'night-1, step 750'.
 
     def ask(self, info, arrays, going):
         """Offer a job and wait for its answer, None once ``going()`` is false. A newer job replaces one that waits.
@@ -171,6 +172,8 @@ class Worker:
     def tell(self, told):
         with self.condition:
             self.seen, self.told = self.clock(), {key: str(told[key])[:300] for key in ('state', 'text', 'until', 'model') if told.get(key)}
+            if isinstance(models := told.get('models'), dict):
+                self.notes = {key: str(models[key]['note'])[:80] for key in MODELS if isinstance(models.get(key), dict) and models[key].get('note')}
             self.condition.notify_all()
 
     def state(self):
@@ -183,7 +186,8 @@ class Worker:
                     loading='The model is loading. This takes up to a minute.', ready='The model is ready.', busy='The model is working.',
                     waiting='The model is learning right now. Its answer can take some minutes; the robot simply waits.',
                     gallery=f"The graphics processor is busy with the Gallery or a test{f' until about {until}' if until else ''}, so the model cannot run now. Everything else works.").get(state)
-        return dict(state=state, text=text or self.told.get('text', ''), usable=state not in ('away', 'gallery'))
+        return dict(state=state, text=text or self.told.get('text', ''), usable=state not in ('away', 'gallery'),
+                    models={key: f'{name} ({self.notes[key]})' if key in self.notes else name for key, name in MODELS.items()})
 
 
 # --- the table and what happens on it -------------------------------------------------------------------------------
@@ -210,7 +214,7 @@ class Play:
         self.record = self.state = self.facts = self.runner = None
         self.stopping, self.pictures, self.meshes = False, {}, {}
         self.newest = None  # The latest picture, for a page that opens later; none once another pile is there.
-        self.chosen = dict(command='grasp', target=None, goal=None, model='best')
+        self.chosen = dict(command='grasp', target=None, goal=None, model='rl')
         self.looks, self.looking = 0, threading.Lock()
 
     # events
@@ -237,7 +241,7 @@ class Play:
         if self.facts is None:
             self.facts = self.physics('facts')
         with self.condition:
-            return dict(life=self.life, count=self.count, facts=self.facts, models=MODELS, scene=self.scene(), state=self.state, chosen=self.chosen, picture=self.newest, worker=self.worker.state())
+            return dict(life=self.life, count=self.count, facts=self.facts, scene=self.scene(), state=self.state, chosen=self.chosen, picture=self.newest, worker=self.worker.state())
 
     def scene(self):
         record = self.record
@@ -489,7 +493,7 @@ class Play:
             for kind, content in self.pictures.get(picture['name'], {}).items():
                 (folder / f"{picture['name']}.{kind}").write_bytes(content)
         (folder / 'play.json').write_text(json.dumps(dict(
-            play=play, at=time.time(), pile=self.record['pile'], recording=self.record['recording'], colors=self.record['colors'], model=model, ended=ended, pictures=pictures,
+            play=play, at=time.time(), pile=self.record['pile'], recording=self.record['recording'], colors=self.record['colors'], model=model, weights=self.worker.told.get('model'), ended=ended, pictures=pictures,
             first=self._first(motion, ended), seconds=dict(thinking=[round(a, 3) for a, _ in timing], physics=[round(b, 3) for _, b in timing]))))
         folder.rename(self.store / play)
         for old in sorted(path for path in self.store.iterdir() if path.name[0] != '.')[:-KEPT_PLAYS]:
@@ -503,7 +507,7 @@ class Play:
         rows = []
         for path in sorted(self.store.glob('*/play.json'), reverse=True)[:60]:
             doc = json.loads(path.read_bytes())
-            rows.append(dict(play=doc['play'], at=doc['at'], pile=doc['pile'], model=doc['model'], command=doc['ended']['command'], success=doc['ended']['success'], reason=doc['ended']['reason']))
+            rows.append(dict(play=doc['play'], at=doc['at'], pile=doc['pile'], model=doc['model'], weights=doc.get('weights'), command=doc['ended']['command'], success=doc['ended']['success'], reason=doc['ended']['reason']))
         return rows
 
     def replay(self, play):

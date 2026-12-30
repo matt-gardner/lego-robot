@@ -13,7 +13,7 @@ const needsSpot = () => chosen.command === "place" || chosen.command === "push";
 // The catalog's names tell which picture was printed on a piece, which nobody can see here.
 const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/(\d) +x +(?=\d)/g, "$1 × ").replace(/^[~=_]+/, "");
 
-let all, chosen = {command: "grasp", target: null, goal: null, model: "best"}, scene = null, state = null, worker = {state: "off", text: "", usable: true};
+let all, chosen = {command: "grasp", target: null, goal: null, model: "rl"}, scene = null, state = null, worker = {state: "off", text: "", usable: true};
 let picking = "piece", running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false;
 // The motion on show: `frames` of {t, arm, bodies}, the moment `at`, and whether it is live, playing or paused.
 let film = null, watched = null;
@@ -357,7 +357,7 @@ async function listPlays() {
   $("plays").replaceChildren(...rows.map(row => {
     const item = document.createElement("li"), button = document.createElement("button");
     const cells = [["span", `${row.command[0].toUpperCase()}${row.command.slice(1)}, pile ${Number(row.pile.slice(5))}`], ["span", row.success ? "success" : "failed", row.success ? "good" : "bad"],
-      ["small", `${new Date(row.at * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"})} · ${row.model === "best" ? "best tested model" : "newest model"}`]];
+      ["small", `${new Date(row.at * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"})} · ${row.weights ? row.weights.replace("/training/averaged", "").replace("/weights-", ", step ").replace("-mean", "") : row.model === "best" ? "best tested model" : "newest model"}`]];
     button.append(...cells.map(([tag, text, kind]) => Object.assign(document.createElement(tag), {textContent: text, className: kind ?? ""})));
     button.classList.toggle("now", film?.play === row.play);
     button.onclick = () => watch(row.play);
@@ -440,7 +440,11 @@ function show() {
   if (!byHand || busy || old) view.setHandle(null);
   else if (!view.gizmo.object && state) view.setHandle(state.hand);
 
-  if ($("model").children.length === 0) for (const [key, model] of Object.entries(all.models)) $("model").append(new Option(`${model.name} (${model.note})`, key));
+  for (const [key, text] of Object.entries(worker.models ?? {})) {  // The newest model changes while the page is open.
+    const option = [...$("model").options].find(option => option.value === key);
+    if (!option) $("model").append(new Option(text, key));
+    else if (option.text !== text) option.text = text;
+  }
   $("model").value = chosen.model;
   $("worker").dataset.state = worker.state;
   $("worker").lastElementChild.textContent = worker.text;
