@@ -79,6 +79,8 @@ pub(crate) struct Local<'a> {
     pub settled: f64,
     /// Bodies of the groups the arm touches, for momentum over the sweeps (LEGOPHYS_GRIP_WIDE, `wide`).
     pub group: Option<&'a [bool]>,
+    /// Whether the arm holds a piece between two of its contacts: then rounds follow each sweep there as well.
+    pub pinched: bool,
     pub kept: &'a std::cell::RefCell<Kept>,
 }
 
@@ -295,6 +297,101 @@ fn independent(contacts: &[Contact], fixed: &[bool]) -> Vec<u32> {
     order
 }
 
+/// The rounds around the arm: its contacts and all contacts of the pieces it touches.
+struct Around {
+    near: Vec<usize>,
+    touched: Vec<usize>,
+    /// The moving bodies of the near rows; what the direction of these rows does to their speeds, per body; and their
+    /// speeds before a round.
+    bodies: Vec<usize>,
+    way: Vec<Speed>,
+    before: Vec<Speed>,
+    going: Momentum,
+    now: Vec<V>,
+    gone: Vec<(usize, V)>,
+}
+
+impl Around {
+    fn new(rows: &[Row], fixed: &[bool], l: &Local) -> Around {
+        let mut near: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].pair.iter().any(|&k| l.touched[k as usize])).collect();
+        near.sort_by_key(|&i| rows[i].contact);
+        let mut bodies: Vec<usize> = near.iter().flat_map(|&i| rows[i].pair).map(|i| i as usize).filter(|&i| !fixed[i]).collect();
+        bodies.sort_unstable();
+        bodies.dedup();
+        Around {
+            touched: (0..l.touched.len()).filter(|&i| l.touched[i]).collect(),
+            way: vec![Speed::ZERO; if near.is_empty() { 0 } else { fixed.len() }],
+            before: vec![Speed::ZERO; bodies.len()],
+            near,
+            bodies,
+            going: Momentum::default(),
+            now: Vec::new(),
+            gone: Vec::new(),
+        }
+    }
+
+    /// Rounds until they settle, or bring no progress, or reach their number.
+    fn settle(&mut self, b: &mut [Body], rows: &mut [Row], u: &mut [Speed], extra: &mut impl FnMut(&mut [Body], &[Contact]) -> f64, l: &Local) {
+        let Around { near, touched, bodies, way, before, going, now, gone } = self;
+        let mut ask = |what: Ask, b: &mut [Body], u: &mut [Speed]| {
+            l.ask.set(what);
+            touched.iter().for_each(|&i| put(&mut b[i], &u[i]));
+            let change = extra(b, &[]);
+            touched.iter().for_each(|&i| u[i] = take(&b[i]));
+            change
+        };
+        let gather = |rows: &[Row], now: &mut Vec<V>| {
+            now.clear();
+            now.extend_from_slice(&l.arm.borrow());
+            now.extend(near.iter().map(|&i| V::new(rows[i].load, rows[i].along[0], rows[i].along[1])));
+        };
+        ask(Ask::Report, b, u);
+        gather(rows, &mut going.from);
+        going.along.clear();
+        going.along.resize(going.from.len(), V::zeros());
+        going.size = 0.;
+        bodies.iter().for_each(|&i| way[i] = Speed::ZERO);
+        let (mut best, mut since) = (f64::INFINITY, 0);
+        for round in 1..l.rounds {
+            let mut change = ask(Ask::Arm, b, u);
+            before.iter_mut().zip(bodies.iter()).for_each(|(x, &i)| *x = u[i]);
+            for &i in near.iter() {
+                change = change.max(rows[i].update(u));
+            }
+            // Between two laws (stick or slip) the rounds can go in circles; more of them would not help.
+            since = if change < 0.5 * best { 0 } else { since + 1 };
+            best = best.min(change);
+            if change <= l.settled * l.settled || since == STUCK || round + 1 == l.rounds {
+                break;
+            }
+            gather(rows, now);
+            let arm = now.len() - near.len();
+            // Speeds follow impulses linearly: what this round did to them is what its steps do.
+            before.iter_mut().zip(bodies.iter()).for_each(|(x, &i)| *x = u[i].less(x));
+            let keep = going.after(now, |i, by| {
+                if i >= arm {
+                    gone.push((i - arm, by));
+                }
+            });
+            bodies.iter().for_each(|&i| way[i].mix(keep, &Speed::ZERO));
+            for (i, by) in gone.drain(..) {
+                rows[near[i]].push(-by.x, [-by.y, -by.z], way);
+            }
+            if keep > 0. {
+                l.arm.borrow_mut().copy_from_slice(&going.along[..arm]);
+                ask(Ask::Add, b, u);
+                for (&i, by) in near.iter().zip(&going.along[arm..]) {
+                    rows[i].nudge(by);
+                }
+                bodies.iter().for_each(|&i| u[i].mix(1., &way[i]));
+            }
+            before.iter().zip(bodies.iter()).for_each(|(x, &i)| way[i].mix(1., x));
+            going.include(now);
+        }
+        l.ask.set(Ask::All);
+    }
+}
+
 /// The last sweeps of `wide` go without momentum, so that what is left of it settles.
 const CALM: usize = 3;
 /// Largest share of the last step that is taken once more. Beyond it, contacts that open and close make it overshoot.
@@ -321,6 +418,7 @@ fn wide(
     let group = l.group.unwrap_or(&[]);
     let mut u: Vec<Speed> = b.iter().map(take).collect();
     let moving: Vec<usize> = (0..b.len()).filter(|&i| group[i]).collect();
+    let mut around = l.pinched.then(|| Around::new(rows, &b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia == M::zeros()).collect::<Vec<_>>(), l));
     let ours: Vec<bool> = rows.iter().map(|r| r.pair.iter().any(|&k| group[k as usize])).collect();
     // Rows that are not touching and carry nothing are half of all; most sweeps leave them out.
     let all: Vec<u32> = (0..rows.len() as u32).collect();
@@ -347,6 +445,9 @@ fn wide(
         }
         for &i in some {
             residual = residual.max(rows[i as usize].update(&mut u));
+        }
+        if let Some(around) = &mut around {
+            around.settle(b, rows, &mut u, extra, l);
         }
         if done == limit {
             break;
@@ -448,8 +549,11 @@ pub(crate) fn solve_groups(
         rows.iter_mut().for_each(|r| r.renew(&contacts[r.contact as usize]));
     } else {
         let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia == M::zeros()).collect();
-        *rows = independent(contacts, &fixed)
+        // Rows that do not touch yet come last: the sweeps that leave them out then read their memory in one go.
+        let (touching, apart): (Vec<u32>, Vec<u32>) = independent(contacts, &fixed).into_iter().partition(|&i| contacts[i as usize].bias <= 0.);
+        *rows = touching
             .into_iter()
+            .chain(apart)
             .map(|i| i as usize)
             .map(|i| Row::new(b, &contacts[i], i, &crate::factor(b, &contacts[i]), &fixed))
             .collect();
@@ -487,21 +591,7 @@ pub(crate) fn sweeps(
     let mut u: Vec<Speed> = b.iter().map(take).collect();
     let mut residual = f64::INFINITY;
     let mut done = 0;
-    let mut near: Vec<usize> = match &local {
-        Some(l) => (0..rows.len()).filter(|&i| rows[i].pair.iter().any(|&k| l.touched[k as usize])).collect(),
-        None => Vec::new(),
-    };
-    near.sort_by_key(|&i| rows[i].contact);
-    let touched: Vec<usize> = local.iter().flat_map(|l| (0..l.touched.len()).filter(|&i| l.touched[i])).collect();
-    let (mut going, mut now) = (Momentum::default(), Vec::new());
-    // The moving bodies of the near rows; what the direction of these rows does to their speeds, per body; and their
-    // speeds before a round.
-    let mut around: Vec<usize> = near.iter().flat_map(|&i| rows[i].pair).map(|i| i as usize).filter(|&i| !fixed[i]).collect();
-    around.sort_unstable();
-    around.dedup();
-    let mut way = vec![Speed::ZERO; if near.is_empty() { 0 } else { b.len() }];
-    let mut before = vec![Speed::ZERO; around.len()];
-    let mut gone: Vec<(usize, V)> = Vec::new();
+    let mut around = local.as_ref().map(|l| Around::new(&rows, &fixed, l));
     for _ in 0..limit {
         done += 1;
         for (x, u) in b.iter_mut().zip(&u) {
@@ -520,63 +610,8 @@ pub(crate) fn sweeps(
         if residual <= tolerance * tolerance {
             break;
         }
-        if let Some(l) = &local {
-            let mut ask = |what: Ask, b: &mut [Body], u: &mut [Speed]| {
-                l.ask.set(what);
-                touched.iter().for_each(|&i| put(&mut b[i], &u[i]));
-                let change = extra(b, &[]);
-                touched.iter().for_each(|&i| u[i] = take(&b[i]));
-                change
-            };
-            let gather = |rows: &[Row], now: &mut Vec<V>| {
-                now.clear();
-                now.extend_from_slice(&l.arm.borrow());
-                now.extend(near.iter().map(|&i| V::new(rows[i].load, rows[i].along[0], rows[i].along[1])));
-            };
-            ask(Ask::Report, b, &mut u);
-            gather(&rows, &mut going.from);
-            going.along.clear();
-            going.along.resize(going.from.len(), V::zeros());
-            going.size = 0.;
-            around.iter().for_each(|&i| way[i] = Speed::ZERO);
-            let (mut best, mut since) = (f64::INFINITY, 0);
-            for round in 1..l.rounds {
-                let mut change = ask(Ask::Arm, b, &mut u);
-                before.iter_mut().zip(&around).for_each(|(x, &i)| *x = u[i]);
-                for &i in &near {
-                    change = change.max(rows[i].update(&mut u));
-                }
-                // Between two laws (stick or slip) the rounds can go in circles; more of them would not help.
-                since = if change < 0.5 * best { 0 } else { since + 1 };
-                best = best.min(change);
-                if change <= l.settled * l.settled || since == STUCK || round + 1 == l.rounds {
-                    break;
-                }
-                gather(&rows, &mut now);
-                let arm = now.len() - near.len();
-                // Speeds follow impulses linearly: what this round did to them is what its steps do.
-                before.iter_mut().zip(&around).for_each(|(x, &i)| *x = u[i].less(x));
-                let keep = going.after(&now, |i, by| {
-                    if i >= arm {
-                        gone.push((i - arm, by));
-                    }
-                });
-                around.iter().for_each(|&i| way[i].mix(keep, &Speed::ZERO));
-                for (i, by) in gone.drain(..) {
-                    rows[near[i]].push(-by.x, [-by.y, -by.z], &mut way);
-                }
-                if keep > 0. {
-                    l.arm.borrow_mut().copy_from_slice(&going.along[..arm]);
-                    ask(Ask::Add, b, &mut u);
-                    for (&i, by) in near.iter().zip(&going.along[arm..]) {
-                        rows[i].nudge(by);
-                    }
-                    around.iter().for_each(|&i| u[i].mix(1., &way[i]));
-                }
-                before.iter().zip(&around).for_each(|(x, &i)| way[i].mix(1., x));
-                going.include(&now);
-            }
-            l.ask.set(Ask::All);
+        if let (Some(l), Some(around)) = (&local, &mut around) {
+            around.settle(b, &mut rows, &mut u, &mut extra, l);
         }
     }
     write(&rows, contacts);

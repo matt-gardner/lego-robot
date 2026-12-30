@@ -1176,6 +1176,13 @@ impl Robot {
         }
         self.dq = Q::from_fn(|i, _| speeds[i / 3][i % 3]);
     }
+    /// Whether two contacts of the arm press on the same piece from opposite sides.
+    pub fn pinches(&self) -> bool {
+        let on_pieces = |r: &&Row| r.slot.0 < 6 && r.slot.1 != 0;
+        self.rows.iter().filter(on_pieces).enumerate().any(|(i, a)| {
+            self.rows.iter().filter(on_pieces).skip(i + 1).any(|b| a.slot.1 == b.slot.1 && a.normal.dot(&b.normal) < 0.)
+        })
+    }
     pub fn solver_row_count(&self) -> usize {
         self.rows.len()
     }
