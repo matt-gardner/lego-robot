@@ -75,11 +75,13 @@ def pick(free, tilts, population, out, most):
 def lists(results, out, tilts, population, earlier):
     rows = {row['id']: row for row in map(json.loads, (results / 'rows.jsonl').read_text().splitlines()) if 'error' not in row}
     sight = {row['id']: row for row in map(json.loads, (results / 'sight.jsonl').read_text().splitlines())}
-    tilt = {}
+    tilt, before = {}, {}
     for row in map(json.loads, Path(tilts).open()):
         if row.get('id') in rows and 'tilt_deg' in row:
             tilt[row['id']] = row
-    why, use, tasks = {}, {}, Counter()
+        if row.get('id') in earlier:
+            before[row['id']] = row['pile'], row['target']
+    why, use, tasks = {}, {}, Counter(before.values())  # At most four of a piece over all batches.
     for key, row in sorted(rows.items(), key=lambda item: (-tilt[item[0]]['tilt_deg'], item[0])):
         seen = sight.get(key, {'error': 'missing'})
         turn, first = abs(seen.get('turn') or 0), seen.get('seen150')
@@ -111,7 +113,7 @@ def lists(results, out, tilts, population, earlier):
         (results / name).write_text(''.join(line + '\n' for line in lines))
     (results / 'sha256.txt').write_text(f'{digest}  of the lines "recording_id recording_sha256" of use.txt, sorted by id\n')
     size = lambda row: '80+' if row['pieces'] >= 80 else '40-79' if row['pieces'] >= 40 else 'under 40'
-    print(len(rows), 'audited,', len(use), 'to use,', len(tasks), 'pieces in', len({pile for pile, _ in tasks}), 'piles;', dict(Counter(parts['kinds'].values())), dict(Counter(map(size, use.values()))))
+    print(len(rows), 'audited,', len(use), 'to use,', len({(row['pile'], row['target']) for row in use.values()}), 'pieces in', len({row['pile'] for row in use.values()}), 'piles;', dict(Counter(parts['kinds'].values())), dict(Counter(map(size, use.values()))))
     print('size and tilt', dict(Counter((size(row), parts['kinds'][key]) for key, row in use.items())))
     print('left out:', Counter(why.values()).most_common(12))
     print('from', Counter(item['source'] for item in parts['tilt'].values()).most_common(12))
