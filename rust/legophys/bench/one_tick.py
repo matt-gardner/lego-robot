@@ -54,7 +54,7 @@ def run(folder, name, repeats):
             extra = {}
             if os.environ.get('LEGOPHYS_PROFILE_NARROW') == '1':
                 got = world.narrow_profile(reset=True)
-                extra = dict(rounds=got['rounds'], ended=got['rounds_ended_settled_stuck_limit'])
+                extra = dict(rounds=got['rounds'], ended=got['rounds_ended_settled_stuck_limit'], direct=got.get('direct_solved_given_up', (0, 0)))
             began = time.thread_time()  # A restored world first rebuilds its caches: the time is that of the next ticks.
             world.step(4)
             took.append((time.thread_time() - began) / 4)
@@ -74,9 +74,9 @@ def compare(folder, names):
             joint.append(np.abs(a['joints'] - b['joints']).max() * 1e6)
             took.append(b['took'] * 1e3)
         e = np.percentile(errors, [50, 90, 99, 100])
-        counts = [sum(np.array([r[k].item().get('rounds', 0), *r[k].item().get('ended', (0, 0, 0))]) for k in keys)]
+        counts = [sum(np.array([r[k].item().get('rounds', 0), *r[k].item().get('ended', (0, 0, 0)), *r[k].item().get('direct', (0, 0))]) for k in keys)]
         print(f'{name:24}', *(f'{x:9.4f}' for x in e), f'  joints, urad: {np.percentile(joint, 90):8.4f} {max(joint):8.4f}   {np.mean(took):8.2f} ms',
-              ' rounds, ended settled/stuck/limit:', *counts[0])
+              ' rounds, ended settled/stuck/limit, direct solves, given up:', *counts[0])
 
 
 if __name__ == '__main__':

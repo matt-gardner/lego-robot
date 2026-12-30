@@ -689,6 +689,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         m.points.push(p);
     }
 }
+mod direct;
 mod rest;
 mod sleep;
 mod still;
@@ -3642,7 +3643,20 @@ fn advance_scene(
                 r.mark_dynamic_contacts(&mut touched);
             }
             let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled() });
-            crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
+            // The arm's group directly, if it is large; then the sweeps are for the others.
+            let mut direct = direct::solve(bodies, solving, &mut rolling, r);
+            let per = if direct.is_some() && direct::sweeps_after() > 0 { direct = None; direct::sweeps_after() } else { per };
+            if let Some((held, rolled)) = &direct {
+                let mut others: Vec<Contact> = solving.iter().zip(held).filter(|(_, h)| !**h).map(|(c, _)| c.clone()).collect();
+                let mut turning: Vec<crate::rolling::Row> = rolling.iter().zip(rolled).filter(|(_, h)| !**h).map(|(r, _)| r.clone()).collect();
+                if !others.is_empty() {
+                    crate::solve_around(bodies, &mut others, per, 1e-6, true, |b, c| crate::rolling::sweep(&mut turning, b, c), None);
+                }
+                let (mut others, mut turning) = (others.into_iter(), turning.into_iter());
+                solving.iter_mut().zip(held).filter(|(_, h)| !**h).for_each(|(c, _)| *c = others.next().unwrap());
+                rolling.iter_mut().zip(rolled).filter(|(_, h)| !**h).for_each(|(r, _)| *r = turning.next().unwrap());
+            }
+            if direct.is_none() { crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
                 match ask.get() {
                     crate::fast_rows::Ask::All => {}
                     crate::fast_rows::Ask::Add => {
@@ -3664,7 +3678,7 @@ fn advance_scene(
                     }
                 }
                 largest
-            }, local);
+            }, local); }
             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
             if let Some(mut p) = plan {
                 for (&ci, c) in p.open.iter().zip(open) {

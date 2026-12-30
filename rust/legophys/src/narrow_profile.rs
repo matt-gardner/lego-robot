@@ -93,6 +93,13 @@ pub(crate) struct Stats {
     pub rounds_ended: [u64; 3],
     /// Ticks done again because the arm reached a group that was left out (pile/sleep.rs).
     pub woken_by_arm: u64,
+    /// Direct solves of the arm's group (pile/direct.rs), and those given up for sweeps.
+    pub direct: [u64; 2],
+}
+pub(crate) fn direct(good: bool) {
+    if enabled() {
+        STATS.with(|cell| cell.borrow_mut().direct[usize::from(!good)] += 1);
+    }
 }
 pub(crate) fn woken() {
     if enabled() {

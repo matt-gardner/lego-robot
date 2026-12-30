@@ -14,13 +14,13 @@ pub(crate) const NOMINAL_M: f64 = 1.0e-5;
 
 #[derive(Clone)]
 pub(crate) struct Row {
-    pair: [usize; 2],
+    pub pair: [usize; 2],
     /// Contact patch (leaf-pair manifold index within the body pair) in live
     /// mode; 0 (one row per body pair, 0.6.5) otherwise.
     patch: u32,
-    normal: V,
-    bound: f64,
-    impulse: V,
+    pub normal: V,
+    pub bound: f64,
+    pub impulse: V,
     /// Rolling-resistance length mu_r of the pair (live bound = mu * load).
     mu: f64,
 }

@@ -1180,6 +1180,7 @@ impl World {
         result.set_item("zero_plus_hits", stats.zero_plus_hits)?;
         result.set_item("rounds", stats.rounds)?;
         result.set_item("woken_by_arm", stats.woken_by_arm)?;
+        result.set_item("direct_solved_given_up", stats.direct.to_vec())?;
         result.set_item("rounds_ended_settled_stuck_limit", stats.rounds_ended)?;
         {
             let pr: Vec<(usize, usize, u64, u64, u64)> = crate::narrow_profile::PAIR_ROWS.with(|m| {

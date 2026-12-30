@@ -71,6 +71,21 @@ struct Cache {
     workspace: Option<ContactManifoldsWorkspace>,
 }
 
+/// A row of the arm as the direct solver sees it.
+pub(crate) struct Touch {
+    pub body: usize,
+    /// Resists turning as well, up to this length times the load across the normal.
+    pub turns: Option<f64>,
+    pub arm: V,
+    pub normal: V,
+    pub approach: f64,
+    pub mu: f64,
+    pub jac: Jacobian,
+    pub angular: Jacobian,
+    pub impulse: V,
+    pub torque: V,
+}
+
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone)]
 struct Row {
@@ -124,6 +139,9 @@ pub(crate) struct Robot {
     paired: bool,
     hold: Option<Pose>,
     pub slip: f64,
+    /// Inverse of the joints' mass matrix in this step, for the direct solver.
+    #[cfg_attr(feature = "python", serde(skip))]
+    inverse: super::dynamics::Mass,
 }
 
 #[cfg(test)]
@@ -495,6 +513,7 @@ impl Robot {
             paired,
             hold: None,
             slip: 0.,
+            inverse: super::dynamics::Mass::zeros(),
         };
         if !original && accessible {
             let mut best = None;
@@ -617,6 +636,7 @@ impl Robot {
             paired: false,
             hold: None,
             slip: 0.,
+            inverse: super::dynamics::Mass::zeros(),
         }
     }
     /// `solver_step`: the time (s) the rows' impulses act over.
@@ -789,6 +809,7 @@ impl Robot {
             }
         }
         let inv = mass.try_inverse().unwrap();
+        self.inverse = inv;
         #[cfg(test)]
         REFERENCE_EXPECTED_TORQUE.with(|slot| { if let Some(expected)=slot.borrow_mut().take() {
             assert!(self.external.is_some(), "reference requires external mode: no bias feedforward");
@@ -1154,6 +1175,30 @@ impl Robot {
         }
     }
     /// Impulse and torque of every row, in order.
+    /// For the direct solver: the joints' speeds, their inverse mass (per impulse in the solver's unit), and the rows.
+    pub fn direct(&self) -> (Q, super::dynamics::Mass, Vec<Touch>) {
+        let rows = self.rows.iter().map(|r| Touch {
+            body: r.slot.1,
+            turns: (!self.legacy && r.slot.0 >= 4 && r.slot.1 != 0).then(row_sweep::roll_mm),
+            arm: r.arm,
+            normal: r.normal,
+            approach: r.approach_speed,
+            mu: r.mu,
+            jac: r.jac,
+            angular: r.angular,
+            impulse: r.impulse,
+            torque: r.torque,
+        });
+        (self.dq, self.inverse * (BRICK_KG * 1e-6), rows.collect())
+    }
+    /// Take its answer.
+    pub fn take_direct(&mut self, dq: Q, impulses: impl Iterator<Item = (V, V)>) {
+        self.dq = dq;
+        for (r, (impulse, torque)) in self.rows.iter_mut().zip(impulses) {
+            r.impulse = impulse;
+            r.torque = torque;
+        }
+    }
     pub fn impulses(&self, out: &mut Vec<V>) {
         out.clear();
         out.extend(self.rows.iter().flat_map(|r| [r.impulse, r.torque]));
