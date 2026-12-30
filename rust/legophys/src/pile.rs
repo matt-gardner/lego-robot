@@ -3532,7 +3532,7 @@ fn advance_scene(
     if unified {
         let (r, t) = robot.as_mut().expect("unified implies a robot");
         let t0 = *t;
-        let k = substep_count();
+        let k = direct::substeps(substep_count());
         let h = dt / k as f64;
         let limit = 512usize;
         let per = substep_sweeps().unwrap_or(limit.div_ceil(k));

@@ -98,6 +98,17 @@ fn format10_round_trips_normal_stale_state_and_format9_restores_it_empty() {
 }
 
 #[test]
+fn snapshots_carry_whether_the_arm_presses() {
+    let mut world = settled_pair();
+    let plain = world.snapshot_bytes().unwrap();
+    world.rest.pressing = 3;
+    let pressing = world.snapshot_bytes().unwrap();
+    assert!(pressing.len() > plain.len());
+    assert_eq!(World::restore(&pressing).unwrap().rest.pressing, 3);
+    assert_eq!(World::restore(&plain).unwrap().rest.pressing, 0);
+}
+
+#[test]
 fn save_restore_is_a_bit_identical_continuation() {
     let mut world = settled_pair();
     let mut back = World::restore(&world.snapshot_bytes().unwrap()).unwrap();

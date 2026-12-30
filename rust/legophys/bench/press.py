@@ -14,6 +14,7 @@ parser.add_argument('--no-profile', action='store_true'); parser.add_argument('-
 parser.add_argument('--start', type=int, default=0); parser.add_argument('--depth', type=float, default=-.012)
 parser.add_argument('--states', help='save the world here every 50 ticks, for one_tick.py (not for replays)')
 parser.add_argument('--wall', action='store_true', help='elapsed time instead of processor time; needed if the engine uses threads')
+parser.add_argument('--jitter', type=int, help='seed of random offsets of 1e-7 rad on every requested target of a replay')
 args = parser.parse_args()
 clock = time.perf_counter if args.wall else time.thread_time  # Processor time holds still when others use the machine.
 if args.wheel:
@@ -53,7 +54,7 @@ def finish(world, extra):
     s = np.array(steps); half = len(s) // 2
     got = world.narrow_profile() if not args.no_profile else {}
     stages = {n: [r['calls'], round(r['wall_s'] / (len(s) * .002), 4)] for n, r in got.get('stages', {}).items() if r['calls']}
-    row = dict(case=args.case, set=args.set, bodies=len(world.poses()), ticks=len(s), real=round(s.sum() / (len(s) * .002), 3), second_half=round(s[half:].sum() / ((len(s) - half) * .002), 3),
+    row = dict(case=args.case, set=args.set, jitter=args.jitter, bodies=len(world.poses()), ticks=len(s), real=round(s.sum() / (len(s) * .002), 3), second_half=round(s[half:].sum() / ((len(s) - half) * .002), 3),
                arm_contacts=int(np.median(arm_contacts[len(arm_contacts) // 2:] or [0])), depth_um=round(float(np.max(depth or [0])) * 1e6, 1), load=os.getloadavg()[0],
                stages=stages, counts={k: v for k, v in got.items() if k not in ('stages', 'pair_rows', 'scope')}, rest=world.rest_counts(), **extra)
     print(json.dumps(row), flush=True)
@@ -67,6 +68,8 @@ def finish(world, extra):
 if kind == 'replay':
     t = load_trajectory(name)
     command, target, requested, phases = t.command['phrase'], t.command['target_index'], t['requested_joint_targets_rad'], t['tick_phase']
+    if args.jitter is not None:
+        requested = requested + np.random.default_rng(args.jitter).normal(0, 1e-7, np.shape(requested))
     scene = planner.Scene(t.pile.part_bytes, np.asarray(t['body_poses_xyz_wxyz'][0]), t.static_boxes)
     demo = demo_recorder.Demonstration(arm, scene, command, target, dict(goal=t.command['goal_xy']), saved=True)
     recorder, before, world, watched = demo.recorder, None, demo.world, target + 1

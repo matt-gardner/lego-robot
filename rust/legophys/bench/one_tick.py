@@ -5,6 +5,8 @@ one_tick.py run FOLDER NAME [--wheel DIR] [--set K=V ...]  one tick from each st
 one_tick.py compare FOLDER REFERENCE NAME ...            errors against a run, best one with many sweeps
 
 A tick from the same state shows a solver's own error; over a whole recording rounding alone can send pieces elsewhere.
+Errors are those of the first tick, times those of the next four. LEGOPHYS_NEWTON_SUBSTEPS and _AGAIN only act from the
+second tick on: to see their errors, set LEGOPHYS_SUBSTEPS and LEGOPHYS_NEWTON_FIRST to the same values.
 States hold for builds with the same world layout only.
 """
 import argparse, os, sys, time

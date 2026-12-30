@@ -59,6 +59,8 @@ struct StaticPart {
 /// First reported id of a static catalog part (STATIC_PART_ID_BASE + j).
 pub(crate) const STATIC_PART_ID_BASE: usize = STATIC_ID_BASE + 500_000;
 const STATIC_PARTS_TRAILER: &[u8] = b"LPSTATPRT\x01";
+/// Ticks for which the arm still counts as pressing (direct.rs), one byte; only written if not 0.
+const PRESSING_TRAILER: &[u8] = b"LPPRESSNG\x01";
 
 #[pyclass(module = "legophys._native")]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -137,6 +139,10 @@ impl World {
         if !self.rest.is_empty() {
             framed.extend_from_slice(REST_TRAILER);
             framed.extend(bincode::serialize(&self.rest).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
+        if self.rest.pressing > 0 {
+            framed.extend_from_slice(PRESSING_TRAILER);
+            framed.push(self.rest.pressing.min(255) as u8);
         }
         Ok(framed)
     }
@@ -1520,6 +1526,10 @@ impl World {
             let mut c = std::io::Cursor::new(t);
             memory = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
             rest = &t[c.position() as usize..];
+        }
+        if let Some((&ticks, after)) = rest.strip_prefix(PRESSING_TRAILER).and_then(|t| t.split_first()) {
+            memory.pressing = ticks.into();
+            rest = after;
         }
         if !rest.is_empty() {
             return Err(PyValueError::new_err("trailing bytes after snapshot"));

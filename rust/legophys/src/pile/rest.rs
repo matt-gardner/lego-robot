@@ -81,6 +81,10 @@ pub(crate) struct Memory {
     /// Groups left out because nothing changes in them (sleep.rs). A restored world finds them again.
     #[cfg_attr(feature = "python", serde(skip))]
     pub sleep: super::sleep::Sleep,
+    /// Ticks for which the arm still counts as pressing on a large group (direct.rs). Changes results, so snapshots
+    /// carry it, in a trailer of its own.
+    #[cfg_attr(feature = "python", serde(skip))]
+    pub pressing: u32,
 }
 
 impl Memory {
@@ -105,6 +109,11 @@ pub(crate) fn with_deep<R>(f: impl FnOnce(&mut BTreeSet<(usize, usize)>) -> R) -
 /// The groups left out of the world being stepped.
 pub(crate) fn with_sleep<R>(f: impl FnOnce(&mut super::sleep::Sleep) -> R) -> R {
     MEMORY.with(|m| f(&mut m.borrow_mut().sleep))
+}
+
+/// Whether the arm is pressing on a large group; `f` may change for how many ticks.
+pub(crate) fn with_pressing<R>(f: impl FnOnce(&mut u32) -> R) -> R {
+    MEMORY.with(|m| f(&mut m.borrow_mut().pressing))
 }
 
 /// Whether a group that is reused stands still, instead of moving at a speed below the limit.
