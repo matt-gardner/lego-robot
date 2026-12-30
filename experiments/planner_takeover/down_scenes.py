@@ -151,7 +151,7 @@ def scene_of(args, arm, job):
         about.update(beside_mm=round(gap * 1e3, 1), high_mm=round(above * 1e3, 1), stood=stands)
         if name == 'right' and gap > .005 or name == 'down beside' and gap < side.GOES:
             return dict(about, result='does not stand as meant')
-        mark = dict(id=job['name'], place=name, way='down', shift_mm=[round(float(v) * 1e3, 1) for v in way], source=job['recording'], piece=int(target), same_hand=name == 'other piece', own=None, high_mm=about['high_mm'])
+        mark = dict(id=job['name'], place=name, way='down', shift_mm=[round(float(v) * 1e3, 1) for v in way], source=job['recording'], piece=int(target), same_hand=name == 'other piece', own=None, high_mm=about['high_mm'], **job.get('mark', {}))
         return turning.answer(args, arm, trial, trajectory, dict(job, turned=None, side=mark), f"{job['name']}-{number}", about)
 
     for number, (name, goal, way) in enumerate(places, 1):

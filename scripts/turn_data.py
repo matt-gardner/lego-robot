@@ -48,6 +48,7 @@ LAIN = 1e-4  # Metres and parts of a quaternion: the told piece may not move mor
 SMALL = 6., 14.  # With --small.
 INSIDE = .8  # Share of the piece that must lie inside the wrist picture, with --three: cut off by its edge the lie cannot be read.
 ROLL_SPEED = math.radians(120)
+OFF_LEAST = 15.  # Degrees by which an answer's turn may differ from the least one.
 ALIKE, APART = .002, .030  # Metres: two pieces whose three sides differ by no more are of one outline; between a further piece of a pile and those used already.
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
 AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
@@ -189,7 +190,7 @@ def answer(args, arm, trial, trajectory, job, name, more):
     if args.three and args.two:  # As it is counted afterwards: what is meant to stay turns the roll at most 8 degrees, the other at least 15.
         if (abs(row['rolls_deg']) > 8) if abs(more['wanted']) <= 5 else (abs(row['rolls_deg']) < 15):
             return dict(row, result='neither stays nor turns')
-    if abs(row['turns_deg'] - row['least_deg']) > 15:
+    if abs(row['turns_deg'] - row['least_deg']) > OFF_LEAST:
         return dict(row, result='not the least turn')
     facts, = judged(dict(name=name, decision=0, tick=tick, time_s=0., target=target, success=True, kind=last['kind'], why=None, tries=tries, stage='before contact', moved_mm=0.), going, arm)
     chosen, left = choose([facts])
