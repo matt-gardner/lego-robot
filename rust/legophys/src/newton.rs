@@ -80,13 +80,13 @@ impl Symbolic {
     }
 
     /// Where the block of nodes a, b is kept, and whether it is kept as (b, a).
-    fn at(&self, a: usize, b: usize) -> (usize, bool) {
+    pub fn at(&self, a: usize, b: usize) -> (usize, bool) {
         let (p, q) = (self.place[a], self.place[b]);
         if p >= q { (self.find(p, q), false) } else { (self.find(q, p), true) }
     }
 
     /// Cholesky factor in place, from the lower half; the diagonal of the factor is kept inverted.
-    fn factor(&self, h: &mut [Six]) {
+    pub fn factor(&self, h: &mut [Six]) {
         for k in 0..self.start.len() - 1 {
             let (first, end) = (self.start[k], self.start[k + 1]);
             let l = cholesky(&mut h[first]);
@@ -114,7 +114,12 @@ impl Symbolic {
         }
     }
 
-    fn solve(&self, h: &[Six], x: &mut [[f64; 6]]) {
+    /// Position of a node in the order.
+    pub fn place(&self, node: usize) -> usize {
+        self.place[node]
+    }
+
+    pub fn solve(&self, h: &[Six], x: &mut [[f64; 6]]) {
         let n = self.start.len() - 1;
         for k in 0..n {
             let l = &h[self.start[k]];

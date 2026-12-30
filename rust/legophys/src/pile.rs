@@ -690,6 +690,7 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
     }
 }
 mod direct;
+mod realtime;
 mod rest;
 mod sleep;
 mod still;
@@ -3453,6 +3454,9 @@ fn advance_scene(
             None => projections.clear(),
         }
     }
+    if unified && crate::realtime() {
+        projections.clear();
+    }
     if !projections.is_empty() {
         let coms: Vec<_> = (0..poses.len()).map(|i| poses[i] * geometry.center(i)).collect();
         let rows: Vec<_> = projections
@@ -3529,7 +3533,14 @@ fn advance_scene(
         }
         return depth;
     }
-    if unified {
+    if unified && crate::realtime() {
+        let (r, t) = robot.as_mut().expect("unified implies a robot");
+        let search = timing.elapsed().as_secs_f64() * 1e6;
+        r.prepare(*t, dt, poses, bodies, geometry);
+        let arm_search = timing.elapsed().as_secs_f64() * 1e6 - search;
+        realtime::solve(bodies, &mut contacts, &gaps, r, poses, geometry, gravity, dt, search, arm_search);
+        r.integrate(dt, bodies, &corrections, false);
+    } else if unified {
         let (r, t) = robot.as_mut().expect("unified implies a robot");
         let t0 = *t;
         let k = direct::substeps(substep_count());
@@ -4296,7 +4307,9 @@ fn advance_scene(
     if let Some((r, _)) = robot {
         #[cfg(all(test, feature="python"))]
         r.passive_stage(stage::Event::RepairBegin,Some(poses),bodies,&());
-        if unified {
+        if unified && crate::realtime() {
+            // The contacts' springs push overlap out.
+        } else if unified {
             // Pile-pile overlap is the pile pipeline's job (pre-integration projections, D1, CC1) exactly as in catalog
             // worlds; only the arm's own geometric stabilisation against the new pile poses remains.
             let stage = Instant::now();

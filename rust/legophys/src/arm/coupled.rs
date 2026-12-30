@@ -73,6 +73,9 @@ struct Cache {
 
 /// A row of the arm as the direct solver sees it.
 pub(crate) struct Touch {
+    /// Link of the arm; 6 and more: between two links.
+    pub link: usize,
+    pub gap: f64,
     pub body: usize,
     /// Resists turning as well, up to this length times the load across the normal.
     pub turns: Option<f64>,
@@ -1178,6 +1181,8 @@ impl Robot {
     /// For the direct solver: the joints' speeds, their inverse mass (per impulse in the solver's unit), and the rows.
     pub fn direct(&self) -> (Q, super::dynamics::Mass, Vec<Touch>) {
         let rows = self.rows.iter().map(|r| Touch {
+            link: r.slot.0,
+            gap: r.gap,
             body: r.slot.1,
             turns: (!self.legacy && r.slot.0 >= 4 && r.slot.1 != 0).then(row_sweep::roll_mm),
             arm: r.arm,
