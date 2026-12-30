@@ -116,6 +116,29 @@ def surface_points(raw, spacing=0.002):
     return points
 
 
+@lru_cache(maxsize=512)
+def dense_points(raw, spacing=.003):
+    """``surface_points`` and more, so that no face of a convex hull has a hole wider than ``spacing``. Of a large plate ``surface_points`` has only the rim and a few points in between."""
+    points = [surface_points(raw)]
+    for shape in json.loads(raw)['shapes']:
+        if shape['kind'] != 'convex_hull':
+            continue
+        corners = np.asarray(shape['vertices_m'], float).reshape(-1, 3)
+        try:
+            faces = corners[ConvexHull(corners).simplices]
+        except QhullError:
+            continue
+        for a, b, c in faces:
+            parts = math.ceil(max(np.linalg.norm(b - a), np.linalg.norm(c - a), np.linalg.norm(c - b)) / spacing)
+            u, v = (grid.ravel() / parts for grid in np.meshgrid(np.arange(parts + 1), np.arange(parts + 1)))
+            inside = u + v <= 1 + 1e-9
+            local = a + np.outer(u[inside], b - a) + np.outer(v[inside], c - a)
+            points.append(np.asarray(shape['pose']['xyz'], float) + local @ rotation(shape['pose']['quat']).T)
+    points = np.vstack(points)
+    points.flags.writeable = False
+    return points
+
+
 def box_centre(points):
     """Middle of the points' bounding box along the robot's axes. This is where a piece is: catalog origins may lie centimetres off."""
     return (points.min(0) + points.max(0)) / 2
@@ -199,6 +222,8 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+        boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
+        self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
     @staticmethod
     def collision_shapes(description):
@@ -341,6 +366,33 @@ class Arm:
                 return False
         return True
 
+    def jams(self, q):
+        """Whether the hand is in the arm's own shoulder or upper arm at joints ``q``.
+
+        Near the base the wrist camera meets the shoulder over a wide range of wrist turns. A joint told to turn through it
+        stands still at the edge of that range.
+        """
+        links = [(np.asarray(link[:3]), rotation(link[3:])) for link in np.asarray(self.world.arm_fk(list(map(float, q))), float)]
+        for link, tree in self.body:
+            origin, base = links[link]
+            hand = {i: (base.T @ (links[i][0] - origin), base.T @ links[i][1]) for i in FINGERS}
+            if self._hits(hand, FINGERS, tree, False):
+                return True
+        return False
+
+    def passes_itself(self, waypoints, step=.08):
+        """Whether the arm keeps clear of itself on the joint-linear way through ``waypoints``. A hand that begins against the shoulder may get away from it first."""
+        free = False
+        for i, b in enumerate(waypoints):
+            a = waypoints[max(0, i - 1)]
+            count = max(1, int(np.abs(np.subtract(b, a))[:5].max() / step))
+            for k in range(1, count + 1):
+                jams = self.jams(np.asarray(a) + np.subtract(b, a) * k / count)
+                if jams and free:
+                    return False
+                free = free or not jams
+        return free
+
     def clear(self, waypoints, tree, step=0.04, touch=False):
         """Joint-linear motion between waypoints touches nothing in ``tree``."""
         for a, b in zip(waypoints, waypoints[1:]):
@@ -399,16 +451,34 @@ def target_order(clouds, command, rng):
     return [int(i) for i in np.argsort(rng.exponential(size=len(clouds)) / weight)]
 
 
+def lies_on(scene, other, target, reach=.003):
+    """Whether ``other`` lies on ``target``: its middle is over it, and it is above its surface wherever the two overlap. One that only leans on it or reaches over its edge does not.
+
+    Compared point by point, as the target may be tilted.
+    """
+    mine, its = (dense_points(scene.parts[i]) @ rotation(scene.poses[i][3:]).T + scene.poses[i][:3] for i in (target, other))
+    tree = cKDTree(mine[:, :2])
+    if tree.query(box_centre(its)[:2])[0] > reach:
+        return False
+    near = tree.query_ball_point(its[:, :2], reach)
+    above = np.array([z - mine[n, 2].max() for n, z in zip(near, its[:, 2]) if n])
+    return len(above) > 0 and bool(above.max() > .001 and (above > -.001).mean() > .8)
+
+
 def covered(scene, target):
     """How many other pieces have material directly above the target. Recorded, never a reason to refuse."""
     cloud = scene.clouds[target]
     over = cKDTree(cloud[:, :2])
+    low, high = cloud[:, :2].min(0), cloud[:, :2].max(0)
     count = 0
     for i, other in enumerate(scene.clouds):
         if i != target:
             gap, nearest = over.query(other[:, :2], distance_upper_bound=.002)
             near = np.isfinite(gap)
-            count += bool((other[near, 2] > cloud[nearest[near], 2] + .001).any() and other[near, 2].max() > cloud[:, 2].max() - .001)
+            above = bool((other[near, 2] > cloud[nearest[near], 2] + .001).any() and other[near, 2].max() > cloud[:, 2].max() - .001)
+            middle = box_centre(other)[:2]
+            # The points of a large plate are too sparse to notice a small piece in its middle.
+            count += above or bool((middle > low).all() and (middle < high).all() and other[:, 2].max() > cloud[:, 2].min() + .001 and lies_on(scene, i, target))
     return count
 
 
@@ -509,7 +579,7 @@ def plan_grasp(arm, scene, target, rng, tries=40):
                 if not (arm.clear([np.r_[above, opened], np.r_[at, opened]], everything, touch=True)
                         and arm.clear([np.r_[arm.home[:5], arm.opened], np.r_[above, opened]], everything)):
                     why = 'arm would hit the pile'
-                elif not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
+                elif not arm.passes_itself([np.r_[arm.home[:5], arm.opened], np.r_[above, opened], np.r_[at, opened], np.r_[lift, CLOSED]]) or not arm.reaches([np.r_[above, opened], np.r_[at, opened]]):
                     why = 'hand would jam against the arm'
                 elif not arm.camera_clear([np.r_[q, opened] for q in (above, at, grip)], everything):
                     why = 'camera would pass through a piece'
@@ -518,29 +588,29 @@ def plan_grasp(arm, scene, target, rng, tries=40):
     raise NoPlan(why)
 
 
-def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
+def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0.):
     """Joints carrying a held piece until its bounding-box centre is over ``goal``, then lowering it onto the table.
 
     ``site`` and ``piece`` are the measured gripper and piece poses. On the way
-    the gripper turns with the arm's azimuth and straightens to vertical.
+    the gripper turns with the arm's azimuth and straightens to vertical, and turns by ``extra`` radians more in the first half of it.
     """
     grip = rotation(site[3:])
     held, hold = grip.T @ (piece[:3] - site[:3]), grip.T @ rotation(piece[3:])
     first = math.atan2(site[1], site[0])
     angle = math.atan2(goal[1], goal[0])
     for _ in range(4):
-        turn = heading + angle - first
+        turn = heading + angle - first + extra
         final = rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)])
         there = cloud @ (final @ hold).T + final @ held  # The piece as it is let go, seen from the gripper.
         end = np.asarray(goal) - box_centre(there)[:2]
         angle = math.atan2(end[1], end[0])
     lowest = there[:, 2].min()
     r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
-    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1) / .005))
+    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1, abs(extra) * .1) / .005))
     across, down = [], []
     for u in np.arange(1, count + 1) / count:  # An arc about the base stays inside the reach band.
         a, r = first + (angle - first) * u, r0 + (r1 - r0) * u
-        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first, seed, pitch * (1 - u))
+        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first + extra * min(1., 2 * u), seed, pitch * (1 - u))
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
@@ -582,7 +652,7 @@ def plan_place(arm, scene, target, rng):
         raise NoPlan('no clear place on the table')
     for goal, gap in goals:
         path = carry_path(arm, lift, grasp['heading'], grasp['pitch'], lifted, cloud, goal, np.r_[grasp['lift'], CLOSED])
-        if (path and arm.camera_clear([*path[0][::3], path[1][-1]], tree)
+        if (path and arm.passes_itself([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], *path[1][::10], path[1][-1]]) and arm.camera_clear([*path[0][::3], path[1][-1]], tree)
                 and arm.clear([np.r_[grasp['lift'], CLOSED], *path[0][::3], path[0][-1], path[1][-1], np.r_[path[1][-1][:5], arm.opened]], tree, touch=True)):
             return dict(grasp, goal=goal.tolist(), goal_gap=float(gap))
     raise NoPlan('no reachable place goal')
@@ -593,6 +663,12 @@ def table_points(centre, half=.04, spacing=.003):
     axis = np.arange(-half, half, spacing)
     x, y = np.meshgrid(axis, axis)
     return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
+
+
+def stroke_height(cloud, tip=.007):
+    """Height of the grasp site at which a piece with these surface points is pushed."""
+    bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
+    return max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
 
 
 def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None, quarters=(1, 0, -1, 2)):
@@ -606,8 +682,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None,
     length = np.linalg.norm(travel)
     direction = travel / length
     back = ((cloud[:, :2] - centre[:2]) @ -direction).max()
-    bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
-    z = max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
+    z = stroke_height(cloud, tip)
     own = cKDTree(cloud)
     for quarter in quarters:
         heading = math.atan2(direction[1], direction[0]) + quarter * math.pi / 2
@@ -631,7 +706,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None,
         leave = None if q is None else arm.ik(end + [0, 0, .05], heading, path[-1])
         if leave is not None and pieces is not None and not arm.camera_clear([np.r_[above, CLOSED], *path[::5], path[-1], np.r_[leave, CLOSED]], pieces):
             continue
-        if leave is not None and arm.reaches([np.r_[above, CLOSED], path[0]]):
+        if leave is not None and arm.passes_itself([np.r_[above, CLOSED], *path[::5], path[-1], np.r_[leave, CLOSED]]) and arm.reaches([np.r_[above, CLOSED], path[0]]):
             return dict(above=np.r_[above, CLOSED], path=path, leave=np.r_[leave, CLOSED], length=float(np.linalg.norm(end - start)), heading=heading, aim=np.asarray(goal, float))
     return None
 
@@ -685,7 +760,7 @@ def around(arm, q, stroke, cloud, centre, others):
         if found is None:
             return None
         joints.append(np.r_[found, CLOSED])
-    clear = (arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
+    clear = (arm.passes_itself([q, *joints]) and arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
              and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces)))
     return joints if clear else None
 
@@ -760,6 +835,7 @@ class WristView:
 
         self.mj = mujoco
         spec = mujoco.MjSpec.from_string(arm.robot.doc['mjcf_source'])
+        spec.meshdir = os.environ.get('SO101_ROBOT_ASSETS', spec.meshdir)  # The robot file names the folder where its meshes once lay.
         flags = dict(contype=0, conaffinity=0, group=1)
         for i, raw in enumerate(scene.parts):
             body = spec.worldbody.add_body(name=f'piece{i}', mocap=True)
@@ -785,6 +861,10 @@ class WristView:
 
     def pixels(self, q, poses, target):
         """Visible target pixels in a 640x480 frame. The camera's own housing is not an obstacle."""
+        return self.seen(q, poses)[target]
+
+    def seen(self, q, poses):
+        """``pixels`` of every piece."""
         self.data.qpos[self.joints] = q
         self.data.mocap_pos[self.mocap], self.data.mocap_quat[self.mocap] = poses[:, :3], poses[:, 3:]
         self.mj.mj_fwdPosition(self.model, self.data)
@@ -792,7 +872,8 @@ class WristView:
         hit, distance = np.full(len(self.rays), -1, np.int32), np.zeros(len(self.rays))
         self.mj.mj_multiRay(self.model, self.data, self.data.cam_xpos[self.camera], (self.rays @ turn.T).ravel(), np.array([1, 1, 1, 0, 0, 0], np.uint8),
                             True, self.model.body('camera_mount').id, hit, distance, None, len(self.rays), 10.)
-        return 16 * int(((hit >= 0) & (self.model.geom_bodyid[hit] == self.model.body(f'piece{target}').id)).sum())
+        bodies = np.where(hit >= 0, self.model.geom_bodyid[hit], -1)
+        return [16 * int((bodies == self.model.body(f'piece{i}').id).sum()) for i in range(len(self.mocap))]
 
     def fewest_pixels(self, shots, target):
         """The smallest number of visible pixels among ``(joints, piece poses)`` moments."""
@@ -809,13 +890,24 @@ class WristViewAside:
         self.arm, self.scene = arm, scene
 
     def fewest_pixels(self, shots, target):
+        return int(self.answer(lambda view: view.fewest_pixels(shots, target)))
+
+    def seen(self, q, poses):
+        return json.loads(self.answer(lambda view: json.dumps(view.seen(q, poses))))
+
+    def each_pixels(self, shots, target):
+        """``pixels`` of every one of ``(joints, piece poses)``."""
+        return json.loads(self.answer(lambda view: json.dumps([view.pixels(q, poses, target) for q, poses in shots])))
+
+    def answer(self, question):
+        """What ``question`` says about a ``WristView``, as text."""
         read, write = os.pipe()
         child = os.fork()
         if not child:
             status = 1
             try:
                 os.close(read)
-                os.write(write, str(WristView(self.arm, self.scene).fewest_pixels(shots, target)).encode())
+                os.write(write, str(question(WristView(self.arm, self.scene))).encode())
                 status = 0
             except BaseException:
                 traceback.print_exc()
@@ -826,7 +918,7 @@ class WristViewAside:
             text = answer.read()
         if os.waitpid(child, 0)[1] or not text:
             raise RuntimeError('the camera check failed in its own process')
-        return int(text)
+        return text.decode()
 
 
 def camera_fovy(arm):

@@ -64,6 +64,7 @@ button.link { border: 0; background: none; padding: 0; color: var(--blue); text-
 button.main { width: 100%; margin-top: 12px; padding: 11px; font-size: 16px; font-weight: 650; border-color: var(--blue); background: var(--blue); color: #fff; }
 button.main:hover:not(:disabled) { background: #0f56a9; }
 button.main.stop, button.main.stop:hover:not(:disabled) { background: var(--bad); border-color: var(--bad); }
+#planner { width: 100%; margin-top: 8px; }
 #after { margin-top: 8px; }
 button.main.second, button.main.second:hover:not(:disabled) { background: #e6f0fc; color: #0c4d99; }
 select { padding: 6px 8px; border: 1px solid #c9d1d9; border-radius: 8px; background: var(--paper); min-width: 0; }

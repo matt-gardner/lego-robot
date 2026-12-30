@@ -173,19 +173,26 @@ class PolicyTrial:
         self.clipped += int((inside != targets).any(1).sum())
         recorder = self.demo.recorder
         for here, there in zip(inside[:-1], inside[1:]):
-            start, end = len(recorder.requested), next_frame_tick(len(recorder.observations))
-            for tick in range(start, end):
-                self._tick(here + (there - here) * (tick - start) / (end - start))
-                if self.failure is None and self.command == 'view' and recorder.touched_piece:
-                    self.failure = 'touched a piece'
-                if self.failure is None and self.command == 'push' and recorder.pinched:
-                    self.failure = 'pinched the piece instead of pushing it'
-            self._judge()
-            if self.success is None and self.failure is None and self.opened is None and len(recorder.requested) >= self.last_tick:
-                self.failure = 'time limit'  # A window that is already open may finish.
-            if self.success or self.failure:
-                self.success = bool(self.success)
+            count = next_frame_tick(len(recorder.observations)) - len(recorder.requested)
+            if not self.frame(here + (there - here) * tick / count for tick in range(count)):
                 return False
+        return True
+
+    def frame(self, orders):
+        """Carry out the targets of the control ticks up to the next observation. Returns False once the outcome is decided."""
+        recorder = self.demo.recorder
+        for order in orders:
+            self._tick(order)
+            if self.failure is None and self.command == 'view' and recorder.touched_piece:
+                self.failure = 'touched a piece'
+            if self.failure is None and self.command == 'push' and recorder.pinched:
+                self.failure = 'pinched the piece instead of pushing it'
+        self._judge()
+        if self.success is None and self.failure is None and self.opened is None and len(recorder.requested) >= self.last_tick:
+            self.failure = 'time limit'  # A window that is already open may finish.
+        if self.success or self.failure:
+            self.success = bool(self.success)
+            return False
         return True
 
     def _supported(self):

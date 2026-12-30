@@ -24,8 +24,10 @@ FLAT = [0., 0., 0., 1., 0., 0., 0.]
 class FakePhysics:
     """Two pieces; the first rises a millimetre a frame and the attempt succeeds after ``frames``."""
 
-    def __init__(self, frames=30):
+    def __init__(self, frames=30, plans=()):
+        """``plans``: what the planner says after each way it tried."""
         self.frames, self.at, self.calls, self.stopped = frames, 0, [], False
+        self.interrupt, self.plans = threading.Event(), list(plans)
 
     def state(self, **more):
         return dict(joints=[0.] * 6, arm=[FLAT] * 6, hand=FLAT, bodies=[[0., 0., self.at / 1000, 1., 0., 0., 0.], FLAT], running=True, time=self.at / 30, held=None, can_repeat=True, now={}) | more
@@ -37,9 +39,14 @@ class FakePhysics:
         self.calls.append(name)
         if name == 'begin':
             self.at = 0
-        if name == 'step':
+        if name in ('step', 'follow'):
             self.at += 1
             return self.state(**(dict(ended=self.ended(True, None)) if self.at == self.frames else {}))
+        if name == 'plan':
+            if self.plans:
+                return self.plans.pop(0)
+            assert self.interrupt.wait(5)  # A way that takes long, until the person stops it.
+            return dict(tried=0, done=True, found=False, why=None)
         if name == 'stop':
             return self.state(ended=self.ended(False, 'stopped'))
         if name in ('observation', 'still'):
@@ -116,6 +123,30 @@ def test_an_attempt_runs_is_judged_and_kept(play):
     kept = play.replay(end['play'])
     assert len(kept['frames']) == 31 and len(kept['pictures']) == 2 and play.plays()[0]['success']
     assert play.picture(kept['pictures'][0]['name'], 'mask').startswith(b'\x89PNG')
+
+
+def test_the_planner_shows_the_way_it_found_without_any_model(play):
+    play.act('pile', dict(pile='pile_0001'))
+    play.act('choose', dict(command='grasp', target=0, model='rl'))
+    play.physics.plans = [dict(tried=1, done=False, found=False, why='slipped'), dict(tried=2, done=True, found=True, why='slipped')]
+    play.act('run', dict(planner=True))
+    end = finished(play)
+    assert end['ended']['success'] and [event['tried'] for event in play.events if event['kind'] == 'thinking'] == [0, 1]
+    assert sum(event['kind'] == 'frame' for event in play.events) == 30 and 'observation' not in play.physics.calls
+    row = play.plays()[0]
+    assert (row['model'], row['weights']) == ('planner', None)
+
+
+def test_a_planner_without_a_way_says_why_and_can_be_stopped(play):
+    play.act('pile', dict(pile='pile_0001'))
+    play.act('choose', dict(command='grasp', target=0, model='rl'))
+    play.physics.plans = [dict(tried=1, done=True, found=False, why='no plan: no room for the hand')]
+    play.act('run', dict(planner=True))
+    end = finished(play)
+    assert end['ended'] is None and end['error'] == 'The planner sees no way to do this: no room for the hand.' and not play.plays()
+    play.act('run', dict(planner=True))
+    play.act('stop', {})
+    assert finished(play)['ended']['failure'] == 'stopped'
 
 
 def test_a_model_loaded_anew_is_told_the_whole_attempt(play):

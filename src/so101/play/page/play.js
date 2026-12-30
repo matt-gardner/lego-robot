@@ -117,9 +117,11 @@ async function happened(event) {
     clearPicture();
     begin(event.state);
     film.play = event.play;
+    film.planned = event.model === "planner";
+    $("no-picture").textContent = film.planned ? "The planner works without the camera." : "The robot's camera picture appears here once the model is ready.";
     film.live = true;
     film.pictures = [];
-  } else if (event.kind === "thinking") thinking = true;
+  } else if (event.kind === "thinking") { thinking = true; if (film) film.tried = event.tried; }
   else if (event.kind === "frame") {
     thinking = false;
     if (!film?.live) return;
@@ -131,7 +133,7 @@ async function happened(event) {
     running = thinking = false;
     state = event.state;
     if (film) { film.live = false; film.end = event; film.finishing = true; }
-    if (event.error) toast(event.error);
+    if (event.error && !film?.planned) toast(event.error);
     listPlays();
   }
 }
@@ -209,10 +211,19 @@ function drawMoment() {
 }
 
 function finish() {
-  const {ended} = film.end ?? {};
+  const {ended, error} = film.end ?? {};
+  if (!ended && error && film.planned) {
+    $("result").className = "bad";
+    $("verdict").textContent = "Planner: no way found";
+    $("reason").textContent = error;
+    $("next").textContent = "The model may still try. The planner only takes ways with enough room for the hand, and never pushes a piece through others.";
+    $("replay").hidden = true;
+    $("result").hidden = false;
+    $("result").scrollIntoView({block: "nearest", behavior: "smooth"});
+  }
   if (ended) {
     $("result").className = ended.success ? "good" : "bad";
-    $("verdict").textContent = `${ended.command[0].toUpperCase()}${ended.command.slice(1)}: ${ended.success ? "success" : ended.failure === "stopped" ? "stopped" : "failed"}`;
+    $("verdict").textContent = `${film.planned ? "Planner, " + ended.command : ended.command[0].toUpperCase() + ended.command.slice(1)}: ${ended.success ? "success" : ended.failure === "stopped" ? "stopped" : "failed"}`;
     $("reason").textContent = ended.reason;
     const goOn = !film.old && state?.held !== null && state?.held !== undefined;
     $("next").textContent = goOn ? "The hand still holds the piece. Choose Place and click a spot to go on from here." : film.old ? "" : "The next command goes on from here. “Back to start” undoes this try.";
@@ -290,6 +301,10 @@ $("run").onclick = async () => {
   $("run").disabled = true;
   if (await act("run") === null) show();
 };
+$("planner").onclick = async () => {
+  $("planner").disabled = true;
+  if (await act("run", {planner: true}) === null) show();
+};
 
 // --- moving the arm by hand ---
 
@@ -357,7 +372,7 @@ async function listPlays() {
   $("plays").replaceChildren(...rows.map(row => {
     const item = document.createElement("li"), button = document.createElement("button");
     const cells = [["span", `${row.command[0].toUpperCase()}${row.command.slice(1)}, pile ${Number(row.pile.slice(5))}`], ["span", row.success ? "success" : "failed", row.success ? "good" : "bad"],
-      ["small", `${new Date(row.at * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"})} · ${row.weights ? row.weights.replace("/training/averaged", "").replace("/weights-", ", step ").replace("-mean", "") : row.model === "best" ? "best tested model" : "newest model"}`]];
+      ["small", `${new Date(row.at * 1000).toLocaleString([], {weekday: "short", hour: "numeric", minute: "2-digit"})} · ${row.weights ? row.weights.replace("/training/averaged", "").replace("/weights-", ", step ").replace("-mean", "") : row.model === "planner" ? "planner" : row.model === "best" ? "best tested model" : "newest model"}`]];
     button.append(...cells.map(([tag, text, kind]) => Object.assign(document.createElement(tag), {textContent: text, className: kind ?? ""})));
     button.classList.toggle("now", film?.play === row.play);
     button.onclick = () => watch(row.play);
@@ -419,12 +434,16 @@ function show() {
   if (!spot) $("spot-notes").hidden = true;
 
   const ready = chosen.target !== null && (!spot || chosen.goal) && !blocked;
-  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? ({loading: "The model is loading …", waiting: "The model is learning, the robot waits …", away: "Waiting for the model to come back …"}[worker.state] ?? "The robot decides …") : "")
+  const decides = film?.planned ? `The planner looks for a way that works …${film.tried ? ` ${film.tried} tried` : ""}`
+    : {loading: "The model is loading …", waiting: "The model is learning, the robot waits …", away: "Waiting for the model to come back …"}[worker.state] ?? "The robot decides …";
+  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? decides : "")
     : busy ? "" : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);
   $("run").classList.toggle("second", !running && !$("result").hidden && !$("replay").hidden);  // Replay is the next click then.
   $("run").disabled = old || (!running && (busy || !ready || !worker.usable));
+  $("planner").disabled = old || busy || !ready;
+  $("again").textContent = film?.planned && !old ? "Model, same start" : "Run again";
   $("again").disabled = busy || old || !state?.can_repeat || !worker.usable;
   $("reset").disabled = busy || (!old && !state?.can_repeat);
   $("reset").textContent = old ? "Close this try" : "Back to start";

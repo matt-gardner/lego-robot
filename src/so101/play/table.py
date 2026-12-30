@@ -5,25 +5,33 @@ the arm stands where the person put it, with no recording that proves the comman
 from the state that the one before it reached.
 """
 import copy
+import time
 
 import numpy as np
 
 from so101 import arm_planner as planner
+from so101 import command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
-from so101.policy_trial import SETTLE_S, PolicyTrial
+from so101.policy_trial import LIFTED, SETTLE_S, PolicyTrial, next_frame_tick
 
 COMMANDS = ('grasp', 'place', 'push', 'view')
 WITH_GOAL = ('place', 'push')
 # Seconds. The tests allow one and a half times the length of a recording; these are that for a usual one.
 LIMITS = dict(grasp=15., place=30., push=30., view=8.)
 HISTORY = 4  # Observations the model is shown at each decision.
+PLANNING_S, WAY_S = 600., 240.  # Seconds after which the planner looks for no further way, and that the physics of one may take.
+AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
 DEEP = .0003  # Metres that the arm may overlap a piece at a start; the engine then parts them without a jolt.
 NAMES = ('shoulder', 'upper arm', 'forearm', 'wrist', 'gripper', 'moving finger')
 
 
 class Refused(ValueError):
     """What the person asked for is not possible; the text says why, in words for the page."""
+
+
+class Stopped(Exception):
+    """The person does not want to wait for the planner any longer."""
 
 
 class _Posed:
@@ -122,7 +130,7 @@ class Table:
 
     def __init__(self, arm):
         self.arm, self.home, self.limits = arm, np.asarray(arm.home, float), np.asarray(arm.world.arm_limits(), float)
-        self.demo = self.trial = self.snapshot = None
+        self.demo = self.trial = self.snapshot = self.ways = None
         self.running = False
 
     # --- setting up -------------------------------------------------------------------------------------------------
@@ -300,6 +308,71 @@ class Table:
 
     def _take(self, trial):
         self.trial, self.demo, self.asked = trial, trial.demo, 0
+
+    # --- the planner ------------------------------------------------------------------------------------------------
+
+    def plan(self, stopped=lambda: False):
+        """Try the planner's next way to carry out the command that ``begin`` or ``again`` got ready.
+
+        Every way is carried out in the engine from exactly this start. Returns ``dict(tried, done, found)``; once it is
+        ``done`` and one was ``found``, the scene is back at the start and ``follow`` plays that way. ``stopped`` is
+        asked at every control tick.
+        """
+        if self.ways is None:
+            self.ways, self.tried, self.orders, self.why, self.until = self._goings(stopped), 0, None, None, time.monotonic() + PLANNING_S
+        patience, demo_recorder.ATTEMPT_LIMIT = demo_recorder.ATTEMPT_LIMIT, WAY_S
+        try:
+            report, going = next(self.ways, (None, None))
+        except demo_recorder.Failed as error:  # Even letting go of what the hand is caught on can fail.
+            report, going = None, None
+            self.why = str(error)
+        except Stopped:
+            self.ways = None
+            self._take(self.snapshot.begin())
+            return dict(tried=self.tried, done=True, found=False, why=None)
+        finally:
+            demo_recorder.ATTEMPT_LIMIT = patience
+        if report is not None:
+            self.tried += 1
+            if report['success']:  # Of several that work the one to take comes last.
+                self.orders = np.array(going.recorder.requested[going.from_tick:], float)
+            else:
+                self.why = report['why']
+        done = report is None or time.monotonic() > self.until
+        if done:
+            self.ways = None
+            self._take(self.snapshot.begin())
+            if self.orders is not None:
+                self.trial.last_tick = max(self.trial.last_tick, self.trial.first_tick + len(self.orders) + round(AFTER_S / DT))
+        return dict(tried=self.tried, done=done, found=self.orders is not None, why=self.why)
+
+    def _goings(self, stopped):
+        command, target, goal = self.trial.command, self.trial.demo.target, self.trial.goal
+        pressed = self.holding() == target
+        lifted = pressed and float(self.demo.pose[2] - self.demo.start[2]) > LIFTED
+
+        def begin():
+            trial = command_continuation.start_command(self.snapshot.begin(), command, target, goal, True)
+            tick = trial.demo.recorder.tick
+
+            def watched():
+                if stopped():
+                    raise Stopped
+                tick()
+            trial.demo.recorder.tick = watched
+            return trial
+        return command_continuation.goings(command, begin, pressed=pressed, lifted=lifted)
+
+    def follow(self):
+        """One frame of the way that ``plan`` found, judged like a model's. After its end the hand stays where it is."""
+        if not self.running:
+            raise Refused('Nothing is running.')
+        recorder = self.trial.demo.recorder
+        first, end = len(recorder.requested) - self.trial.first_tick, next_frame_tick(len(recorder.observations)) - self.trial.first_tick
+        if self.trial.frame(self.orders[min(tick, len(self.orders) - 1)] for tick in range(first, end)):
+            return self.state()
+        self.running = False
+        return self.state() | dict(ended=self.verdict())
 
     def observation(self):
         """What a model needs for its next decision, named as the episode server names it."""

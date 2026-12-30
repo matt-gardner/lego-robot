@@ -41,7 +41,7 @@ class Refused(ValueError):
 
 # --- physics process ------------------------------------------------------------------------------------------------
 
-def physics(pipe, robot, wheels):
+def physics(pipe, robot, wheels, interrupt):
     """Runs in a process of its own: do what the server asks of the table, one thing after another."""
     from so101 import arm_planner as planner
     from so101.demo_recorder import engine
@@ -58,7 +58,7 @@ def physics(pipe, robot, wheels):
             if name == 'facts':
                 answer = dict(limits=table.limits.tolist(), home=table.home.tolist(), opened=table.arm.opened, fovy=planner.camera_fovy(table.arm), reach=[*planner.REACH, planner.AZIMUTH])
             else:
-                answer = getattr(table, name)(*args)
+                answer = table.plan(interrupt.is_set) if name == 'plan' else getattr(table, name)(*args)
             pipe.send(('done', answer))
         except tables.Refused as error:
             pipe.send(('refused', str(error)))
@@ -73,6 +73,7 @@ class Physics:
     def __init__(self, robot, wheels):
         """``robot``: the robot file. ``wheels``: where the physics engine's builds lie."""
         self.files, self.lock, self.process = (robot, wheels), threading.Lock(), None
+        self.interrupt = multiprocessing.get_context('spawn').Event()  # Ends planning; everything else is done soon anyway.
 
     def __call__(self, name, *args):
         with self.lock:
@@ -97,7 +98,7 @@ class Physics:
     def _start(self):
         context = multiprocessing.get_context('spawn')
         self.pipe, theirs = context.Pipe()
-        self.process = context.Process(target=physics, args=(theirs, *self.files), daemon=True)
+        self.process = context.Process(target=physics, args=(theirs, *self.files, self.interrupt), daemon=True)
         self.process.start()
         theirs.close()
 
@@ -252,6 +253,7 @@ class Play:
         self.worker.used = self.worker.clock()
         if name == 'stop':
             self.stopping = True
+            self.physics.interrupt.set()
             return {}
         with self.acting:
             if self.runner is not None and self.runner.is_alive():
@@ -341,21 +343,24 @@ class Play:
     # running
 
     def do_run(self, body):
+        """Let the model carry out the command, or with ``planner`` the program that made its training examples."""
         if self.record is None:
             raise Refused('Choose a pile first.')
+        chosen, planned = self.chosen, bool(body.get('planner'))
         worker = self.worker.state()
-        if not worker['usable']:
+        if not worker['usable'] and not planned:
             raise Refused(worker['text'])
-        chosen = self.chosen
         self.looks += 1  # A picture still being made for the page is not wanted any more.
         if body.get('again'):
             state = self.physics('again')
         else:
             state = self.physics('begin', chosen['command'], chosen['target'], chosen['goal'])
         self.state, self.stopping, self.newest = state, False, None
+        self.physics.interrupt.clear()
+        model = 'planner' if planned else chosen['model']
         play = f"{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{secrets.token_hex(2)}"
-        self.emit('begin', play=play, state=self._short(state), model=chosen['model'])
-        self.runner = threading.Thread(target=self._run, args=(play, chosen['model']), daemon=True)
+        self.emit('begin', play=play, state=self._short(state), model=model)
+        self.runner = threading.Thread(target=self._run, args=(play, model), daemon=True)
         self.runner.start()
         return dict(play=play)
 
@@ -379,8 +384,25 @@ class Play:
                 raise Refused('The model lost track of this attempt.')
             return answer
 
+        def shown(state):
+            """Tell the page of one more frame. Returns the verdict once there is one."""
+            now = np.asarray(state['bodies'], float)
+            moved = np.flatnonzero(np.abs(now - bodies).max(1) > 2e-5)
+            bodies[moved] = now[moved]
+            self.state = state
+            self.emit('frame', t=round(state['time'], 4), arm=rounded(state['arm']), moved={int(i): rounded(now[i]) for i in moved}, now=state['now'], held=state['held'])
+            return state.get('ended')
+
         try:
-            while ended is None:
+            if model == 'planner':
+                began = time.monotonic()
+                self._plan(state['time'])
+                timing.append((time.monotonic() - began, 0.))
+                began = time.monotonic()
+                while ended is None and not self.stopping:
+                    ended = shown(self.physics('follow'))
+                timing.append((0., time.monotonic() - began))
+            while ended is None and not self.stopping:
                 info, arrays = self.physics('observation')
                 seen.append(arrays)
                 self.emit('thinking', t=state['time'])
@@ -398,12 +420,7 @@ class Play:
                 began = time.monotonic()
                 for k in range(len(targets) - 1):
                     state = self.physics('step', targets[k:k + 2])
-                    now = np.asarray(state['bodies'], float)
-                    moved = np.flatnonzero(np.abs(now - bodies).max(1) > 2e-5)
-                    bodies[moved] = now[moved]
-                    self.state = state
-                    self.emit('frame', t=round(state['time'], 4), arm=rounded(state['arm']), moved={int(i): rounded(now[i]) for i in moved}, now=state['now'], held=state['held'])
-                    ended = state.get('ended')
+                    ended = shown(state)
                     if ended is not None or self.stopping:
                         break
                 timing.append((thought, time.monotonic() - began))
@@ -429,7 +446,19 @@ class Play:
         except Exception:
             traceback.print_exc()
         self.emit('ended', play=play, ended=ended, error=trouble, state=self._short(state))
+        if model == 'planner':
+            self.look()  # Nobody has asked for a picture of this scene yet.
         print(f"{play}: {ended['command'] if ended else 'broken off'}, {len(self.record['parts'])} pieces, app memory now and at most {memory('current')}, {memory('peak')} MB", flush=True)
+
+    def _plan(self, t):
+        """Have the planner look for a way, and tell the page how many it has tried."""
+        told = dict(tried=0, done=False)
+        while not told['done']:
+            self.emit('thinking', t=t, tried=told['tried'])
+            told = self.physics('plan')
+        if not told['found'] and not self.stopping:
+            why = (told['why'] or 'nothing fits').removeprefix('no plan: ')
+            raise Refused(f"The planner tried {told['tried']} ways and none worked. The last problem: {why}." if told['tried'] > 1 else f'The planner sees no way to do this: {why}.')
 
     def look(self):
         """Ask for the camera picture of the scene as it stands, in the background; nothing waits for it."""
@@ -493,7 +522,7 @@ class Play:
             for kind, content in self.pictures.get(picture['name'], {}).items():
                 (folder / f"{picture['name']}.{kind}").write_bytes(content)
         (folder / 'play.json').write_text(json.dumps(dict(
-            play=play, at=time.time(), pile=self.record['pile'], recording=self.record['recording'], colors=self.record['colors'], model=model, weights=self.worker.told.get('model'), ended=ended, pictures=pictures,
+            play=play, at=time.time(), pile=self.record['pile'], recording=self.record['recording'], colors=self.record['colors'], model=model, weights=None if model == 'planner' else self.worker.told.get('model'), ended=ended, pictures=pictures,
             first=self._first(motion, ended), seconds=dict(thinking=[round(a, 3) for a, _ in timing], physics=[round(b, 3) for _, b in timing]))))
         folder.rename(self.store / play)
         for old in sorted(path for path in self.store.iterdir() if path.name[0] != '.')[:-KEPT_PLAYS]:
