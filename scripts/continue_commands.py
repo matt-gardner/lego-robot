@@ -1582,7 +1582,7 @@ def main():
             failed = {f"{args.attempts}/{line['attempt']}" for line in lines if not line['success']}
             jobs = [job for job in jobs if job[1] in failed]
     elif args.starts:
-        piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 1000, 0, list(COMMANDS), args.validation)}, {}
+        piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 10000, 0, list(COMMANDS), args.validation)}, {}  # Many more than there are piles, as each round goes through all of them once.
         for row in json.loads(args.starts.read_text()):
             shown.setdefault(row['recording'].split('/')[0], []).append(row['name'])
         if wrong := set(shown) - piles:
