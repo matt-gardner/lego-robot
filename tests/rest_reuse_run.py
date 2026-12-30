@@ -64,7 +64,8 @@ def leaving_out(ledger):
             left_out.append(world.pieces_left_out())
             if int(ledger) and len(left_out) % 50 == 0:
                 last = world.impulse_ledger()['last_native_interval']
-                digest.update(json.dumps([last['pairs'], last['gravity']], sort_keys=True).encode())
+                rows = sorted(json.dumps(row, sort_keys=True) for row in last['pairs'])  # Groups left out come last.
+                digest.update(json.dumps([rows, last['gravity']], sort_keys=True).encode())
     woken = sum(b < a for a, b in zip(left_out, left_out[1:]))
     return dict(digest=digest.hexdigest(), counts=world.rest_counts(), most=max(left_out), woken=woken)
 

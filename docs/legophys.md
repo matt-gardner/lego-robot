@@ -1270,7 +1270,8 @@ Two further switches need it and are off by default as well:
 
 With all three on, groups in which a tick changes no bit are left out of the
 next ones (`src/pile/sleep.rs`, 0.6.26) until a piece or the arm reaches them or
-they are moved. Nothing is rounded to zero for this and no result changes.
+they are moved. Nothing is rounded to zero for this and no result changes; only
+the ledger lists the rows of such groups last (each piece's rows keep their order).
 `LEGOPHYS_NO_SLEEP=1` turns it off and `World.pieces_left_out()` counts them.
 
 `rust/legophys/bench/rest_cases.py` on `helper/perf2/fast-pile` compares slopes
@@ -1318,6 +1319,14 @@ the whole pile go on after such a call. No failure has been traced to it, but th
 accurate there. In such scenes the outcome can hang on rounding: `pile_0063`, `pile_1205` and `pile_1823` failed with
 0.6.23 and succeeded with a build that differs from it by rounding only. The slow answer cannot decide them either: with
 `LEGOPHYS_GRIP_SWEEPS` at 1 it failed in all three, at 4 it succeeded. Compare settings over many scenes, not one.
+
+Fewer rounds were tried and not kept (`rust/legophys/bench/one_tick.py`: single ticks from 76 saved states of five
+scenes, against 2048 sweeps). Sweeping the arm's own rows 3 to 20 times per round, nearly an exact solve of the arm's
+joints, saves up to 45% of the rounds and halves the 90% error in ordinary grasps (0.39 to 0.17 mm/s), but the extra sweeps
+cost as much as they save. Giving up after 8 rounds once a call has given up saves 5% of the time in ordinary grasps
+and 6 and 17% in two pressed piles, with errors about the same. Without any rounds a tick takes 18 to 50% less time, and the
+errors double. With the hand pressed onto a pile the error (2 to 8 mm/s for the median tick) comes from the whole pile not
+having converged, not from the rounds: 1024 and 2048 sweeps still differ.
 
 `LEGOPHYS_FAST_ROWS=1` (off by default; always on with rounds around the arm)
 sweeps the pile with everything constant worked out beforehand
