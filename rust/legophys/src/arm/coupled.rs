@@ -845,6 +845,10 @@ impl Robot {
         self.cache
             .retain(|&(i, b), _| links[i].intersects(&bounds[b]));
         drop(bounds_span);
+        // LEGOPHYS_NEAR_PAIRS: contacts of a link and a piece that hardly move against each other are kept as well
+        // (pile/near.rs), over the substeps and over the ticks.
+        let near_limit = pile::near::limit().filter(|_| !self.legacy && self.external.is_some());
+        let mut near = if near_limit.is_some() { pile::rest::take_near() } else { Default::default() };
         for (i, f) in frames.iter().enumerate() {
             for (b, p) in poses.iter().enumerate() {
                 if !links[i].intersects(&bounds[b]) {
@@ -853,6 +857,12 @@ impl Robot {
                 let pair = self.cache.entry((i, b)).or_default();
                 pair.start = f.inv_mul(p);
                 pair.gap = f64::from(margin);
+                let key = (pile::near::LINK + i, b);
+                let kept = near_limit.filter(|_| !pile::looking_ahead()).is_some_and(|limit| {
+                    let region = pile::near::region(&links[i], &bounds[b]);
+                    near.reuse(key, &mut pair.manifolds, &pair.start, (p.inverse_transform_point(&region.0), region.1), margin, limit).is_some()
+                });
+                if !kept {
                 let manifold_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_MANIFOLDS);
                 let arm_face_clip = !self.legacy && !crate::env_flag!("LEGOPHYS_NO_ARM_FACE_CLIP");
                 let old_manifolds = if arm_face_clip { pair.manifolds.clone() } else { Vec::new() };
@@ -928,6 +938,12 @@ impl Robot {
                     crate::arm::seam::fix(self.shapes[i].as_ref(), geometry.shape(b).as_ref(), &pair.start.cast(), &mut pair.manifolds);
                 }
                 drop(manifold_span);
+                if near_limit.is_some() {
+                    near.found(key, &pair.manifolds, &pair.start, margin, 0, || {
+                        crate::pile::near::distance(&pair.start, &self.shapes[i], geometry.shape(b))
+                    });
+                }
+                }
                 for (mi, m) in pair.manifolds.iter_mut().enumerate() {
                     let local = m.subshape_pos1.unwrap_or_default();
                     if i >= 4 && crate::env_flag!("LEGOPHYS_DIAG_ARM_MANIFOLD_LOG") && !m.points.is_empty() {
@@ -1034,6 +1050,9 @@ impl Robot {
                     }
                 }
             }
+        }
+        if near_limit.is_some() {
+            pile::rest::put_near(near);
         }
         if let Some(driver) = &mut self.external {
             driver.self_contacts.clear();

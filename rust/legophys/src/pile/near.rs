@@ -10,6 +10,8 @@ use super::*;
 use rapier3d::parry::bounding_volume::Aabb;
 use std::collections::HashMap;
 
+/// Links of the arm are numbered from here where a pair names its first body.
+pub(crate) const LINK: usize = 1 << 20;
 /// A pair whose contacts would have to reach further than they were looked for is looked at again.
 const FURTHER: f32 = 1.1;
 /// What is left of a distance (mm) counts as closed: rounding of the single-precision query.
@@ -80,6 +82,11 @@ pub(crate) fn turned(spin: &V, dt: f64, radius: f64) -> f64 {
     spin.norm() * dt * radius
 }
 
+/// How far apart two pieces are at least; 0 if they are not, or the query fails.
+pub(crate) fn distance(second_in_first: &Isometry3<f64>, first: &SharedShape, second: &SharedShape) -> f64 {
+    rapier3d::parry::query::QueryDispatcher::distance(&DefaultQueryDispatcher, &second_in_first.cast(), first.as_ref(), second.as_ref()).map_or(0., f64::from)
+}
+
 /// The region where two pieces can touch: its middle and the largest distance from there.
 pub(crate) fn region(a: &Aabb, b: &Aabb) -> (rapier3d::na::Point3<f64>, f64) {
     let (low, high) = (a.mins.coords.sup(&b.mins.coords).cast::<f64>(), a.maxs.coords.inf(&b.maxs.coords).cast::<f64>());
@@ -93,55 +100,47 @@ impl Pairs {
     }
 
     pub fn keep(&mut self, cache: &BTreeMap<(usize, usize), Pair>) {
-        self.0.retain(|key, _| cache.contains_key(key));
+        self.0.retain(|key, _| key.0 >= LINK || cache.contains_key(key));
     }
 
-    /// Bring a hardly moved pair up to date: the number of one-tick manifolds appended, or None to look again.
+    /// Bring a hardly moved pair up to date: the manifolds for this tick only, or None to look again. `now` is the second
+    /// piece as seen from the first, `region` where they can touch, in the second piece's own frame.
     pub fn reuse(
         &mut self,
         key: (usize, usize),
-        pair: &mut Pair,
-        poses: &[Isometry3<f64>],
+        manifolds: &mut [ContactManifold<(), V>],
+        now: &Isometry3<f64>,
         region: (rapier3d::na::Point3<f64>, f64),
         prediction: f32,
         limit: f64,
-    ) -> Option<usize> {
+    ) -> Option<&[ContactManifold<(), V>]> {
         let found = self.0.get_mut(&key)?;
-        if pair.manifolds.len() != found.own {
+        if manifolds.len() != found.own {
             return None;
         }
-        let now = poses[key.0].inv_mul(&poses[key.1]);
-        let motion = moved(&found.found, &now, &poses[key.1].inverse_transform_point(&region.0), region.1);
+        let motion = moved(&found.found, now, &region.0, region.1);
         if found.empty && motion + f64::from(prediction) + SPARE <= found.distance {
-            return Some(0);
+            return Some(&[]);
         }
         // A NaN is looked at again.
         if !(motion <= limit) || prediction > FURTHER * found.prediction {
             return None;
         }
-        let last = std::mem::replace(&mut found.last, now);
-        for m in pair.manifolds.iter_mut().chain(&mut found.added) {
-            carry(m, &last, &now);
+        let last = std::mem::replace(&mut found.last, *now);
+        for m in manifolds.iter_mut().chain(&mut found.added) {
+            carry(m, &last, now);
         }
-        for m in &found.added {
-            let mut m = m.clone();
-            for p in &mut m.points {
-                p.data = pair.curved_warm.iter().find(|w| w.0 == m.subshape1 && w.1 == m.subshape2 && (w.2 - p.local_p1).norm() < 0.1).map_or(V::zeros(), |w| w.3);
-            }
-            pair.manifolds.push(m);
-        }
-        Some(found.added.len())
+        Some(&found.added)
     }
 
     /// Remember what detection found; the last `added` manifolds are for this tick only. `distance` is asked for a pair
     /// that comes out without contacts a second time.
-    pub fn found(&mut self, key: (usize, usize), pair: &Pair, poses: &[Isometry3<f64>], prediction: f32, added: usize, distance: impl FnOnce() -> f64) {
-        let own = pair.manifolds.len() - added;
-        let empty = pair.manifolds.iter().all(|m| m.points.is_empty());
+    pub fn found(&mut self, key: (usize, usize), manifolds: &[ContactManifold<(), V>], now: &Isometry3<f64>, prediction: f32, added: usize, distance: impl FnOnce() -> f64) {
+        let own = manifolds.len() - added;
+        let empty = manifolds.iter().all(|m| m.points.is_empty());
         let again = empty && self.0.get(&key).is_some_and(|f| f.empty);
-        let now = poses[key.0].inv_mul(&poses[key.1]);
         let distance = if again { distance() } else { 0. };
-        self.0.insert(key, Found { found: now, last: now, prediction, own, added: pair.manifolds[own..].to_vec(), empty, distance });
+        self.0.insert(key, Found { found: *now, last: *now, prediction, own, added: manifolds[own..].to_vec(), empty, distance });
     }
 }
 

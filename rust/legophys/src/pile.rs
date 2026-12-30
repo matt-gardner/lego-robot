@@ -689,9 +689,9 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         m.points.push(p);
     }
 }
-mod near;
+pub(crate) mod near;
 mod problem_dump;
-mod rest;
+pub(crate) mod rest;
 mod still;
 #[cfg(all(feature = "python", not(test)))]
 mod python;
@@ -2737,6 +2737,11 @@ struct Met {
     added: Option<usize>,
 }
 
+/// Whether this is a second pass over a tick, with the motion the first one ended with: then everything is looked at anew.
+pub(crate) fn looking_ahead() -> bool {
+    CC1_HINT.with(|h| h.borrow().is_some())
+}
+
 /// LEGOPHYS_PAIR_THREADS=N: so many threads look for contacts. The result is the same to the last bit.
 fn pair_threads() -> usize {
     crate::env_flag_usize("LEGOPHYS_PAIR_THREADS").unwrap_or(1).max(1)
@@ -3109,7 +3114,7 @@ fn advance_scene(
     let mut near_pairs = if near_limit.is_some() { rest::take_near() } else { Default::default() };
     near_pairs.keep(cache);
     let refresh = !unified && robot.as_ref().is_some_and(|(r, _)| !r.legacy);
-    let look_all = CC1_HINT.with(|h| h.borrow().is_some());
+    let look_all = looking_ahead();
     let slow = if still_on && CC1_HINT.with(|h| h.borrow().is_none()) { still::slow(bodies) } else { vec![false; bodies.len()] };
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
@@ -3140,7 +3145,21 @@ fn advance_scene(
             let prediction = if reach > 0.02 { reach } else { 0.02 };
             let added = match near_limit {
                 Some(_) if look_all => None,
-                Some(limit) => near_pairs.reuse((a, b), pair, poses, near::region(&bounds[a], &bounds[b]), prediction, limit),
+                Some(limit) => {
+                    let (middle, radius) = near::region(&bounds[a], &bounds[b]);
+                    let region = (poses[b].inverse_transform_point(&middle), radius);
+                    let added = near_pairs.reuse((a, b), &mut pair.manifolds, &poses[a].inv_mul(&poses[b]), region, prediction, limit);
+                    added.map(|added| {
+                        for m in added {
+                            let mut m = m.clone();
+                            for p in &mut m.points {
+                                p.data = pair.curved_warm.iter().find(|w| w.0 == m.subshape1 && w.1 == m.subshape2 && (w.2 - p.local_p1).norm() < 0.1).map_or(V::zeros(), |w| w.3);
+                            }
+                            pair.manifolds.push(m);
+                        }
+                        added.len()
+                    })
+                }
                 None if slow[a] && slow[b] => still_pairs.reuse((a, b), pair, poses, prediction),
                 None => None,
             };
@@ -3149,11 +3168,8 @@ fn advance_scene(
     }
     look.all(&mut met, cache, |&Met { pair: (a, b), prediction, .. }, pair, added| {
         if near_limit.is_some() {
-            near_pairs.found((a, b), pair, poses, prediction, added, || {
-                let relative = transforms[a].inv_mul(&transforms[b]);
-                let (first, second) = (look.shape(a, b), geometry.shape(b));
-                rapier3d::parry::query::QueryDispatcher::distance(&DefaultQueryDispatcher, &relative, first.as_ref(), second.as_ref()).map_or(0., f64::from)
-            });
+            let relative = poses[a].inv_mul(&poses[b]);
+            near_pairs.found((a, b), &pair.manifolds, &relative, prediction, added, || near::distance(&relative, look.shape(a, b), geometry.shape(b)));
         } else if still_on {
             still_pairs.found((a, b), pair, poses, prediction, added);
         }
