@@ -22,7 +22,7 @@ before, taught = Counter(), set()
 
 def start(name):
     """Try and decision a correction starts from; the same in every set. The tries of one group (uCYCLE-GROUP-TRY) are still the same at their first decision."""
-    return re.sub(r'^(u\d+-\d+)-\d+(-\d+-0)$', r'\1\2', name.split('attempts-')[-1].rsplit('-', 2)[0])
+    return re.sub(r'^(e\d+)-\d+-(\d+-0)$', r'\1-\2', re.sub(r'^(u\d+-\d+)-\d+(-\d+-0)$', r'\1\2', name.split('attempts-')[-1].rsplit('-', 2)[0]))  # And eTIME-TRY-SEED.
 
 
 for folder in args.also:
