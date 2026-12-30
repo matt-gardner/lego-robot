@@ -11,6 +11,7 @@ struct Settings {
     /// Stiffness of a contact point, N/m.
     stiffness: f64,
     ease: f64,
+    keep: f64,
     steps: usize,
     settled: f64,
     round: f64,
@@ -25,6 +26,7 @@ fn settings() -> &'static Settings {
     S.get_or_init(|| Settings {
         stiffness: setting("LEGOPHYS_SOFT_K", 3e4),
         ease: setting("LEGOPHYS_SOFT_EASE", 4e-3),
+        keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         steps: setting("LEGOPHYS_SOFT_STEPS", 60.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
         round: setting("LEGOPHYS_SOFT_ROUND", 0.),
@@ -117,7 +119,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let built = busy();
     let order = direct::order(arm + 1, p.joined());
     let ordered = busy();
-    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, round: o.round, shrink: o.shrink, follow: 0, trace: o.log == 1 };
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, trace: o.log == 1 };
     let cost = p.solve(&law, &mut u, &order, o.steps, o.settled);
     let solved = busy();
 

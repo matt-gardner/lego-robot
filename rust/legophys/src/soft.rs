@@ -21,6 +21,8 @@ pub struct Law {
     /// Seconds that overlap takes to fall by a factor of e, on top of the step.
     pub ease: f64,
     pub step: f64,
+    /// Share of the last load that is remembered.
+    pub keep: f64,
     /// Speed (mm/s) over which the stiffness is rounded in the first step, and by how much less in each further one.
     pub round: f64,
     pub shrink: f64,
@@ -152,7 +154,9 @@ impl Problem {
             Fixed {
                 at: s.at,
                 n: s.normal,
-                push: -w * s.gap / if s.gap > 0. { law.step } else { law.step + law.ease },
+                // The load is remembered like the friction: a steady one needs no overlap, which only shifts it until
+                // it is gone.
+                push: law.keep * along.max(0.) - w * s.gap / if s.gap > 0. { law.step } else { law.step + law.ease },
                 held: std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]),
             }
         }).collect();
