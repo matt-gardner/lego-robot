@@ -13,8 +13,10 @@ from pathlib import Path
 parser = argparse.ArgumentParser()
 parser.add_argument('results', type=Path)
 parser.add_argument('--most', type=int, default=4)
+parser.add_argument('--never', type=Path, help='file with piles that must not be taught')
 parser.add_argument('--also', type=Path, nargs='*', default=[], help='results of sets that are handed over: what a task has there counts')
 args = parser.parse_args()
+never = set(args.never.read_text().split()) if args.never else set()
 before, taught = Counter(), set()
 
 
@@ -31,7 +33,7 @@ for folder in args.also:
 use, turns = set((args.results / 'use.txt').read_text().split()), json.loads((args.results / 'frames.json').read_text())
 tasks, out = defaultdict(lambda: defaultdict(list)), []
 for row in map(json.loads, (args.results / 'rows.jsonl').read_text().splitlines()):
-    if row['id'] in use and start(row['id']) in taught:
+    if row['id'] in use and (row['pile'] in never or start(row['id']) in taught):
         out.append(row['id'])
     elif row['id'] in use:
         taught.add(start(row['id']))
