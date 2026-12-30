@@ -56,7 +56,7 @@ def physics(pipe, robot, wheels, interrupt):
             return
         try:
             if name == 'facts':
-                answer = dict(limits=table.limits.tolist(), home=table.home.tolist(), opened=table.arm.opened, fovy=planner.camera_fovy(table.arm), reach=[*planner.REACH, planner.AZIMUTH])
+                answer = dict(limits=table.limits.tolist(), chain=tables.chain(table.arm), home=table.home.tolist(), opened=table.arm.opened, fovy=planner.camera_fovy(table.arm), reach=[*planner.REACH, planner.AZIMUTH])
             else:
                 answer = table.plan(interrupt.is_set) if name == 'plan' else getattr(table, name)(*args)
             pipe.send(('done', answer))

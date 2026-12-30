@@ -11,6 +11,8 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) 348px; background: #
 #stage { position: relative; min-width: 0; height: 100dvh; }
 #view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
 #view.pointing { cursor: pointer; }
+#view.grabbing { cursor: grab; }
+#view.grabbing:active { cursor: grabbing; }
 #hint { position: absolute; top: 16px; left: calc(50% + clamp(220px, 27vw, 320px) / 2); transform: translateX(-50%); padding: 8px 16px; border-radius: 99px; background: rgb(28 35 43 / .86); color: #fff; font-weight: 550; white-space: nowrap; pointer-events: none; transition: opacity .2s; }
 #hint:empty { opacity: 0; }
 
@@ -88,6 +90,7 @@ select { padding: 6px 8px; border: 1px solid #c9d1d9; border-radius: 8px; backgr
 @keyframes pulse { to { opacity: .3; } }
 
 .slider { display: grid; grid-template-columns: 92px 1fr 44px; gap: 8px; align-items: center; margin-top: 6px; font-size: 13.5px; }
+.slider.now span { color: var(--blue); font-weight: 600; }
 .slider input { width: 100%; min-width: 0; accent-color: var(--blue); }
 .slider output { text-align: right; color: var(--soft); font-variant-numeric: tabular-nums; }
 

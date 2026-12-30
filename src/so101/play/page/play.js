@@ -1,5 +1,6 @@
 // The play page: what is chosen, what may be clicked now, and showing what the server tells.
 import {View, unpack} from "./view.js";
+import {armAt} from "./arm.js";
 
 const $ = id => document.getElementById(id);
 const SAYS = {
@@ -9,12 +10,14 @@ const SAYS = {
   view: "Bring the piece to the middle of the robot's camera picture, touching nothing.",
 };
 const JOINTS = ["Turn", "Shoulder", "Elbow", "Wrist bend", "Wrist twist", "Gripper"];
+const PULLS = {hand: "Drag to move the hand. Hold Shift to go up and down", lift: "Drag to move the hand up and down", 0: "Drag to turn the arm", 1: "Drag to bend the shoulder", 2: "Drag to bend the elbow",
+  3: "Drag to bend the wrist", 4: "Drag to twist the hand", 5: "Drag to open or close the gripper"};
 const needsSpot = () => chosen.command === "place" || chosen.command === "push";
 // The catalog's names tell which picture was printed on a piece, which nobody can see here.
 const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/(\d) +x +(?=\d)/g, "$1 × ").replace(/^[~=_]+/, "");
 
 let all, chosen = {command: "grasp", target: null, goal: null, model: "rl"}, scene = null, state = null, worker = {state: "off", text: "", usable: true};
-let picking = "piece", running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false;
+let picking = "piece", running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false, overArm = null;
 // The motion on show: `frames` of {t, arm, bodies}, the moment `at`, and whether it is live, playing or paused.
 let film = null, watched = null;
 
@@ -29,7 +32,23 @@ const view = new View($("view"), {
     view.setHover(open && !spot && found ? found.piece : null);
     $("view").classList.toggle("pointing", Boolean(open && found && (spot || found.piece !== null)));
   },
-  hand: (position, done) => aim({position}, done),
+  /** The chain and joints of the arm if it may be moved by hand now. */
+  arm: () => all?.facts.chain && state && joints.length && !running && !film?.old && !film?.finishing ? {chain: all.facts.chain, joints} : null,
+  overArm(part) {
+    overArm = part;
+    $("view").classList.toggle("grabbing", part !== null);
+    if (all) show();
+  },
+  moved(next, done) {
+    if (state.held !== null && state.held !== undefined) {
+      if (done) { toast("The hand holds a piece. Give it a command, or go back to the start, before moving the arm."); begin(state); }
+      return;
+    }
+    const [low, high] = limits[5];
+    if (Math.abs(next[5] - joints[5]) > (high - low) / 1000) jawSet = true;
+    byHand = true;
+    moveTo(next, done);
+  },
 });
 view.before = now => advance(now);
 
@@ -106,7 +125,8 @@ async function happened(event) {
     $("result").hidden = true;
     if (film?.old) await setScene(all.scene ?? scene, event.state.bodies);
     if (event.scene) all.scene = event.scene;
-    begin(event.state);
+    if (view.grabbed?.moved && !event.scene) state = event.state;  // The person has taken hold of the arm again already.
+    else begin(event.state);
   } else if (event.kind === "colors") {
     scene.colors = event.colors;
     view.setColors(event.colors);
@@ -315,8 +335,8 @@ function buildSliders(ranges) {
     row.className = "slider";
     row.innerHTML = `<span>${name}</span><input type="range" step="0.005" min="${ranges[i][0]}" max="${ranges[i][1]}"><output></output>`;
     const input = row.querySelector("input");
-    input.oninput = () => { joints[i] = Number(input.value); if (i === 5) jawSet = true; aim({}, false); };
-    input.onchange = () => aim({}, true);
+    input.oninput = () => { if (i === 5) jawSet = true; moveTo(joints.with(i, Number(input.value)), false); };
+    input.onchange = () => moveTo(joints, true);
     $("sliders").append(row);
   });
 }
@@ -329,30 +349,31 @@ function setSliders() {
   });
 }
 
+/** Show the arm at these joints at once. Whether it can stand there the server says a moment later; once the person lets go it moves there. */
+function moveTo(next, done) {
+  joints = [...next];
+  film = null;
+  view.poseArm(armAt(all.facts.chain, joints).poses);
+  setSliders();
+  check(done);
+  show();
+}
+
 // Only the newest wish is sent; those that a slow answer overtakes are dropped.
 let wish = null, asking = false;
-async function aim(what, done) {
-  wish = {...what, done: done || Boolean(wish?.done)};
-  setSliders();
+async function check(done) {
+  wish = {done: done || Boolean(wish?.done)};
   if (asking) return;
   asking = true;
   while (wish) {
-    const {position, done} = wish;
+    const {done} = wish, asked = joints;
     wish = null;
     try {
-      const told = await ask("check", position ? {joints, position} : {joints}, true);
-      if (position || !wish) joints = told.joints;
-      blocked = told.reached === false ? {text: "The hand cannot reach that point."} : told.problem;
-      film = null;
-      view.poseArm(told.arm);
-      view.setBlocked(blocked && told.reached !== false ? blocked : null);
-      if (!position || done) view.setHandle(told.hand);
-      setSliders();
-      if (done && told.reached === false) {
-        toast("The hand cannot reach that point, so it stays where it was.");
-        if (state) begin(state);
-        view.setHandle(state?.hand);
-      } else if (done && !told.problem) await ask("move", {joints, jaw_set: jawSet});
+      const {problem} = await ask("check", {joints: asked}, true);
+      if (running || film) continue;  // Something else has happened to the arm meanwhile.
+      blocked = problem;
+      view.setBlocked(blocked);
+      if (done && !problem && asked === joints) await ask("move", {joints, jaw_set: jawSet});
     } catch (error) {
       toast(error.message);
       if (state) begin(state);
@@ -437,7 +458,7 @@ function show() {
   const decides = film?.planned ? `The planner looks for a way that works …${film.tried ? ` ${film.tried} tried` : ""}`
     : {loading: "The model is loading …", waiting: "The model is learning, the robot waits …", away: "Waiting for the model to come back …"}[worker.state] ?? "The robot decides …";
   $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? decides : "")
-    : busy ? "" : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
+    : busy ? "" : overArm !== null ? PULLS[overArm] : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);
   $("run").classList.toggle("second", !running && !$("result").hidden && !$("replay").hidden);  // Replay is the next click then.
@@ -456,8 +477,8 @@ function show() {
   $("pose-problem").hidden = !blocked;
   $("pose-problem").className = "warning bad";
   $("pose-problem").textContent = blocked ? `${blocked.text} Move it a little.` : "";
-  if (!byHand || busy || old) view.setHandle(null);
-  else if (!view.gizmo.object && state) view.setHandle(state.hand);
+  view.setGrips(byHand && !busy && !old);
+  [...$("sliders").children].forEach((row, i) => row.classList.toggle("now", i === overArm));
 
   for (const [key, text] of Object.entries(worker.models ?? {})) {  // The newest model changes while the page is open.
     const option = [...$("model").options].find(option => option.value === key);

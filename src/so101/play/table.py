@@ -13,6 +13,7 @@ from so101 import arm_planner as planner
 from so101 import command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
+from so101.grasp_continuation import quaternion
 from so101.policy_trial import LIFTED, SETTLE_S, PolicyTrial, next_frame_tick
 
 COMMANDS = ('grasp', 'place', 'push', 'view')
@@ -123,6 +124,26 @@ class Snapshot:
         trial = self._copy(self.trial)
         trial.demo.recorder.spent = 0.
         return trial
+
+
+def chain(arm):
+    """How the arm hangs together, for whoever moves it without the engine: page/arm.js does.
+
+    For each joint where its link lies in the one before, and the axis and a point of it in the link's own frame. Taken
+    from the engine's own forward kinematics, at zero and with each joint turned by one radian.
+    """
+    split = lambda pose: (np.asarray(pose[:3], float), planner.rotation(pose[3:]))
+    links = lambda q: [split(pose) for pose in np.asarray(arm.world.arm_fk([float(value) for value in q]), float)]
+    limits, rest, before, joints = np.asarray(arm.world.arm_limits(), float), links(np.zeros(6)), (np.zeros(3), np.eye(3)), []
+    for i, (place, turn) in enumerate(rest):
+        moved_place, moved = links(np.eye(6)[i])[i]
+        swing, shift = turn.T @ moved, turn.T @ (moved_place - place)  # In the link's own frame.
+        axis = np.array([swing[2, 1] - swing[1, 2], swing[0, 2] - swing[2, 0], swing[1, 0] - swing[0, 1]]) / (2 * np.sin(1.))
+        pivot = np.linalg.lstsq(np.eye(3) - swing, shift, rcond=None)[0]
+        joints.append(dict(at=(before[1].T @ (place - before[0])).tolist(), turn=quaternion(before[1].T @ turn).tolist(), axis=axis.tolist(), pivot=pivot.tolist(), limits=limits[i].tolist()))
+        before = place, turn
+    site, (place, turn) = arm.site(np.zeros(6)), rest[4]
+    return dict(joints=joints, hand=dict(at=(turn.T @ (site[:3] - place)).tolist(), fingers=(-turn.T @ planner.rotation(site[3:])[:, 2]).tolist()))
 
 
 class Table:

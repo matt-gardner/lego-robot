@@ -1,10 +1,12 @@
 // The 3D view: the table, the pieces, the robot, and what the mouse does to them. Lengths are metres, z points up.
 import * as THREE from "three";
 import {OrbitControls} from "./three/OrbitControls.js";
-import {TransformControls} from "./three/TransformControls.js";
 import {RoomEnvironment} from "./three/RoomEnvironment.js";
+import {armAt, cross, drag, into, leanAt, limited, minus, out} from "./arm.js";
 
-const TABLE = -0.003, TOLD = 0xe02aa8, SPOT = 0x0a9a83;
+const TABLE = -0.003, TOLD = 0xe02aa8, SPOT = 0x0a9a83, GRIP = 0x1264c4;
+const HAND = 4, TWIST = 4, GRIPPER = 5;  // Which link is the hand, and the joints that twist it and move its finger.
+const LOWEST = .005, HIGHEST = .42, NEAREST = .07, FARTHEST = .46;  // Metres, for the point between the fingers.
 
 /** The arrays and head of a packed message, see meshes.py. */
 export function unpack(buffer) {
@@ -18,9 +20,10 @@ export function unpack(buffer) {
 const setPose = (object, p) => { object.position.set(p[0], p[1], p[2]); object.quaternion.set(p[4], p[5], p[6], p[3]); };
 
 export class View {
-  /** `on` holds what to do at: click({piece, point}), hover(piece), hand(position, done). */
+  /** `on` holds what to do at: click({piece, point}), hover(piece), and for the arm: arm(), {chain, joints} or null while it
+   * may not be moved, overArm(part), and moved(joints, done). A part is "hand", "lift" or the number of a joint. */
   constructor(canvas, on) {
-    this.canvas = canvas; this.on = on; this.pieces = []; this.told = null; this.ghost = null;
+    this.canvas = canvas; this.on = on; this.pieces = []; this.told = null; this.ghost = null; this.grabbed = null;
     const renderer = this.renderer = new THREE.WebGLRenderer({canvas, antialias: true});
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
@@ -74,19 +77,9 @@ export class View {
     this.orbit.maxDistance = 1.6;
     this.orbit.maxPolarAngle = Math.PI * .495;
     this.orbit.update();
-    this.orbit.addEventListener("change", () => this.touch());
+    this.orbit.addEventListener("change", () => { if (this.lift?.visible) this.setGrips(true); this.touch(); });
 
-    this.handle = new THREE.Object3D();
-    scene.add(this.handle);
-    this.gizmo = new TransformControls(camera, canvas);
-    this.gizmo.setSize(.8);
-    this.gizmo.addEventListener("dragging-changed", event => {
-      this.orbit.enabled = !event.value;
-      if (!event.value) this.on.hand(this.handle.position.toArray(), true);
-    });
-    this.gizmo.addEventListener("objectChange", () => this.on.hand(this.handle.position.toArray(), false));
-    this.gizmo.addEventListener("change", () => this.touch());
-    scene.add(this.gizmo.getHelper());
+    this.makeGrips();
 
     this.ray = new THREE.Raycaster();
     this.point3 = new THREE.Vector3();
@@ -123,6 +116,7 @@ export class View {
 
   draw(now) {
     this.before?.(now);
+    this.lookUnderMouse();
     if (!this.orbit.update() && !this.dirty) return;
     this.dirty = false;
     if (this.told !== null) {
@@ -163,7 +157,27 @@ export class View {
   listen() {
     let down = null;
     const canvas = this.canvas;
-    canvas.addEventListener("pointerdown", event => { down = event.button === 0 && !this.gizmo.axis ? [event.clientX, event.clientY] : null; });
+    // Before the camera's own listeners: what takes hold of the arm must not turn the view as well.
+    canvas.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || this.grabbed || !this.grab(event)) return;
+      event.stopImmediatePropagation();
+      canvas.setPointerCapture(event.pointerId);
+    }, {capture: true});
+    canvas.addEventListener("pointermove", event => {
+      if (!this.grabbed) return;
+      event.stopImmediatePropagation();
+      this.pull(event);
+    }, {capture: true});
+    for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, event => {
+      if (!this.grabbed) return;
+      event.stopImmediatePropagation();
+      const {moved} = this.grabbed;
+      this.grabbed = null;
+      this.guide.visible = false;
+      this.touch();
+      if (moved) this.on.moved(this.on.arm().joints, true);
+    }, {capture: true});
+    canvas.addEventListener("pointerdown", event => { down = event.button === 0 ? [event.clientX, event.clientY] : null; });
     canvas.addEventListener("pointerup", event => {
       if (down && Math.hypot(event.clientX - down[0], event.clientY - down[1]) < 5) {
         const found = this.under(event);
@@ -171,19 +185,150 @@ export class View {
       }
       down = null;
     });
-    canvas.addEventListener("pointermove", event => {
-      if (event.buttons) return;
-      const found = this.gizmo.axis ? null : this.under(event);
-      this.on.hover(found);
-    });
-    canvas.addEventListener("pointerleave", () => this.on.hover(null));
+    canvas.addEventListener("pointermove", event => { this.over = event.buttons ? null : event; });  // Looked at when the next picture is due: a mouse tells more often than that.
+    canvas.addEventListener("pointerleave", () => { this.over = null; if (!this.grabbed) { this.setPart(null); this.on.hover(null); } });
+  }
+
+  lookUnderMouse() {
+    const event = this.over;
+    this.over = null;
+    if (!event || this.grabbed) return;
+    const part = this.armUnder(event)?.part ?? null;
+    this.setPart(part);
+    this.on.hover(part === null ? this.under(event) : null);
+  }
+
+  // --- taking hold of the arm ---
+
+  /** The ring that twists the hand, the arrow that lifts it, and the line that shows where above the table it is. */
+  makeGrips() {
+    const paint = more => new THREE.MeshBasicMaterial({color: GRIP, transparent: true, opacity: .85, depthTest: false, depthWrite: false, toneMapped: false, ...more});
+    const unseen = new THREE.MeshBasicMaterial({visible: false});
+    this.twist = new THREE.Group();
+    this.twist.add(new THREE.Mesh(new THREE.TorusGeometry(.052, .0016, 12, 72), paint()), new THREE.Mesh(new THREE.TorusGeometry(.052, .007, 8, 36), unseen));
+    this.lift = new THREE.Group();
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(.0018, .0018, .036, 12), paint()), up = new THREE.Mesh(new THREE.ConeGeometry(.0065, .014, 20), paint()), low = up.clone();
+    up.position.y = .025; low.position.y = -.025; low.rotation.x = Math.PI;
+    this.lift.add(shaft, up, low, new THREE.Mesh(new THREE.CylinderGeometry(.011, .011, .07, 8), unseen));
+    this.lift.rotation.x = Math.PI / 2;  // Cylinders lie along y.
+    this.twist.userData.part = TWIST; this.lift.userData.part = "lift";
+    for (const grip of [this.twist, this.lift]) { grip.visible = false; grip.renderOrder = 9; grip.children.forEach(child => { child.renderOrder = 9; }); }
+    this.guide = new THREE.Group();
+    this.guide.ring = this.marker(GRIP);
+    this.guide.ring.visible = true;
+    this.guide.line = new THREE.Mesh(new THREE.CylinderGeometry(.0006, .0006, 1, 6), paint({opacity: .6, depthTest: true}));
+    this.guide.line.rotation.x = Math.PI / 2;
+    this.guide.add(this.guide.ring, this.guide.line);
+    this.guide.visible = false;
+    this.scene.add(this.twist, this.lift, this.guide);
+  }
+
+  /** Put ring, arrow and line where the hand is now. `shown`: whether the ring and the arrow are wanted. */
+  setGrips(shown) {
+    const told = shown || this.guide.visible ? this.on.arm() : null;
+    this.twist.visible = this.lift.visible = Boolean(shown && told);
+    if (told) {
+      const {pivots, axes, hand} = armAt(told.chain, told.joints);
+      this.twist.position.fromArray(pivots[TWIST]);
+      this.twist.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), new THREE.Vector3(...axes[TWIST]));
+      const side = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0).setZ(0).normalize();
+      this.lift.position.fromArray(hand).addScaledVector(side, .07);
+      if (this.point3.copy(this.lift.position).project(this.camera).x > .85) this.lift.position.addScaledVector(side, -.14);  // Beside the hand, but inside the picture.
+      this.guide.ring.position.set(hand[0], hand[1], TABLE + .0004);
+      this.guide.line.position.set(hand[0], hand[1], (hand[2] + TABLE) / 2);
+      this.guide.line.scale.y = Math.max(.001, hand[2] - TABLE);
+    }
+    this.touch();
+  }
+
+  aimRay(event) {
+    const box = this.canvas.getBoundingClientRect();
+    this.ray.setFromCamera(new THREE.Vector2((event.clientX - box.left) / box.width * 2 - 1, 1 - (event.clientY - box.top) / box.height * 2), this.camera);
+    return this.ray;
+  }
+
+  /** What of the arm the mouse is on, as {part, link, point}; null as well where the arm may not be moved. */
+  armUnder(event) {
+    if (!this.links || !this.on.arm()) return null;
+    const ray = this.aimRay(event), grips = [this.twist, this.lift].filter(grip => grip.visible);
+    const grip = ray.intersectObjects(grips, true)[0];
+    if (grip) return {part: grip.object.parent.userData.part, link: HAND, point: grip.point.toArray()};
+    const hit = ray.intersectObjects([...this.links, ...this.pieces, this.table], true)[0], link = this.links.indexOf(hit?.object.parent) - 1;
+    if (link < -1 || !hit || hit.object.parent === null || !this.links.includes(hit.object.parent)) return null;
+    return {part: link === HAND ? "hand" : link === GRIPPER ? GRIPPER : Math.max(0, link), link: Math.max(0, link), point: hit.point.toArray()};  // The foot turns the arm, too.
+  }
+
+  setPart(part) {
+    if (this.part === part) return;
+    this.part = part;
+    const link = part === null || part === "lift" ? null : part === "hand" || part === TWIST ? HAND + 1 : part + 1;
+    this.robotMaterials?.forEach(({material, of}) => material.emissive.set(of === link ? 0x16324f : 0));
+    this.on.overArm(part);
+    this.touch();
+  }
+
+  grab(event) {
+    const hit = this.armUnder(event);
+    if (!hit) return false;
+    const {chain, joints} = this.on.arm(), arm = armAt(chain, joints);
+    this.setPart(hit.part);
+    this.on.hover(null);
+    this.grabbed = {...hit, held: into(arm.poses[hit.link], hit.point), at: [event.clientX, event.clientY], moved: false,
+      lean: leanAt(chain, joints), before: arm.hand[2], height: arm.hand[2]};
+    return true;
+  }
+
+  pull(event) {
+    const held = this.grabbed, told = this.on.arm();
+    if (!told || !held.moved && Math.hypot(event.clientX - held.at[0], event.clientY - held.at[1]) < 3) return;
+    held.moved = true;
+    const joints = held.part === "hand" || held.part === "lift" ? this.pullHand(event, told, held) : this.pullJoint(event, told, held);
+    this.guide.visible = held.part === "hand" || held.part === "lift";
+    if (joints) this.on.moved(joints, false);
+  }
+
+  /** Where the mouse's ray meets the plane through `point`, or null. */
+  onPlane(event, normal, point) {
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, new THREE.Vector3(...point));
+    return this.aimRay(event).ray.intersectPlane(plane, new THREE.Vector3())?.toArray() ?? null;
+  }
+
+  /** The hand stays under the mouse: over the table at its height, or straight up and down with Shift or the arrow. Seen from low down, where the table is a thin line, sideways and up at once. */
+  pullHand(event, {chain, joints}, held) {
+    const arm = armAt(chain, joints), here = held.part === "lift" ? this.lift.position.toArray() : out(arm.poses[HAND], held.held);
+    const facing = this.camera.getWorldDirection(new THREE.Vector3()), upright = facing.clone().setZ(0).normalize();
+    if (held.part === "lift") held.off ??= held.point[2] - here[2];
+    const lift = held.part === "lift" || event.shiftKey, flat = !lift && Math.abs(facing.z) > .2;
+    const met = this.onPlane(event, flat ? new THREE.Vector3(0, 0, 1) : upright, here);
+    if (!met) return null;
+    const step = minus(met, here);
+    if (!flat) held.height = Math.min(HIGHEST, Math.max(LOWEST, arm.hand[2] + step[2] - (held.off ?? 0)));
+    let x = arm.hand[0] + (lift ? 0 : step[0]), y = arm.hand[1] + (lift ? 0 : step[1]);
+    if (lift) [x, y] = held.over ??= [arm.hand[0], arm.hand[1]];  // Straight up, however the arm bends.
+    else held.over = null;
+    const far = Math.hypot(x, y), share = Math.min(FARTHEST, Math.max(NEAREST, far)) / Math.max(far, 1e-6);
+    return drag(chain, joints, [x * share, y * share, held.height], held.lean, held.before);
+  }
+
+  /** Turn one joint until the point that was taken hold of is as near to the mouse as that joint can bring it. */
+  pullJoint(event, {chain, joints}, held) {
+    const box = this.canvas.getBoundingClientRect(), next = [...joints], i = held.part;
+    const seen = point => { const p = this.point3.fromArray(point).project(this.camera); return [(p.x + 1) / 2 * box.width + box.left, (1 - p.y) / 2 * box.height + box.top]; };
+    for (let round = 0; round < 8; round++) {
+      const arm = armAt(chain, next), point = out(arm.poses[held.link], held.held), way = cross(arm.axes[i], minus(point, arm.pivots[i]));
+      const now = seen(point), then = seen(point.map((value, k) => value + way[k] * .001));
+      const speed = [(then[0] - now[0]) * 1000, (then[1] - now[1]) * 1000], left = [event.clientX - now[0], event.clientY - now[1]];  // Pixels a radian, and pixels to go.
+      const turn = (left[0] * speed[0] + left[1] * speed[1]) / (speed[0] ** 2 + speed[1] ** 2 + 300);
+      next[i] += Math.max(-.15, Math.min(.15, turn));
+      next[i] = limited(chain, next)[i];
+      if (Math.abs(turn) < .001) break;
+    }
+    return next;
   }
 
   /** The piece or place on the table under the mouse. The robot hides what is behind it. */
   under(event) {
-    const box = this.canvas.getBoundingClientRect();
-    this.ray.setFromCamera(new THREE.Vector2((event.clientX - box.left) / box.width * 2 - 1, 1 - (event.clientY - box.top) / box.height * 2), this.camera);
-    const hit = this.ray.intersectObjects([...this.pieces, this.table, ...(this.links ?? [])], true)[0];
+    const hit = this.aimRay(event).intersectObjects([...this.pieces, this.table, ...(this.links ?? [])], true)[0];
     if (!hit) return null;
     if (hit.object === this.table) return {piece: null, point: hit.point.toArray()};
     return hit.object.userData.piece === undefined ? null : {piece: hit.object.userData.piece, point: hit.point.toArray()};
@@ -191,16 +336,16 @@ export class View {
 
   setRobot(message) {
     const positions = new THREE.BufferAttribute(message.points, 3), normals = new THREE.BufferAttribute(message.normals, 3, true);
-    const light = new THREE.MeshStandardMaterial({color: 0xe9e7e1, roughness: .5}), dark = new THREE.MeshStandardMaterial({color: 0x23262a, roughness: .42});
-    this.robotMaterials = [light, dark];
+    const paints = [[0xe9e7e1, 0xf0a39c, .5], [0x23262a, 0x7c2b26, .42]];  // Light and dark parts: as they are, and where the arm cannot stand.
     this.links = Array.from({length: 7}, () => new THREE.Group());
+    this.robotMaterials = this.links.flatMap((_, of) => paints.map(([color, blocked, roughness]) => ({of, color, blocked, material: new THREE.MeshStandardMaterial({color, roughness})})));
     this.robot.add(...this.links);
     for (const {link, dark: isDark, first, count} of message.groups) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", positions);
       geometry.setAttribute("normal", normals);
       geometry.setIndex(new THREE.BufferAttribute(message.corners.subarray(first, first + count), 1));
-      const mesh = new THREE.Mesh(geometry, isDark ? dark : light);
+      const mesh = new THREE.Mesh(geometry, this.robotMaterials[2 * link + (isDark ? 1 : 0)].material);
       mesh.castShadow = mesh.receiveShadow = true;
       mesh.frustumCulled = false;
       this.links[link].add(mesh);
@@ -302,8 +447,8 @@ export class View {
     this.touch();
   }
 
-  setBlocked(pieces) {
-    this.robotMaterials?.forEach((material, i) => material.color.set(pieces ? [0xf0a39c, 0x7c2b26][i] : [0xe9e7e1, 0x23262a][i]));
+  setBlocked(is) {
+    this.robotMaterials?.forEach(({material, color, blocked}) => material.color.set(is ? blocked : color));
     this.touch();
   }
 
@@ -322,13 +467,5 @@ export class View {
     ghost.position.set(spot[0] - middle.x, spot[1] - middle.y, TABLE - box.min.z);
     this.spotPin.position.z = TABLE + box.max.z - box.min.z + .003;
     this.scene.add(ghost);
-  }
-
-  /** Arrows at the hand to pull it by, or none. */
-  setHandle(position) {
-    this.touch();
-    if (!position) return this.gizmo.detach();
-    if (!this.gizmo.dragging) this.handle.position.fromArray(position);
-    this.gizmo.attach(this.handle);
   }
 }
