@@ -90,7 +90,7 @@ def hands(arm, scene, target, obstacles, grasp, jaw, draw, limits, also=None):
             if nearest is not None and BESIDE[0] <= np.linalg.norm(side.beside(arm, q, nearest)[0]) <= BESIDE[1] + .003:
                 found.append(('down beside', q, way))
                 break
-        sign = draw.choice([-1., 1.])
+        sign = draw.choice([-1., 1.], p=None if also is None else [.65, .35])  # Turned the first way, fewer hands are free or answers pass: with even odds 44 against 60 were usable.
         for some in (sign, -sign):
             q = right.copy()
             q[4] += some * math.radians(draw.uniform(*TURNED))
@@ -159,11 +159,12 @@ def scene_of(args, arm, job):
         rows.append(ask(slot.begin(moment), trajectory, job, name, goal, way, target, stands[name], number))
     beside = next(((goal, way) for name, goal, way in places if name == 'down beside'), None)
     if beside and any(row['place'] == 'down beside' and row.get('saved') for row in rows) and time.time() - began < ENOUGH_S:
-        for other in others_near(arm, scene, target, beside[0]):
+        for number, other in enumerate(others_near(arm, scene, target, beside[0]), 4):  # Until one has a usable answer.
             again = dict(job, target=int(other))
             changed, trial = turning.episode(args, arm, again)
-            rows.append(ask(trial, changed, again, 'other piece', *beside, int(other), stands['down beside'], 4))
-            break
+            rows.append(ask(trial, changed, again, 'other piece', *beside, int(other), stands['down beside'], number))
+            if rows[-1].get('saved') or number == 6 or time.time() - began > ENOUGH_S:
+                break
     return rows, {}
 
 
