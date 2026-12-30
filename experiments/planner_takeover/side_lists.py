@@ -78,6 +78,8 @@ def main():
         if some:
             q = lambda name: np.percentile([row[name] for row in some], [10, 50, 90]).round(1).tolist()
             print(f"  {place:10} {len(some):3}; beside {q('start_side')} mm, high {q('start_high')} mm, turn {q('start_turn')}, closes after {q('closes_s')} s; {dict(Counter(row['kind'] for row in some))}")
+    turns = {place: [use[key]['start_turn'] * (1 if (frames[key]['turn'] or 0) >= 0 else -1) for key in use if marks[key]['place'] == place] for place in ('down beside', 'down turned')}
+    print('10 degrees or more to turn, one way / the other:', {place: (sum(value >= 10 for value in values), sum(value <= -10 for value in values), len(values)) for place, values in turns.items() if values})
     moved = [use[key]['start_side'] for key in use if marks[key]['place'] != 'right']
     print('15 to 35 mm beside:', sum(15 <= value <= 36 for value in moved), 'of', len(moved), '; along', sum(marks[key]['way'] == 'along' for key in use if marks[key]['place'] != 'right'), '; not in view at the start', sum(row['seen'] is None or row['seen'] > row['start'] for row in frames.values()))
     print('sha256', digest)

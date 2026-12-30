@@ -5,7 +5,7 @@ usage: down_scenes.py DATA OUT --not-piles FILE [--pieces 40 170] [--processes 3
 
 One scene a pile, from a recording's own piece; up to four answers, all at the same height:
 right         over the right place
-down beside   8 to 25 mm beside, on the side where the hand meets another piece if it goes straight down
+down beside   8 to 25 mm beside, on the side where the hand meets another piece if it goes straight down; in half of the scenes the wrist is 15 to 40 degrees off as well, the other way than in "down turned"
 down turned   over the right place, the wrist 15 to 40 degrees off either way
 other piece   exactly the hand of "down beside", but told a piece near it that can be gripped too: same picture, another answer
 The hand gets there from above, stands 0.2 to 0.8 s and is then asked; planner answers with the turn on the way (Sinking). Kept as in side_scenes.py: the piece in view, nothing touched; what is beside goes 6 mm sideways or more.
@@ -61,8 +61,21 @@ def blocked(arm, obstacles, grasp, jaw, way):
     return False
 
 
-def hands(arm, scene, target, obstacles, grasp, jaw, draw, limits):
-    """``[(name, joints, level vector)]`` and the height, or None."""
+def with_turn(arm, obstacles, q, high, limits, degrees):
+    """The hand ``q`` with its wrist turned by ``degrees``, if it is free there and still meets another piece going straight down; or None."""
+    turned = q.copy()
+    turned[4] += math.radians(degrees)
+    if not limits[4, 0] + .05 < turned[4] < limits[4, 1] - .05 or not side.free(arm, obstacles, turned):
+        return None
+    for low in LOW:
+        down = grasping.move_hand(arm, turned, [0., 0., low - high])
+        if down is not None and arm.hits(np.r_[down, turned[5]], obstacles.others):
+            return turned
+    return None
+
+
+def hands(arm, scene, target, obstacles, grasp, jaw, draw, limits, also=None):
+    """``[(name, joints, level vector)]`` and the height, or None. ``also``: another generator, from which half of the hands beside get a wrong turn too, against that of "down turned"."""
     for high in (draw.uniform(*HIGH), draw.uniform(.025, HIGH[1]), draw.uniform(.035, HIGH[1]), HIGH[1]):
         right = moved(arm, grasp, jaw, np.zeros(2), high)
         if right is None or not side.free(arm, obstacles, right):
@@ -83,7 +96,14 @@ def hands(arm, scene, target, obstacles, grasp, jaw, draw, limits):
             q[4] += some * math.radians(draw.uniform(*TURNED))
             if limits[4, 0] + .05 < q[4] < limits[4, 1] - .05 and side.free(arm, obstacles, q):
                 found.append(('down turned', q, np.zeros(2)))
+                sign = some
                 break
+        if also is not None and found and found[0][0] == 'down beside' and also.random() < .5:
+            for some in (-sign, sign):
+                q = with_turn(arm, obstacles, found[0][1], high, limits, some * also.uniform(*TURNED))
+                if q is not None:
+                    found[0] = ('down beside', q, found[0][2])
+                    break
         if found:
             return [('right', right, np.zeros(2)), *found], high
     return None
@@ -110,7 +130,8 @@ def scene_of(args, arm, job):
     if grasp is None:
         return [dict(result='no grasp fits')], {}
     jaw = max(float(joints[5]), grasp['opened'])
-    if (chosen := hands(arm, scene, target, obstacles, grasp, jaw, draw, trial.limits)) is None:
+    also = None if job.get('plain') else np.random.default_rng(zlib.crc32(f"{job['name']} turned too".encode()))
+    if (chosen := hands(arm, scene, target, obstacles, grasp, jaw, draw, trial.limits, also)) is None:
         return [dict(result='no free hand at any height')], {}
     places, high = chosen
     over, stands, rows = float(grasp['site'][2] + high + ABOVE), {name: 6 + int(draw.integers(0, 18)) for name, *_ in places}, []
@@ -191,6 +212,9 @@ def main():
         job['turn'] = seen[pile] = seen.get(pile, -1) + 1
     todo = sorted(todo, key=lambda job: (job.pop('turn'), size[job['recording'].split('/')[0]] < 80))[:args.count]
     todo = [job for job in todo if not (args.out / 'states' / f"{job['name']}.json").exists()]
+    begun = {json.loads(path.read_text())['correction']['side']['id'] for path in (args.out / 'all/trajectories').glob('*/traj_*/trajectory.json')}
+    for job in todo:
+        job['plain'] = job['name'] in begun  # Broken off after its first answers, which may be from before hands beside were turned too: goes on with the same hands.
     print(len(todo), 'to do on', len(size), 'piles', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=4) as pool:
         for name, words, seconds in pool.imap_unordered(check, [(args, job) for job in todo], chunksize=1):
