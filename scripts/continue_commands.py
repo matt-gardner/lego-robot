@@ -859,6 +859,9 @@ def policy_states(args, arm, name, seed, rng):
         used = {state.get('decision') for out in args.unlike or () for path in (out / 'states').glob(f'{folder.name}-{attempt}-*.json')
                 for state in json.loads(path.read_text())['states'] if any(row.get('saved') for row in state['rows'])}
         chosen, groups = [k for k in range(len(taken)) if shown[k] < len(down) and down[shown[k]] and k not in used], ()
+    elif args.at:
+        wrong = given_moments([tick * DT for tick, _ in taken], json.loads(args.at.read_text()).get(attempt, ()))
+        chosen, groups = list(wrong), ()
     elif args.after_pick:
         with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
             shown = np.searchsorted(file['time_s'], np.array([tick for tick, _ in taken]) * DT - 1e-6)
@@ -897,11 +900,23 @@ def policy_states(args, arm, name, seed, rng):
         played = folder.parent.name if folder.name == 'attempts' else folder.name  # Each round of play has its own ``attempts``.
         state = dict(id=f"{played.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
                      policy=dict(set=played, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k), begun_from=trial.begun_from)
-        if args.after_pick:
+        if args.at:
+            state['made'] = f"{line['command']}: {wrong[k]}"
+        elif args.after_pick:
             state['made'] = f'after the pick: {wrong[k]}'
         elif args.before_push and line['command'] == 'push':
             state['made'] = f'push: {wrong[k]}'
         yield recording, trial, state, plan, lambda again, off=OTHER_BUILD if trial.begun_from.startswith('kept state') else 0.: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) <= off
+
+
+def given_moments(times, wanted):
+    """``{decision: what}`` for the moments ``[[seconds, what], ...]``: of each the last decision taken by then, so that what follows can still be done otherwise. The first word on a decision stays."""
+    found = {}
+    for second, what in wanted:
+        before = [k for k, time in enumerate(times) if time <= second + 1e-6]
+        if before:
+            found.setdefault(before[-1], what)
+    return dict(sorted(found.items()))
 
 
 def after_pick(arm, joints, bodies, recording, taken, shown, most):
@@ -1476,6 +1491,7 @@ def main():
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made; with --after-strokes the hand may still touch the piece and goes on as recorded')
     parser.add_argument('--early', type=Path, help='a JSON list of early states that others have grasped from (id, pile, recording, late, decision_tick, folder, grasp_targets, from_rest): start there, and ask for their pieces first')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
+    parser.add_argument('--at', type=Path, help='with --attempts: a JSON file {attempt: [[seconds, what went wrong], ...]} in the attempt\'s own time. Takes the last decision by each of these moments, and only the attempts it names')
     parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
     parser.add_argument('--close-goals', action='store_true', help='with --near-goal and recordings: ask only for goals right below the held piece and 5 to 30 mm away on all sides')
     parser.add_argument('--places-of', type=Path, nargs='+', help='with --close-goals and --validation: evaluation sets like OUT; take the states from their places, on piles that have no place among the recordings')
@@ -1540,6 +1556,8 @@ def main():
         parser.error('--now needs --from-commands place --commands place, and recordings')
     if args.low and (args.far or args.now or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--low needs --from-commands place --commands place, and recordings')
+    if args.at and not (args.attempts and args.own_only and (args.before_push or args.after_pick) and not args.after_strokes):
+        parser.error('--at needs --attempts, --own-only and either --before-push or --after-pick, without --after-strokes')
     if args.left and not (args.after_strokes and args.attempts and 8 < args.left[0] < args.left[1]):
         parser.error('--left belongs to --after-strokes with --attempts, and begins above the 8 mm within which a push has succeeded')
     if args.after_strokes and not (args.before_push and (args.attempts or args.starts and args.around != args.own_only) and args.commands == ['push']):
@@ -1593,6 +1611,11 @@ def main():
     elif args.attempts:
         lines = [json.loads(line) for line in (args.attempts / 'attempts.jsonl').read_text().splitlines()]
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]
+        if args.at:
+            asked = json.loads(args.at.read_text())
+            if unknown := set(asked) - {line['attempt'] for line in lines}:
+                parser.error(f'--at names attempts that are not there: {sorted(unknown)}')
+            jobs = [job for job in jobs if job[1].rsplit('/', 1)[1] in asked]
         if args.near_goal or args.after_pick:
             failed = {f"{args.attempts}/{line['attempt']}" for line in lines if line['command'] == 'place' and not line['success']}
             jobs = [job for job in jobs if job[1] in failed]

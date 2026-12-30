@@ -281,6 +281,13 @@ def test_a_push_goes_on_after_a_stroke_that_fell_short():
     assert first and {k for k, _ in first} < {k for k, _ in found} and all(130 <= shown[k] < 200 for k, _ in first)
 
 
+def test_given_moments_take_the_last_decision_by_then():
+    times = [4., 4.5, 5., 5.5]
+    assert driver.given_moments(times, [[5.2, 'pushed back'], [4.5, 'pushed back early']]) == {1: 'pushed back early', 2: 'pushed back'}
+    assert driver.given_moments(times, [[3.9, 'before the policy began']]) == {}
+    assert driver.given_moments(times, [[9., 'first'], [6., 'second']]) == {3: 'first'}  # Two moments of one decision are one state.
+
+
 def test_a_hand_that_leaves_a_piece_short_of_its_goal_is_called_back():
     frames, half = np.arange(300), np.ptp(planner.surface_points(BRICK), axis=0)[0] / 2
     x = .27 + .018 * np.clip((frames - 60) / 30, 0, 1)  # One stroke, 12 mm short of the goal.

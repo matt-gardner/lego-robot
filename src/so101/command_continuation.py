@@ -597,7 +597,7 @@ class Push(Going):
             if stroke is None:
                 continue
             begin = dict(site=self.arm.site(stroke['path'][0])[:3], up=(0., 0., 1.), at=stroke['path'][0][:5], opened=CLOSED, heading=stroke['heading'], pitch=0.)
-            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
+            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, self.stands, self.near, self.ramps, room=planner.Room(self.pieces.data))
             if found is not None:
                 rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
         if not rows:
@@ -641,10 +641,12 @@ class Push(Going):
                 soft = np.linalg.norm(site - site_now) < SOFT_START or np.linalg.norm(site - there) < SOFT_END
                 return not arm.hits(q, self.pieces, touch=bool(soft)) and arm.camera_clear([q], self.pieces)
             return free
+        room = planner.Room(self.pieces.data)
         for quarter in (1, -1, 0, 2):
             stroke = planner.next_stroke(arm, points, centre, goal, (start, arm.home), self.pieces, quarters=(quarter,))
             if stroke is not None:
-                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.stands, ramps=self.ramps)[:3]:
+                found = ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.stands, ramps=self.ramps)
+                for length, rise, way in [row for row in found if room.kept(arm, [start, *row[2][::25], stroke['path'][0]])][:3]:
                     (above if rise else on_table).append((length + far, 'from above' if rise else 'straight', stroke, way))
         slanted = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
         if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.

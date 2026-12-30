@@ -42,6 +42,8 @@ PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
 PUSH_PART = .04  # A first stroke that cannot reach the goal must get this far.
 JAW_FACE = np.array([-.005, 0., 0.])  # Middle of the closed jaws' broad side, seen from the grasp site.
 JAW_ROOM = .016  # Between the piece's outline and the grasp site while the jaws circle it.
+ROOM_OVER, ROOM_BESIDE = .008, .005  # Metres that a hand keeps above and beside pieces on its way to the next stroke. Policies follow a way to within some millimetres; closer, they drag the piece along.
+LETS_GO, COMES_DOWN = .004, .012  # Metres, level, from the ends of such a way within which it may be nearer.
 SAME_HEIGHT = .008  # A hand that rode up on the piece farther than this must rise to get off it.
 STEER_GAIN, STEER_MOST, STEER_UNTIL = 130., math.radians(60), .012  # Radians for each metre beside the jaws, at most; and metres from the goal.
 PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
@@ -737,6 +739,31 @@ def turned_by(angle, start):
     return (angle - start + math.pi) % (2 * math.pi) - math.pi
 
 
+class Room:
+    """Pieces with the room that a hand keeps from them on its way to the next stroke: ``ROOM_OVER`` above them, ``ROOM_BESIDE`` to every side.
+
+    Next to a piece just pushed, and where the next stroke begins, a hand must be nearer. So this holds from where it has gone ``LETS_GO`` sideways without
+    getting farther from what it stood at, until it is within ``COMES_DOWN`` of the end, seen from above.
+    """
+
+    def __init__(self, points):
+        near = [points + [0., 0., up] for up in np.arange(.002, ROOM_OVER + 1e-9, .002)]
+        near += [points + [ROOM_BESIDE * math.cos(a), ROOM_BESIDE * math.sin(a), 0.] for a in np.arange(8) * math.pi / 4]
+        self.points, self.tree = cKDTree(points), cKDTree(np.vstack([points, *near]))
+
+    def kept(self, arm, way):
+        """Whether the hand keeps the room through the joints ``way``, whose first and last are its ends."""
+        hands = np.array([(site := arm.site(q))[:3] + rotation(site[3:]) @ JAW_FACE for q in way])
+        gaps, gone = self.points.query(hands)[0], np.linalg.norm(hands[:, :2] - hands[0, :2], axis=1)
+        left = np.linalg.norm(hands[:, :2] - hands[-1, :2], axis=1)
+        leaving = True
+        for q, gap, far, near in zip(way, gaps, gone, left):
+            leaving = leaving and (far < LETS_GO or gap - gaps[0] > .8 * far and far < ROOM_OVER + ROOM_BESIDE)
+            if not leaving and near > COMES_DOWN and arm.hits(q, self.tree):
+                return False
+        return True
+
+
 def around(arm, q, stroke, cloud, centre, others):
     """Joints that bring the closed jaws from ``q`` round the piece to the start of ``stroke`` without leaving the table.
 
@@ -761,7 +788,8 @@ def around(arm, q, stroke, cloud, centre, others):
             return None
         joints.append(np.r_[found, CLOSED])
     clear = (arm.passes_itself([q, *joints]) and arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
-             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces)))
+             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces))
+             and Room(np.vstack([others, cloud]) if len(others) else cloud).kept(arm, [q, *joints]))
     return joints if clear else None
 
 
