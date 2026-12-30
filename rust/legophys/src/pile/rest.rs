@@ -76,6 +76,9 @@ pub(crate) struct Memory {
     pub counts: (u64, u64),
     /// Contacts of unmoved pairs (still.rs).
     pairs: super::still::Pairs,
+    /// Contacts of pairs that have hardly moved (near.rs). Stored behind the rest of a snapshot.
+    #[cfg_attr(feature = "python", serde(skip))]
+    pub near: super::near::Pairs,
     /// Pairs being pushed apart since they overlapped by more than LEGOPHYS_PROJ_SAFETY_UM.
     pub deep: BTreeSet<(usize, usize)>,
 }
@@ -125,6 +128,14 @@ fn near(a: &(V, V), b: &(V, V)) -> bool {
 
 pub(crate) fn take_pairs() -> super::still::Pairs {
     MEMORY.with(|m| std::mem::take(&mut m.borrow_mut().pairs))
+}
+
+pub(crate) fn take_near() -> super::near::Pairs {
+    MEMORY.with(|m| std::mem::take(&mut m.borrow_mut().near))
+}
+
+pub(crate) fn put_near(pairs: super::near::Pairs) {
+    MEMORY.with(|m| m.borrow_mut().near = pairs);
 }
 
 pub(crate) fn put_pairs(pairs: super::still::Pairs) {

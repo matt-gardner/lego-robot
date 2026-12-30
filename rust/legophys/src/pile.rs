@@ -689,6 +689,8 @@ fn curved_depth_guard(first: &SharedShape, second: &SharedShape, relative: &Isom
         m.points.push(p);
     }
 }
+mod near;
+mod problem_dump;
 mod rest;
 mod still;
 #[cfg(all(feature = "python", not(test)))]
@@ -2432,6 +2434,36 @@ fn grip_tolerance() -> f64 {
     *T.get_or_init(|| std::env::var("LEGOPHYS_GRIP_TOL").ok().and_then(|s| s.parse().ok()).unwrap_or(0.))
 }
 
+/// LEGOPHYS_GRIP_WIDE=N: while the arm touches a piece, up to N sweeps per substep with momentum over its whole group.
+fn grip_wide() -> Option<usize> {
+    crate::env_flag_usize("LEGOPHYS_GRIP_WIDE").filter(|&n| n > 0)
+}
+
+/// Bodies that hang together, through contacts between moving bodies, with one that is marked.
+fn connected(bodies: &[Body], contacts: &[Contact], marked: &[bool]) -> Vec<bool> {
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    let moves = |i: usize| bodies[i].inverse_mass > 0.;
+    let mut parent: Vec<usize> = (0..bodies.len()).collect();
+    for c in contacts {
+        let [a, b] = c.pair;
+        if moves(a) && moves(b) {
+            let (x, y) = (find(&mut parent, a), find(&mut parent, b));
+            parent[x.max(y)] = x.min(y);
+        }
+    }
+    let mut hit = vec![false; bodies.len()];
+    for i in (0..bodies.len()).filter(|&i| marked[i] && moves(i)) {
+        hit[find(&mut parent, i)] = true;
+    }
+    (0..bodies.len()).map(|i| moves(i) && hit[find(&mut parent, i)]).collect()
+}
+
 /// LEGOPHYS_GRIP_SETTLED=v: rounds around the arm (LEGOPHYS_GRIP_LOCAL) end once one changes no impulse by more than v.
 fn grip_settled() -> f64 {
     static T: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -2680,6 +2712,312 @@ pub(crate) fn advance_scene_cc1(
     d2
 }
 
+/// What contact detection reads: nothing of it changes while the pairs of a tick are looked at.
+struct Look<'a> {
+    geometry: &'a Geometry<'a>,
+    poses: &'a [Isometry3<f64>],
+    transforms: &'a [Isometry3<f32>],
+    bounds: &'a [rapier3d::parry::bounding_volume::Aabb],
+    bodies: &'a [Body],
+    dt: f64,
+    speculative: bool,
+    /// The general narrow phase refreshes deep pairs of this kind of scene.
+    refresh: bool,
+    near_limit: Option<f64>,
+}
+
+/// A pair whose boxes meet, and how many of its manifolds are for this tick only once its contacts are known.
+struct Met {
+    pair: (usize, usize),
+    prediction: f32,
+    added: Option<usize>,
+}
+
+/// LEGOPHYS_PAIR_THREADS=N: so many threads look for contacts. The result is the same to the last bit.
+fn pair_threads() -> usize {
+    crate::env_flag_usize("LEGOPHYS_PAIR_THREADS").unwrap_or(1).max(1)
+}
+
+impl Look<'_> {
+    /// The shape of a piece for its pair with `b`: of the table only the part that `b` can reach.
+    fn shape(&self, i: usize, b: usize) -> &SharedShape {
+        if i == 0 { self.geometry.table_for(&self.bounds[b]) } else { self.geometry.shape(i) }
+    }
+
+    /// Look at every pair without contacts yet; `found` is told of each.
+    fn all(&self, met: &mut [Met], cache: &mut BTreeMap<(usize, usize), Pair>, mut found: impl FnMut(&Met, &Pair, usize)) {
+        let open: Vec<&mut Met> = met.iter_mut().filter(|m| m.added.is_none()).collect();
+        // Fewer are not worth starting threads for. A second pass with predicted motion keeps that motion per thread.
+        let threads = pair_threads().min(open.len() / 8);
+        if threads < 2 || CC1_HINT.with(|h| h.borrow().is_some()) {
+            for m in open {
+                let pair = cache.entry(m.pair).or_default();
+                let added = self.at(m.pair.0, m.pair.1, pair, m.prediction);
+                found(m, pair, added);
+                m.added = Some(added);
+            }
+            return;
+        }
+        let mut wanted: std::collections::HashMap<(usize, usize), &mut Met> = open.into_iter().map(|m| (m.pair, m)).collect();
+        let jobs: Vec<std::sync::Mutex<(&mut Met, &mut Pair)>> =
+            cache.iter_mut().filter_map(|(key, pair)| wanted.remove(key).map(|m| std::sync::Mutex::new((m, pair)))).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            while let Some(job) = jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let mut job = job.lock().unwrap();
+                let (m, pair) = &mut *job;
+                m.added = Some(self.at(m.pair.0, m.pair.1, pair, m.prediction));
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..threads {
+                s.spawn(work);
+            }
+            work();
+        });
+        for job in jobs {
+            let (m, pair) = job.into_inner().unwrap();
+            found(m, pair, m.added.unwrap_or(0));
+        }
+    }
+
+    /// Find the contacts of a pair anew. Returns how many of its last manifolds are for this tick only.
+    fn at(&self, a: usize, b: usize, pair: &mut Pair, prediction: f32) -> usize {
+        let &Look { geometry, poses, transforms, bodies, dt, speculative, near_limit, .. } = self;
+        use crate::narrow_profile as np_;
+        let shape_at = |i: usize| self.shape(i, b);
+        let mut added = 0;
+        let span = np_::Span::new(np_::UPDATE_WITH);
+        let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
+        let fn_old = if speculative && crate::face_normal::enabled() { pair.manifolds.clone() } else { Vec::new() };
+        pair.update_with(
+            shape_at(a),
+            shape_at(b),
+            &poses[a].inv_mul(&poses[b]),
+            &transforms[a].inv_mul(&transforms[b]),
+            a == 0 && !geometry.parts.is_empty(),
+            geometry.prepared(b),
+            prediction,
+            speculative,
+            speculative,
+        );
+        if speculative {
+            // FN1: parry's near-zero-distance GJK normal for a lying
+            // cylinder on a planar face is degenerate (rolling bar: 12-64
+            // deg off); the face side has a closed form (face_normal.rs).
+            // Annular leaves belong to tube::refine.
+            let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+            crate::face_normal::correct(
+                shape_at(a).as_ref(),
+                shape_at(b).as_ref(),
+                &transforms[a].inv_mul(&transforms[b]),
+                prediction,
+                &mut pair.manifolds,
+                &fn_old,
+                |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                    || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
+            );
+        }
+        drop(span);
+        let span = np_::Span::new(np_::REFRESH_DEEP);
+        if !pair.static_face_rows
+            && (self.refresh
+                || tube::invalid_axis(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    &pair.manifolds,
+                ))
+        {
+            refresh_deep_pair(
+                shape_at(a),
+                shape_at(b),
+                &transforms[a].inv_mul(&transforms[b]),
+                &mut pair.manifolds,
+                &mut pair.workspace,
+            );
+            tube::repair_invalid(
+                shape_at(a),
+                shape_at(b),
+                &transforms[a].inv_mul(&transforms[b]),
+                &mut pair.manifolds,
+            );
+        }
+        drop(span);
+        let span = np_::Span::new(np_::TUBE_REFINE);
+        if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
+            if a == db || b == db {
+                let warm = rim_prev.iter().filter(|p| p.3.norm() > 0.).count();
+                eprintln!("TUBEPREV ({a},{b}) prev {} warm {} cur {:?}", rim_prev.len(), warm,
+                    pair.manifolds.iter().map(|m| (m.subshape1, m.subshape2, m.points.len(), m.points.iter().filter(|p| p.data.norm() > 0.).count())).collect::<Vec<_>>());
+            }
+        }
+        tube::refine_warm(
+            shape_at(a),
+            shape_at(b),
+            geometry.annuli(a),
+            geometry.annuli(b),
+            &transforms[a].inv_mul(&transforms[b]),
+            prediction,
+            &mut pair.manifolds,
+            &rim_prev,
+        );
+        if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
+            if a == db || b == db {
+                eprintln!("TUBEPOST ({a},{b}) {:?}", pair.manifolds.iter().filter(|m| !m.points.is_empty())
+                    .map(|m| (m.subshape1, m.subshape2, m.points.iter().map(|p| (p.dist * 1e3, p.data.norm())).collect::<Vec<_>>())).collect::<Vec<_>>());
+            }
+        }
+        drop(span);
+        let span = np_::Span::new(np_::SUPPORT);
+        if speculative {
+            if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
+                if a == db || b == db { eprintln!("RIMPAIR ({a},{b})"); }
+            }
+            let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+            let annular = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some()
+                || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty();
+            // The table's static-face producer keeps its manifolds;
+            // analytic caps are for native pairs.
+            let caps_analytic = !pair.static_face_rows;
+            if caps_analytic {
+                let next = |i: usize| if i == 0 { poses[i] } else { crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt) };
+                let next_rel = next(a).inv_mul(&next(b)).cast::<f32>();
+                crate::cap_contact::apply(
+                    shape_at(a),
+                    shape_at(b),
+                    &transforms[a].inv_mul(&transforms[b]),
+                    prediction,
+                    &mut pair.manifolds,
+                    &rim_prev,
+                    annular,
+                    Some(next_rel),
+                );
+            }
+            crate::support_witness::support_filtered(
+                shape_at(a),
+                shape_at(b),
+                &transforms[a].inv_mul(&transforms[b]),
+                prediction,
+                &mut pair.manifolds,
+                &rim_prev,
+                annular,
+                caps_analytic,
+            );
+        }
+        drop(span);
+        // S1: spin-predicted witness for fast-rotating curved leaves
+        // (spin_predict.rs). Appended for this tick only; removed after
+        // the impulse write-back so parry's workspace never sees it.
+        if speculative && crate::spin_predict::enabled() {
+            // CC1 second pass: predict with the first pass's post-solve spin.
+            let pbody = |i: usize| Body {
+                velocity: bodies[i].velocity,
+                spin: CC1_HINT.with(|h| h.borrow().as_ref().map_or(bodies[i].spin, |hv| hv[i].1)),
+                inverse_mass: bodies[i].inverse_mass,
+                inverse_inertia: bodies[i].inverse_inertia,
+            };
+            let err = |i: usize| {
+                if i == 0 {
+                    return 0.;
+                }
+                let s = shape_at(i).compute_local_bounding_sphere();
+                let reach = f64::from(s.radius) + (s.center.cast::<f64>() - geometry.center(i)).norm();
+                crate::spin_predict::spin_error(&pbody(i), reach, dt)
+            };
+            if err(a).max(err(b)) > 0.02 {
+                // Only a witness the current rows do not already carry:
+                // the predicted overlap must exceed the pair's present
+                // depth by the 0.02 mm prediction band (a rolling body
+                // keeps its 5 um rest overlap: no extra row).
+                let current = pair
+                    .manifolds
+                    .iter()
+                    .flat_map(|m| m.points.iter())
+                    .map(|p| -f64::from(p.dist))
+                    .fold(0., f64::max);
+                let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &pbody(i), dt);
+                if let Some(m) = crate::spin_predict::witness(
+                    shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b),
+                    &poses[a], &poses[b], &next(a), &next(b), current + 0.02,
+                ) {
+                    pair.manifolds.push(m);
+                    added += 1;
+                }
+            }
+        }
+        // Curved-support row (s974): a touching annular-tube contact on a
+        // rotating body gets the deepest point at S1's rotation-predicted
+        // pose as one bias-0 row (spin_predict::curved_support), unless
+        // S1 already added its witness or an existing row is within
+        // 10 um of it (merge_coincident's coincidence distance).
+        if speculative && crate::spin_predict::curved_enabled() && added == 0 {
+            let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
+            let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some();
+            let touching = pair.manifolds.iter().any(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005));
+            let w_rel = bodies[b].spin - if a == 0 { V::zeros() } else { bodies[a].spin };
+            let turns = near_limit.is_none_or(|limit| near::turned(&w_rel, dt, 2. * near::region(&self.bounds[a], &self.bounds[b]).1) > limit);
+            if touching && w_rel.norm() > 0. && turns {
+                if crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY").is_some_and(|d| d == a || d == b) {
+                    eprintln!("CURVEDTRY ({a},{b})");
+                }
+                let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
+                let rows = if crate::spin_predict::curved_anchor_enabled() {
+                    let leaves: Vec<(u32, u32)> = pair.manifolds.iter()
+                        .filter(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005))
+                        .map(|m| (m.subshape1, m.subshape2)).collect();
+                    let mut rows = crate::spin_predict::curved_support_leaves(
+                        shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction), &leaves,
+                    );
+                    // Warm start from last tick's row on the same leaves
+                    // within 0.1 mm (refine_warm's distance for id-less rows).
+                    for m in rows.iter_mut() {
+                        let p = m.points[0].local_p1;
+                        if let Some(w) = pair.curved_warm.iter().find(|w| w.0 == m.subshape1 && w.1 == m.subshape2 && (w.2 - p).norm() < 0.1) {
+                            m.points[0].data = w.3;
+                        }
+                    }
+                    rows
+                } else {
+                    crate::spin_predict::curved_support(
+                        shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
+                    ).into_iter().collect()
+                };
+                for m in rows {
+                    let q = poses[a] * m.points[0].local_p1.cast::<f64>();
+                    let dup = pair.manifolds.iter().any(|e| e.points.iter().any(|p| {
+                        let pw = poses[a] * (e.subshape_pos1.unwrap_or_default() * p.local_p1).cast::<f64>();
+                        (pw - q).norm() < 0.01
+                    }));
+                    if !dup {
+                        if crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY").is_some_and(|d| d == a || d == b) {
+                            eprintln!("CURVED ({a},{b}) gap_um {:.3}", m.points[0].dist * 1e3);
+                        }
+                        pair.manifolds.push(m);
+                        added += 1;
+                    }
+                }
+            }
+        }
+        if speculative && prediction > 0.02 {
+            // T1v: speculative rows at partner vertices within the swept
+            // band that parry's feature-based manifold leaves out
+            // (face_normal::speculative_vertices). This tick only.
+            for m in crate::face_normal::speculative_vertices(
+                shape_at(a).as_ref(),
+                shape_at(b).as_ref(),
+                &transforms[a].inv_mul(&transforms[b]),
+                prediction,
+                &pair.manifolds,
+            ) {
+                pair.manifolds.push(m);
+                added += 1;
+            }
+        }
+        added
+    }
+}
+
 fn advance_scene(
     geometry: &Geometry,
     poses: &mut [Isometry3<f64>],
@@ -2762,26 +3100,32 @@ fn advance_scene(
     let still_on = speculative && still::on();
     let mut still_pairs = if still_on { rest::take_pairs() } else { Default::default() };
     still_pairs.keep(cache);
+    // LEGOPHYS_NEAR_PAIRS (near.rs) takes the place of still.rs where it is on.
+    let near_limit = near::limit().filter(|_| speculative && robot.is_some());
+    let mut near_pairs = if near_limit.is_some() { rest::take_near() } else { Default::default() };
+    near_pairs.keep(cache);
+    let refresh = !unified && robot.as_ref().is_some_and(|(r, _)| !r.legacy);
+    let look_all = CC1_HINT.with(|h| h.borrow().is_some());
     let slow = if still_on && CC1_HINT.with(|h| h.borrow().is_none()) { still::slow(bodies) } else { vec![false; bodies.len()] };
     for b in 1..poses.len() {
         bodies[b].velocity += gravity * dt;
         let rot = poses[b].rotation.to_rotation_matrix();
         bodies[b].inverse_inertia = rot * geometry.inertia(b) * rot.inverse();
+    }
+    // Every pair whose boxes meet: its contacts are taken over from an earlier tick if that is allowed, else looked for.
+    let look = Look { geometry, poses, transforms: &transforms, bounds: &bounds, bodies, dt, speculative, refresh, near_limit };
+    let look_clock = Instant::now();
+    let mut met: Vec<Met> = Vec::new();
+    for b in 1..poses.len() {
         for a in 0..b {
             if !bounds[a].intersects(&bounds[b]) {
                 continue;
             }
-            let pair_clock = Instant::now();
-            // Static catalog parts: body 0 is the plain table + box prefix
-            // unless b can reach a part leaf (StaticLeaves).
-            let shape_at = |i: usize| if i == 0 { geometry.table_for(&bounds[b]) } else { geometry.shape(i) };
-            candidate_pairs += 1;
-            let span = np_::Span::new(np_::UPDATE_WITH);
             let pair = cache.entry((a, b)).or_default();
             if a == 0 && geometry.static_parts.is_some() {
                 // Rows from the whole compound cannot be reinterpreted by the
                 // prefix (leaf ids past it do not exist there).
-                let leaves = shape_at(0).as_compound().map_or(1, |c| c.shapes().len());
+                let leaves = geometry.table_for(&bounds[b]).as_compound().map_or(1, |c| c.shapes().len());
                 if pair.manifolds.iter().any(|m| m.subshape1 as usize >= leaves) {
                     pair.manifolds.clear();
                     pair.workspace = None;
@@ -2790,240 +3134,36 @@ fn advance_scene(
             }
             let reach = sweep[a] + sweep[b];
             let prediction = if reach > 0.02 { reach } else { 0.02 };
-            let witnesses_before = spin_witnesses.len();
-            let kept = if slow[a] && slow[b] { still_pairs.reuse((a, b), pair, poses, prediction) } else { None };
-            if let Some(added) = kept {
-                spin_witnesses.extend(std::iter::repeat((a, b)).take(added));
-            } else {
-            let rim_prev = if speculative { crate::support_witness::snapshot(&pair.manifolds) } else { Vec::new() };
-            let fn_old = if speculative && crate::face_normal::enabled() { pair.manifolds.clone() } else { Vec::new() };
-            pair.update_with(
-                shape_at(a),
-                shape_at(b),
-                &poses[a].inv_mul(&poses[b]),
-                &transforms[a].inv_mul(&transforms[b]),
-                a == 0 && !geometry.parts.is_empty(),
-                geometry.prepared(b),
-                prediction,
-                speculative,
-                speculative,
-            );
-            if speculative {
-                // FN1: parry's near-zero-distance GJK normal for a lying
-                // cylinder on a planar face is degenerate (rolling bar: 12-64
-                // deg off); the face side has a closed form (face_normal.rs).
-                // Annular leaves belong to tube::refine.
-                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
-                crate::face_normal::correct(
-                    shape_at(a).as_ref(),
-                    shape_at(b).as_ref(),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    prediction,
-                    &mut pair.manifolds,
-                    &fn_old,
-                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some()
-                        || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty(),
-                );
-            }
-            drop(span);
-            let span = np_::Span::new(np_::REFRESH_DEEP);
-            if !pair.static_face_rows
-                && ((!unified && robot.as_ref().is_some_and(|(r, _)| !r.legacy))
-                    || tube::invalid_axis(
-                        shape_at(a),
-                        shape_at(b),
-                        &transforms[a].inv_mul(&transforms[b]),
-                        &pair.manifolds,
-                    ))
-            {
-                refresh_deep_pair(
-                    shape_at(a),
-                    shape_at(b),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    &mut pair.manifolds,
-                    &mut pair.workspace,
-                );
-                tube::repair_invalid(
-                    shape_at(a),
-                    shape_at(b),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    &mut pair.manifolds,
-                );
-            }
-            drop(span);
-            let span = np_::Span::new(np_::TUBE_REFINE);
-            if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
-                if a == db || b == db {
-                    let warm = rim_prev.iter().filter(|p| p.3.norm() > 0.).count();
-                    eprintln!("TUBEPREV ({a},{b}) prev {} warm {} cur {:?}", rim_prev.len(), warm,
-                        pair.manifolds.iter().map(|m| (m.subshape1, m.subshape2, m.points.len(), m.points.iter().filter(|p| p.data.norm() > 0.).count())).collect::<Vec<_>>());
-                }
-            }
-            tube::refine_warm(
-                shape_at(a),
-                shape_at(b),
-                geometry.annuli(a),
-                geometry.annuli(b),
-                &transforms[a].inv_mul(&transforms[b]),
-                prediction,
-                &mut pair.manifolds,
-                &rim_prev,
-            );
-            if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY") {
-                if a == db || b == db {
-                    eprintln!("TUBEPOST ({a},{b}) {:?}", pair.manifolds.iter().filter(|m| !m.points.is_empty())
-                        .map(|m| (m.subshape1, m.subshape2, m.points.iter().map(|p| (p.dist * 1e3, p.data.norm())).collect::<Vec<_>>())).collect::<Vec<_>>());
-                }
-            }
-            drop(span);
-            let span = np_::Span::new(np_::SUPPORT);
-            if speculative {
-                if let Some(db) = crate::env_flag_usize("LEGOPHYS_DIAG_PRED_BODY") {
-                    if a == db || b == db { eprintln!("RIMPAIR ({a},{b})"); }
-                }
-                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
-                let annular = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some()
-                    || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty();
-                // The table's static-face producer keeps its manifolds;
-                // analytic caps are for native pairs.
-                let caps_analytic = !pair.static_face_rows;
-                if caps_analytic {
-                    let next = |i: usize| if i == 0 { poses[i] } else { crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt) };
-                    let next_rel = next(a).inv_mul(&next(b)).cast::<f32>();
-                    crate::cap_contact::apply(
-                        shape_at(a),
-                        shape_at(b),
-                        &transforms[a].inv_mul(&transforms[b]),
-                        prediction,
-                        &mut pair.manifolds,
-                        &rim_prev,
-                        annular,
-                        Some(next_rel),
-                    );
-                }
-                crate::support_witness::support_filtered(
-                    shape_at(a),
-                    shape_at(b),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    prediction,
-                    &mut pair.manifolds,
-                    &rim_prev,
-                    annular,
-                    caps_analytic,
-                );
-            }
-            drop(span);
-            // S1: spin-predicted witness for fast-rotating curved leaves
-            // (spin_predict.rs). Appended for this tick only; removed after
-            // the impulse write-back so parry's workspace never sees it.
-            if speculative && crate::spin_predict::enabled() {
-                // CC1 second pass: predict with the first pass's post-solve spin.
-                let pbody = |i: usize| Body {
-                    velocity: bodies[i].velocity,
-                    spin: CC1_HINT.with(|h| h.borrow().as_ref().map_or(bodies[i].spin, |hv| hv[i].1)),
-                    inverse_mass: bodies[i].inverse_mass,
-                    inverse_inertia: bodies[i].inverse_inertia,
-                };
-                let err = |i: usize| {
-                    if i == 0 {
-                        return 0.;
-                    }
-                    let s = shape_at(i).compute_local_bounding_sphere();
-                    let reach = f64::from(s.radius) + (s.center.cast::<f64>() - geometry.center(i)).norm();
-                    crate::spin_predict::spin_error(&pbody(i), reach, dt)
-                };
-                if err(a).max(err(b)) > 0.02 {
-                    // Only a witness the current rows do not already carry:
-                    // the predicted overlap must exceed the pair's present
-                    // depth by the 0.02 mm prediction band (a rolling body
-                    // keeps its 5 um rest overlap: no extra row).
-                    let current = pair
-                        .manifolds
-                        .iter()
-                        .flat_map(|m| m.points.iter())
-                        .map(|p| -f64::from(p.dist))
-                        .fold(0., f64::max);
-                    let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &pbody(i), dt);
-                    if let Some(m) = crate::spin_predict::witness(
-                        shape_at(a), shape_at(b), geometry.annuli(a), geometry.annuli(b),
-                        &poses[a], &poses[b], &next(a), &next(b), current + 0.02,
-                    ) {
-                        pair.manifolds.push(m);
-                        spin_witnesses.push((a, b));
-                    }
-                }
-            }
-            // Curved-support row (s974): a touching annular-tube contact on a
-            // rotating body gets the deepest point at S1's rotation-predicted
-            // pose as one bias-0 row (spin_predict::curved_support), unless
-            // S1 already added its witness or an existing row is within
-            // 10 um of it (merge_coincident's coincidence distance).
-            if speculative && crate::spin_predict::curved_enabled() && !spin_witnesses.last().is_some_and(|&k| k == (a, b)) {
-                let (na, nb) = (geometry.annuli(a), geometry.annuli(b));
-                let curved = |s1: u32, s2: u32| na.get(&s1).is_some() || nb.get(&s2).is_some();
-                let touching = pair.manifolds.iter().any(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005));
-                let w_rel = bodies[b].spin - if a == 0 { V::zeros() } else { bodies[a].spin };
-                if touching && w_rel.norm() > 0. {
-                    if crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY").is_some_and(|d| d == a || d == b) {
-                        eprintln!("CURVEDTRY ({a},{b})");
-                    }
-                    let next = |i: usize| crate::spin_predict::predict(&poses[i], &geometry.center(i), &bodies[i], dt);
-                    let rows = if crate::spin_predict::curved_anchor_enabled() {
-                        let leaves: Vec<(u32, u32)> = pair.manifolds.iter()
-                            .filter(|m| curved(m.subshape1, m.subshape2) && m.points.iter().any(|p| p.dist <= 0.005))
-                            .map(|m| (m.subshape1, m.subshape2)).collect();
-                        let mut rows = crate::spin_predict::curved_support_leaves(
-                            shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction), &leaves,
-                        );
-                        // Warm start from last tick's row on the same leaves
-                        // within 0.1 mm (refine_warm's distance for id-less rows).
-                        for m in rows.iter_mut() {
-                            let p = m.points[0].local_p1;
-                            if let Some(w) = pair.curved_warm.iter().find(|w| w.0 == m.subshape1 && w.1 == m.subshape2 && (w.2 - p).norm() < 0.1) {
-                                m.points[0].data = w.3;
-                            }
-                        }
-                        rows
-                    } else {
-                        crate::spin_predict::curved_support(
-                            shape_at(a), shape_at(b), na, nb, &poses[a], &poses[b], &next(a), &next(b), f64::from(prediction),
-                        ).into_iter().collect()
-                    };
-                    for m in rows {
-                        let q = poses[a] * m.points[0].local_p1.cast::<f64>();
-                        let dup = pair.manifolds.iter().any(|e| e.points.iter().any(|p| {
-                            let pw = poses[a] * (e.subshape_pos1.unwrap_or_default() * p.local_p1).cast::<f64>();
-                            (pw - q).norm() < 0.01
-                        }));
-                        if !dup {
-                            if crate::env_flag_usize("LEGOPHYS_DIAG_ROLL_BODY").is_some_and(|d| d == a || d == b) {
-                                eprintln!("CURVED ({a},{b}) gap_um {:.3}", m.points[0].dist * 1e3);
-                            }
-                            pair.manifolds.push(m);
-                            spin_witnesses.push((a, b));
-                        }
-                    }
-                }
-            }
-            if speculative && prediction > 0.02 {
-                // T1v: speculative rows at partner vertices within the swept
-                // band that parry's feature-based manifold leaves out
-                // (face_normal::speculative_vertices). This tick only.
-                for m in crate::face_normal::speculative_vertices(
-                    shape_at(a).as_ref(),
-                    shape_at(b).as_ref(),
-                    &transforms[a].inv_mul(&transforms[b]),
-                    prediction,
-                    &pair.manifolds,
-                ) {
-                    pair.manifolds.push(m);
-                    spin_witnesses.push((a, b));
-                }
-            }
-            if still_on {
-                still_pairs.found((a, b), pair, poses, prediction, spin_witnesses.len() - witnesses_before);
-            }
-            }
+            let added = match near_limit {
+                Some(_) if look_all => None,
+                Some(limit) => near_pairs.reuse((a, b), pair, poses, near::region(&bounds[a], &bounds[b]), prediction, limit),
+                None if slow[a] && slow[b] => still_pairs.reuse((a, b), pair, poses, prediction),
+                None => None,
+            };
+            met.push(Met { pair: (a, b), prediction, added });
+        }
+    }
+    look.all(&mut met, cache, |&Met { pair: (a, b), prediction, .. }, pair, added| {
+        if near_limit.is_some() {
+            near_pairs.found((a, b), pair, poses, prediction, added, || {
+                let relative = transforms[a].inv_mul(&transforms[b]);
+                let (first, second) = (look.shape(a, b), geometry.shape(b));
+                rapier3d::parry::query::QueryDispatcher::distance(&DefaultQueryDispatcher, &relative, first.as_ref(), second.as_ref()).map_or(0., f64::from)
+            });
+        } else if still_on {
+            still_pairs.found((a, b), pair, poses, prediction, added);
+        }
+    });
+    times[1] += look_clock.elapsed().as_secs_f64();
+    {
+        for Met { pair: (a, b), prediction, added } in met {
+            let pair_clock = Instant::now();
+            // Static catalog parts: body 0 is the plain table + box prefix
+            // unless b can reach a part leaf (StaticLeaves).
+            let shape_at = |i: usize| if i == 0 { geometry.table_for(&bounds[b]) } else { geometry.shape(i) };
+            candidate_pairs += 1;
+            let Some(pair) = cache.get_mut(&(a, b)) else { continue };
+            spin_witnesses.extend(std::iter::repeat((a, b)).take(added.unwrap_or(0)));
             let _rows_span = np_::Span::new(np_::ROWS);
             let pair_first = contacts.len();
             let proj_first = projections.len();
@@ -3273,6 +3413,9 @@ fn advance_scene(
     if still_on {
         rest::put_pairs(still_pairs);
     }
+    if near_limit.is_some() {
+        rest::put_near(near_pairs);
+    }
     np_::counts(contacts.len(), candidate_pairs);
     let projection_span = np_::Span::new(np_::PROJECTION);
     let repairing = INITIAL_REPAIR.with(|r| r.get());
@@ -3460,6 +3603,7 @@ fn advance_scene(
         let tick_contacts = if rest_on { contacts.clone() } else { Vec::new() };
         let mut rolling_base = rolling_base;
         let mut rolling_for: Vec<usize> = if rest_on { (0..contacts.len()).collect() } else { Vec::new() };
+        let (kept_rows, mut kept_for) = (std::cell::RefCell::new(crate::fast_rows::Kept::default()), Vec::new());
         for s in 0..k {
             if led {
                 crate::impulse_ledger::substep_begin(Some(s), k);
@@ -3536,16 +3680,44 @@ fn advance_scene(
             let arm_impulses = std::cell::RefCell::new(Vec::new());
             let rounds = crate::env_flag_usize("LEGOPHYS_GRIP_LOCAL").unwrap_or(1);
             let mut touched = Vec::new();
-            if rounds > 1 {
+            // LEGOPHYS_GRIP_WIDE=N: instead of rounds around the arm, up to N sweeps with momentum over everything that hangs
+            // together with a piece the arm touches (fast_rows.rs).
+            let wide = grip_wide();
+            if rounds > 1 || wide.is_some() {
                 touched = vec![false; bodies.len()];
                 r.mark_dynamic_contacts(&mut touched);
             }
-            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled() });
+            let (mut group, mut per) = (None, per);
+            if let Some(limit) = wide.filter(|_| touched.contains(&true)) {
+                group = Some(connected(bodies, solving, &touched));
+                per = limit;
+                if let Some(p) = plan.as_ref().filter(|p| p.open != kept_for) {
+                    kept_rows.borrow_mut().clear();
+                    kept_for.clone_from(&p.open);
+                }
+            }
+            let local = touched.contains(&true).then(|| crate::fast_rows::Local { touched: &touched, ask: &ask, arm: &arm_impulses, rounds, settled: grip_settled(), group: group.as_deref(), kept: &kept_rows });
+            let problem = problem_dump::wanted(r, bodies.len())
+                .map(|i| (i, problem_dump::state(bodies, solving, r, crate::rolling::listed(&rolling))));
             crate::solve_around(bodies, solving, per, tolerance, true, |b, c| {
                 match ask.get() {
                     crate::fast_rows::Ask::All => {}
                     crate::fast_rows::Ask::Add => {
                         r.nudge(&arm_impulses.borrow(), b);
+                        return 0.;
+                    }
+                    crate::fast_rows::Ask::State => {
+                        let mut out = arm_impulses.borrow_mut();
+                        r.impulses(&mut out);
+                        crate::rolling::impulses(&rolling, group.as_deref().unwrap_or(&[]), &mut out);
+                        out.extend(r.joint_speeds());
+                        return 0.;
+                    }
+                    crate::fast_rows::Ask::Take => {
+                        let state = arm_impulses.borrow();
+                        let (impulses, speeds) = state.split_at(state.len() - 2);
+                        r.take(impulses, speeds);
+                        crate::rolling::take(&mut rolling, group.as_deref().unwrap_or(&[]), &impulses[2 * r.solver_row_count()..]);
                         return 0.;
                     }
                     what => {
@@ -3564,6 +3736,10 @@ fn advance_scene(
                 }
                 largest
             }, local);
+            if let Some((i, before)) = problem {
+                let solved: &[Contact] = if plan.is_some() { &open } else { &contacts };
+                problem_dump::write(i, before, problem_dump::state(bodies, solved, r, crate::rolling::listed(&rolling)));
+            }
             let mut couples = if rest_on || led { crate::rolling::ledger_couples(&rolling) } else { Vec::new() };
             if let Some(mut p) = plan {
                 for (&ci, c) in p.open.iter().zip(open) {

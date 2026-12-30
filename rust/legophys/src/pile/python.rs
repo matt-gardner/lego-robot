@@ -25,6 +25,8 @@ pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
 const STATICS_TRAILER: &[u8] = b"LPSTATICS\x01";
 /// Snapshot trailer carrying what the world remembers of pieces at rest (rest.rs), present only when there is any.
 const REST_TRAILER: &[u8] = b"LPRESTMEM\x01";
+/// The same for pairs that have hardly moved (near.rs).
+const NEAR_TRAILER: &[u8] = b"LPNEARPRS\x01";
 /// Benchmark table: fixed cuboid, half extents (mm), centre (mm, world).
 const TABLE_HALF_MM: [f32; 3] = [400., 400., 10.];
 const TABLE_CENTER_MM: [f64; 3] = [0., 0., -13.];
@@ -137,6 +139,10 @@ impl World {
         if !self.rest.is_empty() {
             framed.extend_from_slice(REST_TRAILER);
             framed.extend(bincode::serialize(&self.rest).map_err(|e| PyValueError::new_err(e.to_string()))?);
+        }
+        if !self.rest.near.is_empty() {
+            framed.extend_from_slice(NEAR_TRAILER);
+            framed.extend(bincode::serialize(&self.rest.near).map_err(|e| PyValueError::new_err(e.to_string()))?);
         }
         Ok(framed)
     }
@@ -1511,6 +1517,11 @@ impl World {
         if let Some(t) = rest.strip_prefix(REST_TRAILER) {
             let mut c = std::io::Cursor::new(t);
             memory = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            rest = &t[c.position() as usize..];
+        }
+        if let Some(t) = rest.strip_prefix(NEAR_TRAILER) {
+            let mut c = std::io::Cursor::new(t);
+            memory.near = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
             rest = &t[c.position() as usize..];
         }
         if !rest.is_empty() {

@@ -66,7 +66,7 @@ const CONFIG_KEYS: &[&str] = &[
     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
     "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
-    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_STICK_FILTER", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_SUBSTEP_SWEEPS",
+    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_STICK_FILTER", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_GRIP_WIDE", "LEGOPHYS_NEAR_PAIRS", "LEGOPHYS_PAIR_THREADS", "LEGOPHYS_SUBSTEP_SWEEPS",
 ];
 
 static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1228,6 +1228,44 @@ fn solve_with(
     solve_around(b, contacts, limit, tolerance, warm_start, extra, None)
 }
 
+/// What an update of a contact needs: its response, inverse normal effective mass, tangents with their effective masses,
+/// and response to a unit normal impulse.
+pub(crate) type Factor = (M, f64, (V, V, [f64; 3]), V);
+
+pub(crate) fn factor(b: &[Body], c: &Contact) -> Factor {
+    let [a, d] = c.pair;
+    let [r, s] = c.arms;
+    let k = b[a].response(r) + b[d].response(s);
+    let n = c.normal;
+    let kn = n.dot(&(k * n));
+    // L2: n.K.n with K = 1/m - [r]x I^-1 [r]x cancels catastrophically for
+    // huge arms (s14 t194: 1e9 mm arm, kn = -3.8 -> PGS diverged to
+    // 1e296 -> NaN "lost brick"). A non-positive or non-finite kn is
+    // impossible for a valid row; only then use the cancellation-free
+    // sum form 1/ma + 1/mb + (ra x n).Ia^-1(ra x n) + (rb x n).Ib^-1(rb x n).
+    let kn = if kn > 0. && kn.is_finite() {
+        kn
+    } else {
+        let (ca, cb) = (r.cross(&n), s.cross(&n));
+        b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
+    };
+    // Exact tangent-plane effective mass (Rapier: two 1D friction rows
+    // with their own effective masses, jointly clamped to the cone).
+    let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
+    let t2 = n.cross(&t1);
+    let (k11, k12, k22) = (t1.dot(&(k * t1)), t1.dot(&(k * t2)), t2.dot(&(k * t2)));
+    let robust = |t: V, v: f64| if v > 0. && v.is_finite() { v } else {
+        let (ca, cb) = (r.cross(&t), s.cross(&t));
+        b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
+    };
+    let (k11, k22) = (robust(t1, k11), robust(t2, k22));
+    let det = k11 * k22 - k12 * k12;
+    // Per-row tangent effective masses k11 = t1.K.t1, k22 = t2.K.t2.
+    let inv = [k11, 0., k22];
+    let _ = (k12, det);
+    (k, 1. / kn, (t1, t2, inv), k * n)
+}
+
 /// `solve_with`, with repeated sweeps around the arm (fast_rows.rs) if `local` is given.
 fn solve_around(
     b: &mut [Body],
@@ -1247,40 +1285,22 @@ fn solve_around(
             c.impulse = w;
         }
     }
+    // Momentum over the arm's groups has its own, shorter way (fast_rows.rs).
+    if let Some(l) = local.as_ref().filter(|l| warm_start && l.group.is_some()) {
+        let (residual, sweeps) = fast_rows::solve_groups(b, contacts, limit, tolerance, &mut extra, l);
+        narrow_profile::sweeps(sweeps);
+        let group = l.group.unwrap_or(&[]);
+        // All other groups may still stick as a whole.
+        if stick_first_on() && contacts.iter().any(|c| !c.pair.iter().any(|&i| group[i])) {
+            let factors: Vec<Factor> = contacts.iter().map(|c| factor(b, c)).collect();
+            stick_first(b, contacts, &factors, limit, &mut extra);
+        }
+        return residual.sqrt();
+    }
     let ke_body = crate::env_flag_usize("LEGOPHYS_DIAG_KE_BODY").filter(|&db| db < b.len() && contacts.iter().any(|c| c.pair.contains(&db)));
     let ke_entry = ke_body.map(|db| (db, b[db].velocity, b[db].spin, contacts.iter().map(|c| c.impulse).collect::<Vec<V>>()));
     for c in contacts.iter() {
-        let [a, d] = c.pair;
-        let [r, s] = c.arms;
-        let k = b[a].response(r) + b[d].response(s);
-        let n = c.normal;
-        let kn = n.dot(&(k * n));
-        // L2: n.K.n with K = 1/m - [r]x I^-1 [r]x cancels catastrophically for
-        // huge arms (s14 t194: 1e9 mm arm, kn = -3.8 -> PGS diverged to
-        // 1e296 -> NaN "lost brick"). A non-positive or non-finite kn is
-        // impossible for a valid row; only then use the cancellation-free
-        // sum form 1/ma + 1/mb + (ra x n).Ia^-1(ra x n) + (rb x n).Ib^-1(rb x n).
-        let kn = if kn > 0. && kn.is_finite() {
-            kn
-        } else {
-            let (ca, cb) = (r.cross(&n), s.cross(&n));
-            b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
-        };
-        // Exact tangent-plane effective mass (Rapier: two 1D friction rows
-        // with their own effective masses, jointly clamped to the cone).
-        let t1 = if n.x.abs() < 0.9 { n.cross(&V::x()) } else { n.cross(&V::y()) }.normalize();
-        let t2 = n.cross(&t1);
-        let (k11, k12, k22) = (t1.dot(&(k * t1)), t1.dot(&(k * t2)), t2.dot(&(k * t2)));
-        let robust = |t: V, v: f64| if v > 0. && v.is_finite() { v } else {
-            let (ca, cb) = (r.cross(&t), s.cross(&t));
-            b[a].inverse_mass + b[d].inverse_mass + ca.dot(&(b[a].inverse_inertia * ca)) + cb.dot(&(b[d].inverse_inertia * cb))
-        };
-        let (k11, k22) = (robust(t1, k11), robust(t2, k22));
-        let det = k11 * k22 - k12 * k12;
-        // Per-row tangent effective masses k11 = t1.K.t1, k22 = t2.K.t2.
-        let inv = [k11, 0., k22];
-        let _ = (k12, det);
-        factors.push((k, 1. / kn, (t1, t2, inv), k * n));
+        factors.push(factor(b, c));
         if warm_start {
             c.apply(b, c.impulse);
         }

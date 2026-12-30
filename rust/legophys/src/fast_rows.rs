@@ -77,6 +77,9 @@ pub(crate) struct Local<'a> {
     pub rounds: usize,
     /// No further round once one changes no impulse by more than this.
     pub settled: f64,
+    /// Bodies of the groups the arm touches, for momentum over the sweeps (LEGOPHYS_GRIP_WIDE, `wide`).
+    pub group: Option<&'a [bool]>,
+    pub kept: &'a std::cell::RefCell<Kept>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,6 +92,10 @@ pub(crate) enum Ask {
     Report,
     /// Add to them.
     Add,
+    /// Report everything of the arm's groups that `extra` keeps: impulses, then the joint speeds in the last two entries.
+    State,
+    /// Take such a state over. The speeds of the bodies are the caller's.
+    Take,
 }
 
 /// Momentum over the rounds of one call.
@@ -160,10 +167,23 @@ impl Row {
         }
     }
 
+    /// The same contact in a later substep.
+    fn renew(&mut self, c: &Contact) {
+        let t = &self.tangents;
+        self.load = dot(&self.normal, &c.impulse.into());
+        self.along = std::array::from_fn(|k| t[0][k] * c.impulse.x + t[1][k] * c.impulse.y + t[2][k] * c.impulse.z);
+        self.bias = c.bias;
+        self.friction = if c.bias > 0. { 0. } else { c.friction };
+    }
+
     /// The impulse in space.
     fn impulse(&self) -> V {
         let t = &self.tangents;
         V::from_fn(|k, _| self.normal[k] * self.load + t[k][0] * self.along[0] + t[k][1] * self.along[1])
+    }
+
+    fn state(&self) -> [f64; 3] {
+        [self.load, self.along[0], self.along[1]]
     }
 
     /// Change the speeds as an impulse along the directions does.
@@ -239,6 +259,10 @@ impl Speed {
         }
     }
 
+    fn times(&self, by: f64) -> Speed {
+        Speed { v: self.v.map(|x| x * by), w: self.w.map(|x| x * by) }
+    }
+
     fn less(&self, by: &Speed) -> Speed {
         Speed { v: std::array::from_fn(|k| self.v[k] - by.v[k]), w: std::array::from_fn(|k| self.w[k] - by.w[k]) }
     }
@@ -269,6 +293,177 @@ fn independent(contacts: &[Contact], fixed: &[bool]) -> Vec<u32> {
     let mut order: Vec<u32> = (0..contacts.len() as u32).collect();
     order.sort_by_key(|&i| level[i as usize]);
     order
+}
+
+/// The last sweeps of `wide` go without momentum, so that what is left of it settles.
+const CALM: usize = 3;
+/// Largest share of the last step that is taken once more. Beyond it, contacts that open and close make it overshoot.
+const SHARE: f64 = 0.9;
+/// Every so many sweeps all rows are asked, in between only those that touch or carry something.
+const LOOK: usize = 4;
+
+/// Sweeps with momentum over the whole groups the arm touches (LEGOPHYS_GRIP_WIDE).
+///
+/// A hand that presses on a pile loads one group of a hundred pieces. A sweep hands force on from neighbour to
+/// neighbour only, so repeated alone they need thousands to carry the load to the table. Here each sweep starts a step
+/// further along the way the last one went (Nesterov's scheme, begun again whenever the way turns back), which takes
+/// about the square root of that number. Impulses and speeds are moved alike, so they always belong together, and the
+/// laws hold after every sweep. Other groups are swept as usual.
+fn wide(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    rows: &mut [Row],
+    limit: usize,
+    tolerance: f64,
+    extra: &mut impl FnMut(&mut [Body], &[Contact]) -> f64,
+    l: &Local,
+) -> (f64, usize) {
+    let group = l.group.unwrap_or(&[]);
+    let mut u: Vec<Speed> = b.iter().map(take).collect();
+    let moving: Vec<usize> = (0..b.len()).filter(|&i| group[i]).collect();
+    let ours: Vec<bool> = rows.iter().map(|r| r.pair.iter().any(|&k| group[k as usize])).collect();
+    // Rows that are not touching and carry nothing are half of all; most sweeps leave them out.
+    let all: Vec<u32> = (0..rows.len() as u32).collect();
+    let mut busy: Vec<u32> = Vec::new();
+    // Where the last sweep ended, and where this one started.
+    let mut from: Vec<[f64; 3]> = rows.iter().map(Row::state).collect();
+    let mut last = from.clone();
+    let mut last_speeds: Vec<Speed> = Vec::new();
+    let (mut last_arm, mut from_arm): (Vec<V>, Vec<V>) = (Vec::new(), Vec::new());
+    let (mut pace, mut residual, mut done) = (1f64, f64::INFINITY, 0);
+    while done < limit {
+        let whole = done % LOOK == 0 || done + CALM >= limit;
+        let some: &[u32] = if whole { &all } else { &busy };
+        done += 1;
+        for (x, u) in b.iter_mut().zip(&u) {
+            put(x, u);
+        }
+        if crate::rolling::live() {
+            rows.iter().for_each(|r| contacts[r.contact as usize].impulse = r.impulse()); // The rolling rows read the loads.
+        }
+        residual = extra(b, contacts);
+        for (x, u) in b.iter().zip(&mut u) {
+            *u = take(x);
+        }
+        for &i in some {
+            residual = residual.max(rows[i as usize].update(&mut u));
+        }
+        if done == limit {
+            break;
+        }
+        if residual <= tolerance * tolerance {
+            if whole {
+                break;
+            }
+            // Settled for the busy rows: the next sweep asks all of them.
+            done = done.next_multiple_of(LOOK).min(limit - 1);
+        }
+        l.ask.set(Ask::State);
+        extra(b, &[]);
+        let mut arm = l.arm.borrow_mut();
+        let first = last_arm.is_empty();
+        if first {
+            last_speeds = moving.iter().map(|&i| u[i]).collect();
+            last_arm.clone_from(&arm);
+            from_arm.clone_from(&arm);
+        }
+        // Whether this sweep pulled back against the way from the last end to this one.
+        let mut back = 0.;
+        if !first {
+            for i in some.iter().map(|&i| i as usize).filter(|&i| ours[i]) {
+                let (now, x, y) = (rows[i].state(), &last[i], &from[i]);
+                back += (y[0] - now[0]) * (now[0] - x[0]) + (y[1] - now[1]) * (now[1] - x[1]) + (y[2] - now[2]) * (now[2] - x[2]);
+            }
+            for ((now, x), y) in arm.iter().zip(&last_arm).zip(&from_arm).take(arm.len() - 2) {
+                back += (y - now).dot(&(now - x));
+            }
+        }
+        let share = if first || back > 0. || done + CALM >= limit {
+            pace = 1.;
+            0.
+        } else {
+            let next = 0.5 * (1. + (1. + 4. * pace * pace).sqrt());
+            let share = ((pace - 1.) / next).min(SHARE);
+            pace = next;
+            share
+        };
+        for i in some.iter().map(|&i| i as usize) {
+            let (now, x) = (rows[i].state(), last[i]);
+            let ahead: [f64; 3] = if ours[i] { std::array::from_fn(|k| share.mul_add(now[k] - x[k], now[k])) } else { now };
+            last[i] = now;
+            from[i] = ahead;
+            rows[i].load = ahead[0];
+            rows[i].along = [ahead[1], ahead[2]];
+        }
+        for (&i, x) in moving.iter().zip(&mut last_speeds) {
+            let now = u[i];
+            u[i].mix(1. + share, &x.times(-share));
+            *x = now;
+        }
+        for ((now, x), y) in arm.iter_mut().zip(&mut last_arm).zip(&mut from_arm) {
+            *y = *now + (*now - *x) * share;
+            *x = *now;
+            *now = *y;
+        }
+        drop(arm);
+        if share > 0. {
+            l.ask.set(Ask::Take);
+            extra(b, &[]);
+        }
+        l.ask.set(Ask::All);
+        if whole {
+            busy.clear();
+            busy.extend(all.iter().copied().filter(|&i| rows[i as usize].bias <= 0. || rows[i as usize].state() != [0.; 3]));
+        }
+    }
+    for (x, u) in b.iter_mut().zip(&u) {
+        put(x, u);
+    }
+    (residual, done)
+}
+
+/// Rows worked out for a tick, kept over its substeps: only gaps and impulses change from one to the next.
+#[derive(Default)]
+pub(crate) struct Kept(Vec<Row>);
+
+impl Kept {
+    /// To be called when the contacts are others.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// `solve_with` for contacts of which some hang together with a piece the arm touches: warm start, then `wide`.
+pub(crate) fn solve_groups(
+    b: &mut [Body],
+    contacts: &mut [Contact],
+    limit: usize,
+    tolerance: f64,
+    extra: &mut impl FnMut(&mut [Body], &[Contact]) -> f64,
+    l: &Local,
+) -> (f64, usize) {
+    let mut kept = l.kept.borrow_mut();
+    let rows = &mut kept.0;
+    if rows.len() == contacts.len() {
+        rows.iter_mut().for_each(|r| r.renew(&contacts[r.contact as usize]));
+    } else {
+        let fixed: Vec<bool> = b.iter().map(|x| x.inverse_mass == 0. && x.inverse_inertia == M::zeros()).collect();
+        *rows = independent(contacts, &fixed)
+            .into_iter()
+            .map(|i| i as usize)
+            .map(|i| Row::new(b, &contacts[i], i, &crate::factor(b, &contacts[i]), &fixed))
+            .collect();
+    }
+    let mut u: Vec<Speed> = b.iter().map(take).collect();
+    for r in rows.iter().filter(|r| r.state() != [0.; 3]) {
+        r.push(r.load, r.along, &mut u);
+    }
+    for (x, u) in b.iter_mut().zip(&u) {
+        put(x, u);
+    }
+    let answer = wide(b, contacts, rows, limit, tolerance, extra, l);
+    rows.iter().for_each(|r| contacts[r.contact as usize].impulse = r.impulse());
+    answer
 }
 
 /// Sweeps from the state after the warm start; returns the largest squared impulse change of the last sweep and the

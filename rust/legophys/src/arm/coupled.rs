@@ -124,6 +124,9 @@ pub(crate) struct Robot {
     paired: bool,
     hold: Option<Pose>,
     pub slip: f64,
+    /// What a joint impulse does to the joint speeds this substep (inverse mass with the servo's damping), set by `prepare`.
+    #[cfg_attr(feature = "python", serde(skip))]
+    inverse: super::dynamics::Mass,
 }
 
 #[cfg(test)]
@@ -495,6 +498,7 @@ impl Robot {
             paired,
             hold: None,
             slip: 0.,
+            inverse: Default::default(),
         };
         if !original && accessible {
             let mut best = None;
@@ -617,6 +621,7 @@ impl Robot {
             paired: false,
             hold: None,
             slip: 0.,
+            inverse: Default::default(),
         }
     }
     /// `solver_step`: the time (s) the rows' impulses act over.
@@ -789,6 +794,7 @@ impl Robot {
             }
         }
         let inv = mass.try_inverse().unwrap();
+        self.inverse = inv;
         #[cfg(test)]
         REFERENCE_EXPECTED_TORQUE.with(|slot| { if let Some(expected)=slot.borrow_mut().take() {
             assert!(self.external.is_some(), "reference requires external mode: no bias feedforward");
@@ -1146,10 +1152,36 @@ impl Robot {
             );
         }
     }
+    /// The rows and joint speeds as the solver sees them (problem_dump.rs).
+    pub fn solver_rows(&self) -> serde_json::Value {
+        serde_json::json!({
+            "dq": self.dq.as_slice(), "inverse": self.inverse.as_slice(),
+            "rows": self.rows.iter().map(|r| serde_json::json!({
+                "slot": r.slot, "arm": r.arm.as_slice(), "normal": r.normal.as_slice(), "gap": r.gap, "approach": r.approach_speed, "mu": r.mu,
+                "jac": r.jac.as_slice(), "response": r.response.as_slice(), "angular": r.angular.as_slice(), "spin_response": r.spin_response.as_slice(),
+                "k": r.k.as_slice(), "impulse": r.impulse.as_slice(), "torque": r.torque.as_slice(),
+            })).collect::<Vec<_>>(),
+        })
+    }
     /// Impulse and torque of every row, in order.
     pub fn impulses(&self, out: &mut Vec<V>) {
         out.clear();
         out.extend(self.rows.iter().flat_map(|r| [r.impulse, r.torque]));
+    }
+    /// Take impulses and torques in that order over, and joint speeds; the speeds of the bodies are the caller's.
+    pub fn take(&mut self, from: &[V], speeds: &[V]) {
+        for (r, x) in self.rows.iter_mut().zip(from.chunks_exact(2)) {
+            r.impulse = x[0];
+            r.torque = x[1];
+        }
+        self.dq = Q::from_fn(|i, _| speeds[i / 3][i % 3]);
+    }
+    pub fn solver_row_count(&self) -> usize {
+        self.rows.len()
+    }
+    /// The joint speeds, three and three.
+    pub fn joint_speeds(&self) -> [V; 2] {
+        [V::new(self.dq[0], self.dq[1], self.dq[2]), V::new(self.dq[3], self.dq[4], self.dq[5])]
     }
     /// Add to them (same order) and to the speeds they cause. The laws are not applied: a sweep must follow.
     pub fn nudge(&mut self, by: &[V], bodies: &mut [Body]) {

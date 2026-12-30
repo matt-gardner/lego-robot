@@ -284,6 +284,21 @@ pub(crate) fn debug_rows(rows: &[Row], body: usize) {
     }
 }
 
+/// Impulses of the rows of bodies marked in `group`, in order.
+pub(crate) fn impulses(rows: &[Row], group: &[bool], out: &mut Vec<V>) {
+    out.extend(rows.iter().filter(|r| r.pair.iter().any(|&i| group[i])).map(|r| r.impulse));
+}
+
+/// Take such impulses over; the speeds are the caller's.
+pub(crate) fn take(rows: &mut [Row], group: &[bool], from: &[V]) {
+    rows.iter_mut().filter(|r| r.pair.iter().any(|&i| group[i])).zip(from).for_each(|(r, x)| r.impulse = *x);
+}
+
+/// Pair, normal, bound and impulse of every row (pile/problem_dump.rs).
+pub(crate) fn listed(rows: &[Row]) -> serde_json::Value {
+    rows.iter().map(|r| serde_json::json!([r.pair, r.normal.as_slice(), r.bound, r.impulse.as_slice()])).collect()
+}
+
 /// Impulse ledger: each row's applied angular impulse for one solve (rows are
 /// built cold, so the final impulse is the applied total): +impulse on pair[1],
 /// -impulse on pair[0], exactly as sweep_with applies it. (pair, normal, impulse).
