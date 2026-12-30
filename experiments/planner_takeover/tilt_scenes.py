@@ -5,8 +5,9 @@ usage: tilt_scenes.py DATA OUT --piles FILE [--pieces 40 170] [--each 2] [--look
 look    a pile as its recordings begin: every piece in reach, those that lean 10 to 45 degrees in the arm's plane first, by all grasps of ``nearest_grasps``. Needed is a lean if no grasp under UPRIGHT fits (fingers, arm, camera),
         near or wide, on any side; then the least lean that fits decides. Up to ``--each`` pieces, 20 degrees and more first.
 answers for each such piece the whole grasp "from rest", and as in down_scenes.py (a model fails before the closing, on its way to the leaning pose):
-        on the way   two starts, 30 to 55 and 60 to 85 per cent of the way from rest to over the piece, 1.5 s and more before the closing
-        lean begun   45 to 90 mm over the right place, the hand leaning 40 to 70 per cent of what it must
+        on the way   one start, 30 to 55 or 60 to 85 per cent of the way from rest to over the piece, 1.5 s and more before the closing
+        roll off     35 to 90 mm over the right place, the lean begun, the wrist 6 to 20 degrees off in the roll and turned at once; in 40 per cent of the scenes to both sides
+        lean begun   or for the second one: the same hand with the roll right, leaning 40 to 70 per cent of what it must
         down beside  or instead of it 8 to 25 mm beside, in half of these scenes the wrist 15 to 40 degrees off as well
         other piece  the hand of "down beside", told another piece
         Marks: lean_deg planned, with_piece: whether the hand leans as the piece does.
@@ -175,9 +176,17 @@ def upright_hands(arm, scene, target, obstacles, grasp, jaw, draw, limits, also=
             way[5] = jaw
             if side.free(arm, obstacles, way):
                 found.append(('on the way', way, np.zeros(2)))
-        if draw.random() < .5 and any(name == 'down beside' for name, *_ in found):  # At most four answers are used of one piece: two starts on the way, one near it, and the whole from rest.
-            return found, high
-        return [('lean begun', over, np.zeros(2)), *(row for row in found if row[0] == 'on the way')], high
+        rolled = []
+        for sign in draw.permutation([-1., 1.]):
+            turned = over.copy()
+            turned[4] += sign * math.radians(draw.uniform(6., 20.))
+            if limits[4, 0] + .05 < turned[4] < limits[4, 1] - .05 and side.free(arm, obstacles, turned):
+                rolled.append(('roll off', turned, np.zeros(2)))
+        far = [row for row in found if row[0] == 'on the way']
+        far = [far[draw.integers(len(far))]] if far else []
+        near = [row for row in found if row[0] == 'down beside'] if draw.random() < .5 else []
+        near = near or [('lean begun', over, np.zeros(2))]
+        return [*far, *(rolled if draw.random() < .4 else rolled[:1] + near)], high  # At most four answers are used of one piece, the whole from rest among them.
     return None
 
 
