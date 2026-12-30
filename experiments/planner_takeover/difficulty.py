@@ -16,7 +16,7 @@ from so101.trajectory_data import load_trajectory
 
 DATA, MADE, OUT = map(Path, sys.argv[1:4])
 O, LIVE = Path('/mnt/data/lego-planner-takeover/other-commands'), Path('/mnt/dockyard/lego-robot-data/outputs')
-SOURCES = [O / 'practice-1', LIVE / 'rl-test-1', O / 'rl-measure-3']
+SOURCES = [O / 'practice-1', O / 'practice-4', LIVE / 'rl-test-1', O / 'rl-measure-3']
 arm = new_starts.begin(DATA)
 
 

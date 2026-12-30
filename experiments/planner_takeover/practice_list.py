@@ -26,13 +26,16 @@ parser.add_argument('--first-seed', type=int, required=True)
 parser.add_argument('--count', type=int, default=60)
 parser.add_argument('--large', type=int, default=36)
 parser.add_argument('--between', type=float, nargs=2, default=(.22, .72))
+parser.add_argument('--spread', action='store_true', help='instead of --between: drawn at random, as difficult as the piles are')
+parser.add_argument('--tries', type=int, default=1, help='rows a task, with number 0, 1, ...; a whole round of tasks after the other')
+parser.add_argument('--used', type=Path, default=E / 'work/practice-4/used.json')
 args = parser.parse_args()
 file = args.out / 'STARTS.json'
 if file.exists():
     parser.error(f'{file} is there already; a list that is handed over never changes')
 (bad, hashes), why, rows = forbidden(args.data), Counter(), {'80+': [], '40-79': []}
 never = bad | set((E / 'work/displaced/test-piles.txt').read_text().split()) | set((E / 'work/turn-15/skip-further.txt').read_text().split())
-used = {tuple(pair) for pair in json.loads((E / 'work/practice-4/used.json').read_text())}
+used = {tuple(pair) for pair in json.loads(args.used.read_text())}
 for name, made in json.loads(args.guess.read_text()).items():
     run = Path(made['saved'])
     pile, doc = run.parent.name, json.loads((run / 'trajectory.json').read_bytes())
@@ -45,9 +48,9 @@ for name, made in json.loads(args.guess.read_text()).items():
     row = next((other for other in variants(row, trajectory, why, (), given=False) if other['distance'] == 'rest'), None)
     if row is not None:
         rows[size(pieces)].append({key: value for key, value in row.items() if key not in ('task', 'distance')} | dict(proven=True, guess=made['guess'], proof=str(run)))
-middle, chosen = sum(args.between) / 2, []
+middle, chosen, rng = sum(args.between) / 2, [], np.random.default_rng(5)
 for where, count in (('80+', args.large), ('40-79', args.count - args.large)):
-    chosen += sorted(rows[where], key=lambda row: abs(row['guess'] - middle))[:count]
+    chosen += [rows[where][k] for k in rng.permutation(len(rows[where]))[:count]] if args.spread else sorted(rows[where], key=lambda row: abs(row['guess'] - middle))[:count]
 assert len(chosen) == args.count, len(chosen)
 chosen = [chosen[k] for k in np.random.default_rng(4).permutation(len(chosen))]
 for number, row in enumerate(chosen):
@@ -58,5 +61,5 @@ for number, row in enumerate(chosen):
         place.symlink_to(os.path.relpath(Path(row.pop('proof')).resolve(), place.parent.resolve()))
     row.pop('proof', None)
 args.out.mkdir(exist_ok=True)
-file.write_text(json.dumps(chosen, indent=1))
+file.write_text(json.dumps([dict(row, number=number) for number in range(args.tries) for row in chosen], indent=1))
 print({where: len(some) for where, some in rows.items()}, 'made;', len(chosen), 'chosen', Counter(row['task_group'] for row in chosen), len({row['trajectory'].split('/')[0] for row in chosen}), 'piles; guess', np.percentile([row['guess'] for row in chosen], [0, 25, 50, 75, 100]).round(2), dict(why))
