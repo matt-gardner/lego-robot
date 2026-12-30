@@ -1,7 +1,7 @@
 """At most four corrections a task, and one "stands ready" a try. usage: rest_cap.py RESULTS [--most 4] [--also RESULTS ...]
 
 RESULTS is one of rl-list.sh, not yet CLOSED. Rewrites its use.txt, frames.json, kinds.json and sha256.txt; what goes stands in over-the-limit.txt. Of a task (pile and piece) the kinds take turns, different tries before a second one of the same;
-"under way" ones that turn farthest first (frames.json).
+"under way" ones that turn farthest first (frames.json). A start that a set of --also teaches already goes too.
 """
 import argparse
 from collections import Counter, defaultdict
@@ -14,15 +14,25 @@ parser.add_argument('results', type=Path)
 parser.add_argument('--most', type=int, default=4)
 parser.add_argument('--also', type=Path, nargs='*', default=[], help='results of sets that are handed over: what a task has there counts')
 args = parser.parse_args()
-before = Counter()
+before, taught = Counter(), set()
+
+
+def start(name):
+    """Try and decision a correction starts from; the same in every set."""
+    return name.split('attempts-')[-1].rsplit('-', 2)[0]
+
+
 for folder in args.also:
     if (folder / 'CLOSED').exists() and folder.resolve() != args.results.resolve():
         delivered = set((folder / 'use.txt').read_text().split())
         before.update((row['pile'], row['target']) for row in map(json.loads, (folder / 'rows.jsonl').read_text().splitlines()) if row['id'] in delivered)
+        taught |= {start(name) for name in delivered}
 use, turns = set((args.results / 'use.txt').read_text().split()), json.loads((args.results / 'frames.json').read_text())
 tasks, out = defaultdict(lambda: defaultdict(list)), []
 for row in map(json.loads, (args.results / 'rows.jsonl').read_text().splitlines()):
-    if row['id'] in use:
+    if row['id'] in use and start(row['id']) in taught:
+        out.append(row['id'])
+    elif row['id'] in use:
         attempt = '-'.join(row['id'].split('attempts-')[1].split('-')[:4])
         tasks[row['pile'], row['target']]['ready' if 'stands ready' in row['made'] else 'way'].append((attempt, abs(turns.get(row['id'], {}).get('turn', 0.)), row['id']))
 for task, kinds in tasks.items():
