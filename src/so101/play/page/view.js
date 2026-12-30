@@ -18,10 +18,12 @@ export function unpack(buffer) {
 }
 
 const setPose = (object, p) => { object.position.set(p[0], p[1], p[2]); object.quaternion.set(p[4], p[5], p[6], p[3]); };
+const middleOf = poses => [0, 1].map(axis => poses.map(pose => pose[axis]).sort((a, b) => a - b)[poses.length >> 1]);
 
 export class View {
-  /** `on` holds what to do at: click({piece, point}), hover(piece), and for the arm: arm(), {chain, joints} or null while it
-   * may not be moved, overArm(part), and moved(joints, done). A part is "hand", "lift" or the number of a joint. */
+  /** `on` holds what to do at: click({piece, point}), hover(piece), and for the arm: arm(), {chain, joints} or null while
+   * nothing may be moved, overArm(part), moved(joints, done), put(piece, pose) and stand([x, y, angle] from where the robot
+   * is now). A part is "hand", "lift", "base", "piece" or the number of a joint. */
   constructor(canvas, on) {
     this.canvas = canvas; this.on = on; this.pieces = []; this.told = null; this.ghost = null; this.grabbed = null;
     const renderer = this.renderer = new THREE.WebGLRenderer({canvas, antialias: true});
@@ -49,7 +51,7 @@ export class View {
     const table = this.table = new THREE.Mesh(new THREE.CircleGeometry(.56, 96), new THREE.MeshStandardMaterial({color: 0xf3f1ec, roughness: .85}));
     table.position.z = TABLE;
     table.receiveShadow = true;
-    const edge = new THREE.Mesh(new THREE.CylinderGeometry(.56, .56, .018, 96, 1, true), new THREE.MeshStandardMaterial({color: 0xcfc8bb, roughness: .8}));
+    const edge = this.edge = new THREE.Mesh(new THREE.CylinderGeometry(.56, .56, .018, 96, 1, true), new THREE.MeshStandardMaterial({color: 0xcfc8bb, roughness: .8}));
     edge.rotation.x = Math.PI / 2;
     edge.position.z = TABLE - .009;
     scene.add(table, edge);
@@ -171,12 +173,24 @@ export class View {
     for (const name of ["pointerup", "pointercancel"]) canvas.addEventListener(name, event => {
       if (!this.grabbed) return;
       event.stopImmediatePropagation();
-      const {moved} = this.grabbed;
+      const {moved, part, piece, step} = this.grabbed;
       this.grabbed = null;
       this.guide.visible = false;
       this.touch();
-      if (moved) this.on.moved(this.on.arm().joints, true);
+      if (part === "piece") {
+        const {position: p, quaternion: q} = this.pieces[piece];
+        this.on.overArm(null);
+        if (moved) this.on.put(piece, [p.x, p.y, p.z, q.w, q.x, q.y, q.z]);
+        else if (name === "pointerup") { const found = this.under(event); if (found) this.on.click(found); }
+      } else if (part === "base") { if (step) this.on.stand(step); }
+      else if (moved) this.on.moved(this.on.arm().joints, true);
     }, {capture: true});
+    addEventListener("keydown", event => {
+      const held = this.grabbed, key = event.key.toLowerCase();
+      if (held?.part !== "piece" || !held.moved || key !== "r" && key !== "f") return;
+      const side = new THREE.Vector3().setFromMatrixColumn(this.camera.matrixWorld, 0);
+      this.turnPiece(held, key === "r" ? this.camera.up : Math.abs(side.x) > Math.abs(side.y) ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0), key === "r" ? Math.PI / 4 : Math.PI / 2);
+    });
     canvas.addEventListener("pointerdown", event => { down = event.button === 0 ? [event.clientX, event.clientY] : null; });
     canvas.addEventListener("pointerup", event => {
       if (down && Math.hypot(event.clientX - down[0], event.clientY - down[1]) < 5) {
@@ -255,21 +269,28 @@ export class View {
     if (grip) return {part: grip.object.parent.userData.part, link: HAND, point: grip.point.toArray()};
     const hit = ray.intersectObjects([...this.links, ...this.pieces, this.table], true)[0], link = this.links.indexOf(hit?.object.parent) - 1;
     if (link < -1 || !hit || hit.object.parent === null || !this.links.includes(hit.object.parent)) return null;
-    return {part: link === HAND ? "hand" : link === GRIPPER ? GRIPPER : Math.max(0, link), link: Math.max(0, link), point: hit.point.toArray()};  // The foot turns the arm, too.
+    return {part: link === HAND ? "hand" : link < 0 ? "base" : link, link: Math.max(0, link), point: hit.point.toArray()};
   }
 
   setPart(part) {
     if (this.part === part) return;
     this.part = part;
-    const link = part === null || part === "lift" ? null : part === "hand" || part === TWIST ? HAND + 1 : part + 1;
+    const link = part === null || part === "lift" ? null : part === "base" ? 0 : part === "hand" || part === TWIST ? HAND + 1 : part + 1;
     this.robotMaterials?.forEach(({material, of}) => material.emissive.set(of === link ? 0x16324f : 0));
     this.on.overArm(part);
     this.touch();
   }
 
   grab(event) {
-    const hit = this.armUnder(event);
-    if (!hit) return false;
+    if (!this.on.arm()) return false;
+    const hit = this.armUnder(event), at = [event.clientX, event.clientY];
+    if (!hit) {
+      const found = this.under(event);
+      if (!found || found.piece === null) return false;
+      const {position, quaternion} = this.pieces[found.piece];
+      this.grabbed = {part: "piece", ...found, at, moved: false, from: position.clone(), turn: quaternion.clone()};
+      return true;
+    }
     const {chain, joints} = this.on.arm(), arm = armAt(chain, joints);
     this.setPart(hit.part);
     this.on.hover(null);
@@ -281,10 +302,70 @@ export class View {
   pull(event) {
     const held = this.grabbed, told = this.on.arm();
     if (!told || !held.moved && Math.hypot(event.clientX - held.at[0], event.clientY - held.at[1]) < 3) return;
+    if (held.part === "piece") return this.pullPiece(event, held);
     held.moved = true;
+    if (held.part === "base") return this.pullBase(event, held);
     const joints = held.part === "hand" || held.part === "lift" ? this.pullHand(event, told, held) : this.pullJoint(event, told, held);
     this.guide.visible = held.part === "hand" || held.part === "lift";
     if (joints) this.on.moved(joints, false);
+  }
+
+  /** The piece follows the mouse sideways, always a little above whatever it would fall on. */
+  pullPiece(event, held) {
+    const met = this.onPlane(event, this.camera.up, held.point);
+    if (!met) return;
+    if (!held.moved) {
+      held.moved = true;
+      held.tops = this.pieces.filter((_, i) => i !== held.piece).concat(this.walls.children).map(mesh => new THREE.Box3().setFromObject(mesh, true));
+      held.box = this.reachOf(held);
+      this.setHover(null);
+      this.on.overArm("piece");
+    }
+    held.step = minus(met, held.point);
+    this.floatPiece(held);
+  }
+
+  turnPiece(held, axis, angle) {
+    held.turn.premultiply(new THREE.Quaternion().setFromAxisAngle(axis, angle));
+    const middle = held.box.getCenter(new THREE.Vector3());
+    held.box = this.reachOf(held);
+    held.from.add(middle.sub(held.box.getCenter(new THREE.Vector3())));  // About its middle.
+    held.box = this.reachOf(held);
+    this.floatPiece(held);
+  }
+
+  /** The box round a piece that is held, where it was taken. */
+  reachOf({piece, from, turn}) {
+    const mesh = this.pieces[piece];
+    mesh.position.copy(from);
+    mesh.quaternion.copy(turn);
+    return new THREE.Box3().setFromObject(mesh, true);
+  }
+
+  floatPiece({piece, from, step, box, tops}) {
+    const low = [box.min.x + step[0], box.min.y + step[1]], high = [box.max.x + step[0], box.max.y + step[1]];
+    let top = TABLE;
+    for (const {min, max} of tops) if (min.x < high[0] && max.x > low[0] && min.y < high[1] && max.y > low[1]) top = Math.max(top, max.z);
+    this.pieces[piece].position.set(from.x + step[0], from.y + step[1], from.z + top + .01 - box.min.z);
+    this.touch();
+  }
+
+  /** The robot slides over the table and keeps facing the pile as it did, or with Shift keeps its direction. */
+  pullBase(event, held) {
+    const met = this.onPlane(event, this.camera.up, held.point);
+    if (!met || !this.pieces.length) return;
+    const [x, y] = middleOf(this.pieces.map(({position}) => position.toArray())), [dx, dy] = minus(met, held.point);
+    if (event.shiftKey) held.angle = 0;
+    else if (Math.hypot(x - dx, y - dy) > .05) held.angle = Math.atan2(y - dy, x - dx) - Math.atan2(y, x);
+    held.step = [dx, dy, held.angle ?? 0];
+    this.twist.visible = this.lift.visible = false;
+    this.robot.position.set(dx, dy, 0);
+    this.robot.rotation.z = held.step[2];
+    held.tops ??= this.pieces.map(mesh => new THREE.Box3().setFromObject(mesh, true));
+    const away = (low, high, at) => Math.max(low - at, at - high, 0), foot = new THREE.Vector3(dx, dy, 0);
+    this.setBlocked(held.tops.some(({min, max}) => Math.hypot(away(min.x, max.x, dx), away(min.y, max.y, dy)) < .085)  // Red where it cannot stand; the server has the last word.
+      || this.walls.children.some(wall => { const p = wall.worldToLocal(foot.clone()), {width, height} = wall.geometry.parameters; return Math.hypot(away(-width / 2, width / 2, p.x), away(-height / 2, height / 2, p.y)) < .085; }));
+    this.touch();
   }
 
   /** Where the mouse's ray meets the plane through `point`, or null. */
@@ -356,7 +437,6 @@ export class View {
   setPile(scene, message) {
     for (const mesh of new Set(this.pieces.map(piece => piece.geometry))) mesh.dispose();
     this.pile.clear();
-    this.walls.clear();
     this.setTold(null);
     this.setSpot(null);
     const shapes = {};
@@ -375,17 +455,35 @@ export class View {
     });
     if (this.pieces.length) this.pile.add(...this.pieces);
     this.setColors(scene.colors);
-    for (const [middle, half, turn] of scene.walls) {
+    this.setWalls(scene.walls);
+  }
+
+  setWalls(walls) {
+    this.walls.clear();
+    for (const [middle, half, turn] of walls) {
       const wall = new THREE.Mesh(new THREE.BoxGeometry(half[0] * 2, half[1] * 2, half[2] * 2), new THREE.MeshStandardMaterial({color: 0xb9c4ce, roughness: .6, transparent: true, opacity: .45}));
       setPose(wall, [...middle, ...turn]);
       this.walls.add(wall);
     }
   }
 
+  /** The robot stands at `base` (x, y, angle) on the table. Every number here is told from the robot, so table, light and
+   * camera get other ones, and on the screen it is the robot that has moved. */
+  setBase(base) {
+    const before = this.base ?? [0, 0, 0], turnZ = (p, angle) => p.applyAxisAngle(this.camera.up, angle);
+    const place = (p, from) => turnZ(turnZ(p, from[2]).add(new THREE.Vector3(from[0] - base[0], from[1] - base[1], 0)), -base[2]);
+    this.robot.position.set(0, 0, 0);
+    this.robot.rotation.z = 0;
+    this.touch();
+    if (before.every((value, i) => value === base[i])) return;
+    for (const p of [this.camera.position, this.orbit.target, this.sun.position, this.sun.target.position, this.table.position, this.edge.position]) place(p, before);
+    this.base = [...base];
+    this.orbit.update();
+  }
+
   /** Look at a new pile from its front, a little from the side so that the arm does not hide it. */
   frame(bodies) {
-    const middle = axis => bodies.map(body => body[axis]).sort((a, b) => a - b)[bodies.length >> 1];
-    const x = middle(0), y = middle(1), away = Math.hypot(x, y), far = away > .1;
+    const [x, y] = middleOf(bodies), away = Math.hypot(x, y), far = away > .1;
     const from = (far ? Math.max(-1.2, Math.min(1.2, Math.atan2(y, x))) : 0) - .66;
     const target = far ? [x * .75, y * .75, .035] : [.13, 0, .035];
     this.orbit.target.set(...target);

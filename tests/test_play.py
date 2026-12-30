@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip('scipy')
 
 from so101.play import forward, meshes
+from so101.play.base import seen_from
 from so101.play.folder import FolderBridge
 from so101.play.server import AWAY, SILENCE, Physics, Play, Refused, Worker, make_server, packed, unpacked
 from so101.play.table import explain
@@ -27,10 +28,10 @@ class FakePhysics:
     def __init__(self, frames=30, plans=()):
         """``plans``: what the planner says after each way it tried."""
         self.frames, self.at, self.calls, self.stopped = frames, 0, [], False
-        self.interrupt, self.plans = threading.Event(), list(plans)
+        self.interrupt, self.plans, self.base = threading.Event(), list(plans), [0., 0., 0.]
 
     def state(self, **more):
-        return dict(joints=[0.] * 6, arm=[FLAT] * 6, hand=FLAT, bodies=[[0., 0., self.at / 1000, 1., 0., 0., 0.], FLAT], running=True, time=self.at / 30, held=None, can_repeat=True, now={}) | more
+        return dict(joints=[0.] * 6, arm=[FLAT] * 6, hand=FLAT, bodies=[[0., 0., self.at / 1000, 1., 0., 0., 0.], FLAT], running=True, time=self.at / 30, held=None, can_repeat=True, now={}, base=self.base) | more
 
     def ended(self, success, failure):
         return dict(success=success, failure=failure, command='grasp', target=0, goal=None, reason='because')
@@ -39,6 +40,13 @@ class FakePhysics:
         self.calls.append(name)
         if name == 'begin':
             self.at = 0
+        if name == 'put':
+            self.at = 0
+        if name == 'fall':
+            self.at += 1
+            return self.state(running=self.at < 5 and not args[0])
+        if name == 'stand':
+            self.base = args[0]
         if name in ('step', 'follow'):
             self.at += 1
             return self.state(**(dict(ended=self.ended(True, None)) if self.at == self.frames else {}))
@@ -147,6 +155,36 @@ def test_a_planner_without_a_way_says_why_and_can_be_stopped(play):
     play.act('run', dict(planner=True))
     play.act('stop', {})
     assert finished(play)['ended']['failure'] == 'stopped'
+
+
+def test_a_dropped_piece_falls_before_everyones_eyes(play):
+    play.act('pile', dict(pile='pile_0001'))
+    before = play.count
+    play.act('put', dict(piece=0, pose=FLAT))
+    play.runner.join(5)
+    told = play.since(before, 0)
+    assert [event['kind'] for event in told] == ['begin'] + ['frame'] * 5 + ['ended'] and told[0]['falls'] and told[-1]['falls']
+    assert [list(event['moved']) for event in told[1:-1]] == [[0]] * 5 and not told[-1]['state']['running']
+
+
+def test_when_the_robot_moves_the_spot_and_the_walls_stay_on_the_table(play):
+    play.act('pile', dict(pile='pile_0001'))
+    play.record['walls'] = [([.3, 0., 0.], [.1, .01, .02], [1., 0., 0., 0.])]
+    play.act('choose', dict(command='push', target=0, goal=[.3, .1], model='rl'))
+    before = play.count
+    play.act('stand', dict(base=[.3, 0., np.pi / 2]))  # On the wall, looking along y.
+    told = play.since(before, 0)[0]
+    np.testing.assert_allclose(told['chosen']['goal'], [.1, 0.], atol=1e-12)
+    np.testing.assert_allclose(told['walls'][0][0], [0., 0., 0.], atol=1e-12)
+    np.testing.assert_allclose(told['walls'][0][2], [np.sqrt(.5), 0., 0., -np.sqrt(.5)], atol=1e-12)
+    assert play._job({}, 'rl')['static_boxes'] == told['walls'] == play.everything()['scene']['walls']
+
+
+def test_poses_come_back_from_any_place_of_the_robot():
+    rng = np.random.default_rng(0)
+    poses = rng.normal(size=(20, 7))
+    base = [.2, -.3, 2.]
+    np.testing.assert_allclose(seen_from(base, seen_from(base, poses), back=True), poses, atol=1e-12)
 
 
 def test_a_model_loaded_anew_is_told_the_whole_attempt(play):

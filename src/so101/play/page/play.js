@@ -11,7 +11,8 @@ const SAYS = {
 };
 const JOINTS = ["Turn", "Shoulder", "Elbow", "Wrist bend", "Wrist twist", "Gripper"];
 const PULLS = {hand: "Drag to move the hand. Hold Shift to go up and down", lift: "Drag to move the hand up and down", 0: "Drag to turn the arm", 1: "Drag to bend the shoulder", 2: "Drag to bend the elbow",
-  3: "Drag to bend the wrist", 4: "Drag to twist the hand", 5: "Drag to open or close the gripper"};
+  3: "Drag to bend the wrist", 4: "Drag to twist the hand", 5: "Drag to open or close the gripper",
+  base: "Drag to move the whole robot. It keeps facing the pile; hold Shift to keep its direction", piece: "Let go to drop it. R turns it, F tips it over"};
 const needsSpot = () => chosen.command === "place" || chosen.command === "push";
 // The catalog's names tell which picture was printed on a piece, which nobody can see here.
 const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/(\d) +x +(?=\d)/g, "$1 × ").replace(/^[~=_]+/, "");
@@ -32,8 +33,13 @@ const view = new View($("view"), {
     view.setHover(open && !spot && found ? found.piece : null);
     $("view").classList.toggle("pointing", Boolean(open && found && (spot || found.piece !== null)));
   },
-  /** The chain and joints of the arm if it may be moved by hand now. */
-  arm: () => all?.facts.chain && state && joints.length && !running && !film?.old && !film?.finishing ? {chain: all.facts.chain, joints} : null,
+  put: (piece, pose) => shift("put", {piece, pose}),
+  stand([x, y, angle]) {
+    const [atX, atY, facing] = state.base, c = Math.cos(facing), s = Math.sin(facing);
+    shift("stand", {base: [atX + c * x - s * y, atY + s * x + c * y, facing + angle]});
+  },
+  /** The chain and joints of the arm if it, the robot and the pieces may be moved by hand now. */
+  arm: () => all?.facts.chain && state && joints.length && !running && !shifting && !film?.old && !film?.finishing ? {chain: all.facts.chain, joints} : null,
   overArm(part) {
     overArm = part;
     $("view").classList.toggle("grabbing", part !== null);
@@ -65,6 +71,16 @@ async function ask(name, body = {}, quiet = false) {
 }
 
 const act = (name, body) => ask(name, body).catch(() => null);
+
+/** A piece or the robot was dropped somewhere. What comes of it is told by the server; if it refuses, everything is back where it was. */
+let shifting = false;
+async function shift(name, body) {
+  shifting = true;
+  const told = await act(name, body);
+  shifting = false;
+  if (told === null) begin(state);
+  show();
+}
 
 let toastTimer;
 function toast(text) {
@@ -113,6 +129,7 @@ async function setScene(next, bodies) {
     $("loading-text").textContent = "Setting the table …";
     $("loading").classList.remove("done");
     view.setPile(next, unpack(await (await fetch(`api/meshes?pile=${next.pile}`)).arrayBuffer()));
+    view.setBase(next.base);
     if (scene?.pile !== next.pile) view.frame(bodies);
   } else view.setColors(next.colors);
   scene = next;
@@ -123,6 +140,10 @@ async function happened(event) {
     if (event.scene) { await setScene(event.scene, event.state.bodies); clearPicture(); picking = "piece"; }
     if (event.chosen) chosen = event.chosen;
     $("result").hidden = true;
+    if (event.walls && !event.scene) {  // The robot stands elsewhere now.
+      all.scene = {...(all.scene ?? scene), walls: event.walls, base: event.state.base};
+      if (!film?.old) { scene = all.scene; view.setWalls(scene.walls); }
+    }
     if (film?.old) await setScene(all.scene ?? scene, event.state.bodies);
     if (event.scene) all.scene = event.scene;
     if (view.grabbed?.moved && !event.scene) state = event.state;  // The person has taken hold of the arm again already.
@@ -134,6 +155,7 @@ async function happened(event) {
     running = true;
     thinking = false;
     $("result").hidden = true;
+    if (event.falls) { begin(event.state); film.live = film.falls = true; return; }
     clearPicture();
     begin(event.state);
     film.play = event.play;
@@ -152,7 +174,7 @@ async function happened(event) {
   } else if (event.kind === "ended") {
     running = thinking = false;
     state = event.state;
-    if (film) { film.live = false; film.end = event; film.finishing = true; }
+    if (film) { film.live = false; film.end = event; film.finishing = true; film.falls = event.falls; }
     if (event.error && !film?.planned) toast(event.error);
     listPlays();
   }
@@ -163,6 +185,7 @@ function begin(next) {
   joints = [...next.joints];
   blocked = null;
   film = {frames: [{t: next.time, arm: next.arm, bodies: next.bodies}], at: next.time, pictures: []};
+  view.setBase(next.base);
   view.pose(next.bodies, next.arm);
   view.setBlocked(null);
   setSliders();
@@ -231,6 +254,7 @@ function drawMoment() {
 }
 
 function finish() {
+  if (film.falls) { begin(state); return show(); }
   const {ended, error} = film.end ?? {};
   if (!ended && error && film.planned) {
     $("result").className = "bad";
@@ -457,7 +481,7 @@ function show() {
   const ready = chosen.target !== null && (!spot || chosen.goal) && !blocked;
   const decides = film?.planned ? `The planner looks for a way that works …${film.tried ? ` ${film.tried} tried` : ""}`
     : {loading: "The model is loading …", waiting: "The model is learning, the robot waits …", away: "Waiting for the model to come back …"}[worker.state] ?? "The robot decides …";
-  $("hint").textContent = old ? "An earlier try" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? decides : "")
+  $("hint").textContent = old ? "An earlier try" : film?.falls ? "The piece falls …" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? decides : "")
     : busy ? "" : overArm !== null ? PULLS[overArm] : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);
@@ -488,7 +512,7 @@ function show() {
   $("model").value = chosen.model;
   $("worker").dataset.state = worker.state;
   $("worker").lastElementChild.textContent = worker.text;
-  $("player").hidden = !film || film.frames.length < 2;
+  $("player").hidden = !film || film.falls || film.frames.length < 2;
   const still = running || Boolean(film?.finishing);
   $("play").disabled = $("scrub").disabled = still;
   $("speed").hidden = still;

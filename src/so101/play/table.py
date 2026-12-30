@@ -8,12 +8,14 @@ import copy
 import time
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
 from so101 import command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
 from so101.grasp_continuation import quaternion
+from so101.play.base import HERE, seen_from, walls_from
 from so101.policy_trial import LIFTED, SETTLE_S, PolicyTrial, next_frame_tick
 
 COMMANDS = ('grasp', 'place', 'push', 'view')
@@ -23,6 +25,8 @@ LIMITS = dict(grasp=15., place=30., push=30., view=8.)
 HISTORY = 4  # Observations the model is shown at each decision.
 PLANNING_S, WAY_S = 600., 240.  # Seconds after which the planner looks for no further way, and that the physics of one may take.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
+FAR_BASE = .6  # Metres that the robot may be moved from its first place.
+FAR_OUT, DROP, FALL_S = .5, .002, 3.  # For a piece put somewhere by hand: metres from the robot at most, metres that it falls at least, and seconds that a pile may take to lie still.
 DEEP = .0003  # Metres that the arm may overlap a piece at a start; the engine then parts them without a jolt.
 NAMES = ('shoulder', 'upper arm', 'forearm', 'wrist', 'gripper', 'moving finger')
 
@@ -83,6 +87,12 @@ class FreeTrial(PolicyTrial):
                              first=carry.first, most_lift=carry.most_lift)
         self.first_tick = len(recorder.requested)
         self.begin(limit_s)
+
+
+def under_foot(points):
+    """Whether any of ``points`` lies where the robot's foot is. The engine knows no contact with the foot."""
+    x, y = points[:, 0], points[:, 1]
+    return bool(((np.hypot(x, y) < .085) | ((x < 0) & (x > -.12) & (np.abs(y) < .07))).any())  # As arm_planner.base_is_clear.
 
 
 def fresh(arm, parts, poses, walls, q, saved):
@@ -163,6 +173,7 @@ class Table:
         that, for comparing with the recording; in a big pile the search takes half a minute, and nobody can see it.
         """
         self.parts, self.walls = tuple(scene['parts']), scene['walls']
+        self.base, self.first_walls = HERE, scene['walls']
         self.first = np.asarray(scene['poses'], float)
         self.q, self.jaw_set = self.home, False
         self._fresh(self.first, saved=exact)
@@ -174,8 +185,9 @@ class Table:
         self.running = False
 
     def restore_pile(self):
-        """All pieces back to where they lay when the pile was chosen, and the arm to where the person last put it."""
+        """All pieces back to where they lay when the pile was chosen, the robot too, and the arm to where the person last put it."""
         self._need_pile()
+        self.base, self.walls = HERE, self.first_walls
         if self.problem(self.q, self.first):
             self.q, self.jaw_set = self.home, False
         self._fresh(self.first)
@@ -193,10 +205,10 @@ class Table:
             raise Refused('A position needs six joint angles.')
         return np.clip(q, self.limits[:, 0], self.limits[:, 1])
 
-    def problem(self, q, poses=None):
+    def problem(self, q, poses=None, walls=None):
         """Why the arm cannot stand at ``q``: ``dict(text, pieces)``, or None. The engine itself says what overlaps."""
         poses = np.asarray(self.demo.world.poses(), float) if poses is None else poses
-        world = fresh(self.arm, self.parts, poses, self.walls, q, saved=False).world
+        world = fresh(self.arm, self.parts, poses, self.walls if walls is None else walls, q, saved=False).world
         pieces, table = {}, set()
         for link, body, gap, *_ in world.current_arm_contacts():
             if gap < -DEEP:
@@ -259,6 +271,73 @@ class Table:
     def rest(self):
         """The arm's rest position, where recordings and tests begin."""
         return self.move(self.home)
+
+    def put(self, piece, pose):
+        """Let go of ``piece`` a little above whatever lies under ``pose``, whose height does not count. ``fall`` does the rest."""
+        self._need_pile()
+        pose = np.asarray(pose, float)
+        if not isinstance(piece, int) or not 0 <= piece < len(self.parts) or pose.shape != (7,) or not np.isfinite(pose).all() or not .5 < np.linalg.norm(pose[3:]) < 2:
+            raise Refused('That is not a place for a piece.')
+        if self.holding() is not None:
+            raise Refused('The hand holds a piece. Give it a command, or go back to the start, before moving pieces by hand.')
+        poses = np.asarray(self.demo.world.poses(), float)
+        pose[3:] /= np.linalg.norm(pose[3:])
+        cloud = lambda i, at: planner.dense_points(self.parts[i]) @ planner.rotation(at[3:]).T + at[:3]
+        own = cloud(piece, pose)
+        if np.linalg.norm(planner.box_centre(own)[:2]) > FAR_OUT:
+            raise Refused('That is too far from the robot.')
+        others = np.vstack([planner.box_points(*wall) for wall in self.walls] + [cloud(i, at) for i, at in enumerate(poses) if i != piece] + [np.zeros((0, 3))])
+        rise = planner.TABLE_Z - own[:, 2].min()
+        if len(others):
+            near = cKDTree(others[:, :2]).query_ball_point(own[:, :2], .003)
+            rise = max(rise, max((others[found, 2].max() - z for found, z in zip(near, own[:, 2]) if found), default=-np.inf))
+        pose[2] += rise + DROP
+        poses[piece] = pose
+        if under_foot(own) or self.problem(self.q, poses):
+            raise Refused('The robot is in the way there.')
+        self._fresh(poses)
+        world, request = self.demo.world, np.asarray(self.q, float)
+        gravity, stiffness = world.arm_gravity_torque(request.tolist())
+        world.control([*(request[:5] + np.asarray(gravity[:5]) / stiffness), request[5]])
+        self.running, self.fallen, self.calm = True, 0, 0
+        return self.state()
+
+    def fall(self, stopped=False):
+        """The next fiftieth of a second after ``put``. ``running`` is over once everything lies still, or when ``stopped``."""
+        world = self.demo.world
+        if not stopped:
+            world.step(round(.02 / DT))
+            self.fallen += 1
+            self.calm = self.calm + 1 if all(speed < .002 and spin < .1 for speed, spin in world.speeds()) else 0
+        if stopped or self.calm >= 10 or self.fallen >= FALL_S * 50:
+            self._fresh(np.asarray(world.poses(), float))  # As after ``move``: nothing moves, and the arm is exactly where it was put.
+        return self.state() | dict(time=self.fallen * .02)
+
+    def stand(self, base):
+        """Move the robot over the table: ``base`` is its place and direction (x, y, angle), as seen from where it stood when the pile was chosen.
+
+        Everything here is told from the robot, so it is the pieces and walls that get other numbers. The joints stay.
+        """
+        self._need_pile()
+        base = np.asarray(base, float)
+        if base.shape != (3,) or not np.isfinite(base).all():
+            raise Refused('That is not a place for the robot.')
+        if self.holding() is not None:
+            raise Refused('The hand holds a piece. Give it a command, or go back to the start, before moving the robot.')
+        if np.linalg.norm(base[:2]) > FAR_BASE:
+            raise Refused('That is too far away.')
+        poses = seen_from(base, seen_from(self.base, np.asarray(self.demo.world.poses(), float), back=True))
+        walls = walls_from(base, self.first_walls)
+        cloud = planner.Scene(self.parts, poses, walls)
+        if any(under_foot(points) for points in cloud.wall_points):
+            raise Refused('The robot cannot stand there: a wall is in the way.')
+        if any(under_foot(points) for points in cloud.clouds):
+            raise Refused('The robot cannot stand there: pieces are in the way.')
+        if problem := self.problem(self.q, poses, walls):
+            raise Refused(problem['text'])
+        self.base, self.walls = base, walls
+        self._fresh(poses)
+        return self.state()
 
     # --- commands ---------------------------------------------------------------------------------------------------
 
@@ -438,7 +517,7 @@ class Table:
     def state(self):
         world, trial = self.demo.world, self.trial
         shown = dict(joints=np.asarray(world.joints(), float).tolist(), arm=np.asarray(world.arm_poses(), float).tolist(), hand=self.arm.site(world.joints()).tolist(),
-                     bodies=np.asarray(world.poses(), float).tolist(), running=self.running, time=0., held=self.holding(), can_repeat=self.snapshot is not None)
+                     bodies=np.asarray(world.poses(), float).tolist(), running=self.running, base=[float(value) for value in self.base], time=0., held=self.holding(), can_repeat=self.snapshot is not None)
         if trial is not None:
             shown.update(time=(len(trial.demo.recorder.requested) - trial.first_tick) * DT, limit=(trial.last_tick - trial.first_tick) * DT,
                          command=trial.command, target=trial.demo.target, goal=trial.goal, now=trial.now())

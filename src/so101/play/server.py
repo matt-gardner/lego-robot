@@ -24,6 +24,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
+from so101.play.base import HERE, spot_from, walls_from
+
 PAGE = Path(__file__).with_name('page')
 MODELS = dict(rl='Newest, hardly tested', best='Best tested')  # Which weights these are now, the model's side says: Worker.notes.
 KINDS = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.png': 'image/png'}
@@ -246,7 +248,10 @@ class Play:
 
     def scene(self):
         record = self.record
-        return record and dict(pile=record['pile'], parts=record['parts'], names=record['names'], walls=record['walls'], colors=record['colors'])
+        return record and dict(pile=record['pile'], parts=record['parts'], names=record['names'], walls=self._walls(), base=self.state['base'], colors=record['colors'])
+
+    def _walls(self):
+        return walls_from(self.state['base'], self.record['walls'])
 
     def act(self, name, body):
         """One click of the person. Returns what the page shows at once; the rest comes as events."""
@@ -273,7 +278,11 @@ class Play:
         return self.physics('load', dict(parts=[record['raw'][checksum] for checksum in record['parts']], poses=record['poses'], walls=[tuple(wall) for wall in record['walls']]))
 
     def _show(self, state, **more):
-        self.state = state
+        before, self.state = self.state, state
+        if before and before['base'] != state['base']:  # The spot and the walls stay where they are on the table, which is elsewhere for the robot.
+            if self.chosen['goal']:
+                self.chosen = dict(self.chosen, goal=spot_from(state['base'], before['base'], self.chosen['goal']))
+            more = dict(chosen=self.chosen, walls=self._walls()) | more
         self.emit('state', state=self._short(state), **more)
         return {}
 
@@ -296,7 +305,7 @@ class Play:
         colours = random.Random(name)
         record['colors'] = [colours.choice(PALETTE) for _ in record['parts']]
         state = self._load(record)
-        self.record, self.newest = record, None
+        self.record, self.newest, self.state = record, None, state
         self.chosen = dict(self.chosen, target=None, goal=None)
         self._show(state, scene=self.scene(), chosen=self.chosen)
         self.look()
@@ -322,6 +331,36 @@ class Play:
 
     def do_move(self, body):
         self._show(self.physics('move', body['joints'], bool(body.get('jaw_set'))))
+        self.look()
+        return {}
+
+    def do_put(self, body):
+        """The person dropped a piece somewhere. It falls while the page looks on, for in a big pile that takes a while."""
+        self.looks += 1
+        self.state, self.stopping = self.physics('put', body.get('piece'), body.get('pose')), False
+        self.emit('begin', state=self._short(self.state), falls=True)
+        self.runner = threading.Thread(target=self._fall, daemon=True)
+        self.runner.start()
+        return {}
+
+    def _fall(self):
+        bodies = np.array(self.state['bodies'], float)
+        try:
+            while self.state['running']:
+                self.state = self.physics('fall', self.stopping)
+                now = np.asarray(self.state['bodies'], float)
+                moved = np.flatnonzero(np.abs(now - bodies).max(1) > 2e-5)
+                bodies[moved] = now[moved]
+                self.emit('frame', t=round(self.state['time'], 4), arm=rounded(self.state['arm']), moved={int(i): rounded(now[i]) for i in moved})
+        except Exception as error:
+            traceback.print_exc()
+            self._broken(error)
+        self.emit('ended', state=self._short(self.state), falls=True)
+        self.look()
+
+    def do_stand(self, body):
+        """The person put the robot somewhere else. The target spot stays where it is on the table."""
+        self._show(self.physics('stand', body.get('base')))
         self.look()
         return {}
 
@@ -366,7 +405,7 @@ class Play:
 
     def _job(self, info, model):
         record = self.record
-        return dict(info, model=model, pile=record['pile'], pile_sha256=record['pile_sha256'], recording=record['recording'], static_boxes=record['walls'])
+        return dict(info, model=model, pile=record['pile'], pile_sha256=record['pile_sha256'], recording=record['recording'], static_boxes=self._walls())
 
     def _run(self, play, model):
         """One attempt: ask the model, run its half second frame by frame, and so on until the verdict."""
@@ -522,7 +561,7 @@ class Play:
             for kind, content in self.pictures.get(picture['name'], {}).items():
                 (folder / f"{picture['name']}.{kind}").write_bytes(content)
         (folder / 'play.json').write_text(json.dumps(dict(
-            play=play, at=time.time(), pile=self.record['pile'], recording=self.record['recording'], colors=self.record['colors'], model=model, weights=None if model == 'planner' else self.worker.told.get('model'), ended=ended, pictures=pictures,
+            play=play, at=time.time(), pile=self.record['pile'], recording=self.record['recording'], colors=self.record['colors'], model=model, weights=None if model == 'planner' else self.worker.told.get('model'), ended=ended, pictures=pictures, base=list(self.state['base']),
             first=self._first(motion, ended), seconds=dict(thinking=[round(a, 3) for a, _ in timing], physics=[round(b, 3) for _, b in timing]))))
         folder.rename(self.store / play)
         for old in sorted(path for path in self.store.iterdir() if path.name[0] != '.')[:-KEPT_PLAYS]:
@@ -553,7 +592,7 @@ class Play:
             last = last.copy()
             last[moved] = bodies[k][moved]
             frames.append(dict(t=round(float(time_s[k] - time_s[0]), 4), arm=rounded(arm[k]), moved={int(i): rounded(bodies[k][i]) for i in moved}))
-        return dict(doc, scene=dict(pile=doc['pile'], parts=record['parts'], names=record['names'], walls=record['walls'], colors=doc['colors']), bodies=rounded(bodies[0]), frames=frames)
+        return dict(doc, scene=dict(pile=doc['pile'], parts=record['parts'], names=record['names'], walls=walls_from(doc.get('base', HERE), record['walls']), base=doc.get('base', HERE), colors=doc['colors']), bodies=rounded(bodies[0]), frames=frames)
 
     def picture(self, name, kind):
         if name in self.pictures:
@@ -696,7 +735,7 @@ def handler(play):
             if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                 return self.json(dict(refused='expected JSON'), 415)
             name = path.removeprefix('api/')
-            if path == name or name not in ('pile', 'choose', 'check', 'move', 'rest', 'reset', 'restore', 'run', 'stop'):
+            if path == name or name not in ('pile', 'choose', 'check', 'move', 'put', 'stand', 'rest', 'reset', 'restore', 'run', 'stop'):
                 return self.json(dict(refused='There is no such action.'), 404)
             return self.json(play.act(name, json.loads(body or b'{}')))
 
