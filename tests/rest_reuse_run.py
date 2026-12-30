@@ -85,6 +85,23 @@ def sequence(names):
     return dict(digest=digest.hexdigest())
 
 
+def press():
+    """The hand is sent through the pile and the table and stays there; where it and the pieces end up."""
+    world, digest, schedule = build(), hashlib.sha256(), FIXTURE['schedule']
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING]], digest)
+    down, pressed, depth, lowest = np.asarray(schedule[CLOSING - 1][0], float), 0, 0., np.inf
+    start, height = np.asarray(world.joints(), float), lambda q: world.arm_fk(list(q), 4)[0][2]
+    way = np.zeros(6)
+    way[1] = np.sign(height(down + [0, .05, 0, 0, 0, 0]) - height(down)) * -1.
+    for k in range(600):
+        world.control((down + way * min(1., k / 300) * .5).tolist())
+        world.step(1)
+        digest.update(np.asarray(world.poses()).tobytes() + np.asarray(world.joints()).tobytes())
+        pressed += any(body for _, body, _ in world.arm_contacts())
+        depth, lowest = max(depth, world.arm_depth()), min(lowest, min(p[2] for p in world.poses()))
+    return dict(digest=digest.hexdigest(), pressed_ticks=pressed, hand_depth_mm=depth * 1e3, lowest_mm=lowest * 1e3, fastest_joint_rad_s=float(np.abs(world.joint_velocities()).max()))
+
+
 def resume():
     """Save while the jaws close and while they lift; go on, then again from the save in a new and in a used world."""
     schedule, out = FIXTURE['schedule'], []
@@ -105,10 +122,12 @@ def impulses():
     """Every body's contacts by `last_contact_impulses` and by the full ledger, while a piece is gripped and lifted."""
     world, schedule = build(), FIXTURE['schedule']
     world.configure_impulse_ledger()
-    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING + 1]], hashlib.sha256())
+    # The hand comes down on the pile; what it does to the pieces, and which it grips, differs between settings.
+    run(world, [(goal, ticks // 8) for goal, ticks in schedule[:CLOSING - 1]] + [(schedule[CLOSING - 1][0], 50)], hashlib.sha256())
     different, kinds = 0, set()
-    for goal in [schedule[CLOSING + 1][0]] * 20 + [goal for goal, _ in schedule[CLOSING + 2:CLOSING + 22]]:
-        run(world, [(goal, 1)], hashlib.sha256())
+    grip = [(goal, ticks // 8) for goal, ticks in schedule[CLOSING - 1:CLOSING + 1]]
+    for goal, ticks in [(schedule[CLOSING - 1][0], 1)] * 20 + grip + [(schedule[CLOSING + 1][0], 1)] * 20 + [(goal, 1) for goal, _ in schedule[CLOSING + 2:CLOSING + 22]]:
+        run(world, [(goal, ticks)], hashlib.sha256())
         for body in range(1, len(world.poses()) + 1):
             last = world.impulse_ledger(body_id=body)['last_native_interval']
             rows = []
@@ -144,4 +163,4 @@ def slide(share):
 
 if __name__ == '__main__':
     what, *values = sys.argv[1:]
-    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, impulses=impulses, slide=lambda share: slide(float(share)))[what](*values)))
+    print(json.dumps(dict(motion=lambda ledger: motion(int(ledger)), balance=balance, sequence=sequence, resume=resume, press=press, impulses=impulses, slide=lambda share: slide(float(share)))[what](*values)))

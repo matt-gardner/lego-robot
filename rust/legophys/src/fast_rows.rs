@@ -626,3 +626,54 @@ pub(crate) fn sweeps(
     }
     (residual, done)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::{Cell, RefCell};
+
+    /// A column of blocks on the ground under a heavy one: the load has to pass from contact to contact.
+    fn column() -> (Vec<Body>, Vec<Contact>) {
+        let count = 12;
+        let body = |inverse_mass: f64| Body { velocity: V::new(0., 0., -5.), spin: V::zeros(), inverse_mass, inverse_inertia: M::zeros() };
+        let mut b = vec![Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass: 0., inverse_inertia: M::zeros() }];
+        b.extend((1..=count).map(|i| body(if i == count { 0.05 } else { 1. })));
+        let row = |i: usize| Contact { pair: [i, i + 1], arms: [V::zeros(); 2], normal: V::z(), friction: 0.5, impulse: V::zeros(), bias: 0., warm: None };
+        (b, (0..count).map(row).collect())
+    }
+
+    /// Fastest block after so many sweeps, with momentum or without. At rest every contact carries what lies above it.
+    fn left(limit: usize, momentum: bool) -> f64 {
+        let (mut b, mut c) = column();
+        let weight: f64 = b[1..].iter().map(|x| 5. / x.inverse_mass).sum();
+        let (ask, arm, kept) = (Cell::new(Ask::All), RefCell::new(Vec::new()), RefCell::new(Kept::default()));
+        let group: Vec<bool> = b.iter().map(|x| x.inverse_mass > 0.).collect();
+        let touched = vec![false; b.len()];
+        let mut extra = |_: &mut [Body], _: &[Contact]| {
+            if ask.get() == Ask::State {
+                *arm.borrow_mut() = vec![V::zeros(); 2]; // No arm: only its joint speeds.
+            }
+            0.
+        };
+        if momentum {
+            let l = Local { touched: &touched, ask: &ask, arm: &arm, rounds: 64, settled: 1e-2, group: Some(&group), pinched: false, kept: &kept };
+            solve_groups(&mut b, &mut c, limit, 0., &mut extra, &l);
+        } else {
+            crate::solve_with(&mut b, &mut c, limit, 0., true, |_, _| 0.);
+        }
+        for i in 1..b.len() {
+            // Speeds and impulses always belong together.
+            let up = c[i - 1].impulse.z - c.get(i).map_or(0., |c| c.impulse.z);
+            assert!((b[i].velocity.z - (up * b[i].inverse_mass - 5.)).abs() < 1e-9 * weight);
+        }
+        assert!(c.iter().all(|c| c.impulse.z >= 0.));
+        b.iter().map(|x| x.velocity.norm()).fold(0., f64::max)
+    }
+
+    #[test]
+    fn momentum_carries_a_load_down_a_column_in_far_fewer_sweeps() {
+        assert!(left(4000, true) < 1e-9 && left(20000, false) < 1e-6);
+        let (with, without) = (left(200, true), left(200, false));
+        assert!(with < 0.2 * without, "{with} {without}");
+    }
+}

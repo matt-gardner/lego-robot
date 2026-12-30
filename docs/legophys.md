@@ -1333,6 +1333,33 @@ differs from 0.6.23 by at most a few 1e-6 mm, which is rounding; over a whole re
 pieces end up elsewhere, so a recording reproduces only in its own build. Known and left alone: the contact query
 for small tubes above the table gives some gaps up to about 0.04 mm too small.
 
+## A hand pressing on a big pile
+
+While the hand presses on a pile, a hundred pieces hang together in one group of about 1800 contacts. A sweep passes
+force only from neighbour to neighbour, so the load reaches the table after thousands of sweeps (measured on 16 such
+problems: 500 to more than 20000), and every substep ran to its limit of 128, far from the answer. That is a stiff
+chain, not a cycle and not a tolerance just missed. Three opt-in settings from 0.6.25; without them results are those of
+0.6.24 to the last bit.
+
+- `LEGOPHYS_GRIP_WIDE=N` (48 is the tested value; needs `LEGOPHYS_GRIP_LOCAL` above 1) makes up to N sweeps with
+  momentum over the arm's whole groups (`wide` in `src/fast_rows.rs`) instead of 128 with rounds around the arm. The
+  momentum begins again when the way turns back or a sweep changes far more than the one before, and the last three
+  sweeps go without it. Rounds around the arm still follow each sweep while the arm presses on a piece from two sides or
+  touches one below 1.5 g: without them light pieces are lost from the grip. It is about as accurate as 0.6.24 on such
+  a pile, not more: neither is converged.
+- `LEGOPHYS_NEAR_PAIRS=v` (3e-3 mm tested; `src/pile/near.rs`) replaces `LEGOPHYS_STILL_PAIRS`. Contacts are kept while no
+  point of the region where two pieces meet has moved by more than v against the other piece since they were found;
+  their gaps are carried along. It also holds between the links of the arm and the pieces, whose contacts were found
+  anew every substep: 42% of the time of one measured grasp.
+- `LEGOPHYS_PAIR_THREADS=N` looks for contacts on N threads, same result to the last bit. For a single simulation with
+  free cores; it gains nothing where every core has its own simulation.
+
+Tried and dropped: a Newton solve of the whole group (50 to 300 factorisations per substep, because pieces rest on far
+more contacts than needed); sweeping only the rows that still change (5% faster, and once a pile flew apart).
+
+`LEGOPHYS_DIAG_SOLVE_DUMP=folder` writes the solver's problems while the arm touches a piece, one run of eight in every
+`LEGOPHYS_DIAG_SOLVE_EVERY`, for studies outside the engine.
+
 ## Compiled MJCF scenes
 
 With the wheel installed, from the repository root:

@@ -15,9 +15,11 @@ if not hasattr(legophys.World, 'rest_counts'):
 # Needs 0.6.21 (the last one 0.6.22); earlier engines ignore these.
 STILL = dict(LEGOPHYS_STILL_PAIRS='1', LEGOPHYS_REST_LIMIT='1e-3', LEGOPHYS_GRIP_SWEEPS='4', LEGOPHYS_GRIP_TOL='1e-3')
 ROUNDS = STILL | dict(LEGOPHYS_GRIP_SWEEPS='1', LEGOPHYS_GRIP_LOCAL='64', LEGOPHYS_GRIP_SETTLED='1e-2')  # Needs 0.6.23.
+WIDE = ROUNDS | dict(LEGOPHYS_GRIP_WIDE='48', LEGOPHYS_NEAR_PAIRS='3e-3')  # Needs 0.6.25.
 VERSION = tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('.')))
 needs_still = pytest.mark.skipif(VERSION < (0, 6, 21), reason='needs legophys 0.6.21 or later')
-newest = pytest.mark.parametrize('more', [STILL, pytest.param(ROUNDS, marks=pytest.mark.skipif(VERSION < (0, 6, 23), reason='needs legophys 0.6.23 or later'))], ids=['still', 'rounds'])
+newest = pytest.mark.parametrize('more', [STILL, pytest.param(ROUNDS, marks=pytest.mark.skipif(VERSION < (0, 6, 23), reason='needs legophys 0.6.23 or later')),
+                                          pytest.param(WIDE, marks=pytest.mark.skipif(VERSION < (0, 6, 25), reason='needs legophys 0.6.25 or later'))], ids=['still', 'rounds', 'wide'])
 
 
 def engine(*arguments, reuse, **more):
@@ -78,3 +80,13 @@ def test_a_block_barely_beyond_the_friction_limit_still_slides(more):
         assert still['moved_mm'] == pytest.approx(full['moved_mm'], abs=1e-3, rel=1e-3), (share, full, still)
         assert full['moved_mm'] == pytest.approx(full['textbook_mm'], abs=2e-2, rel=1e-2), (share, full)
         assert (still['counts'][0] > 0) == (share == '.99'), (share, still)
+
+
+@pytest.mark.skipif(VERSION < (0, 6, 25), reason='needs legophys 0.6.25 or later')
+def test_threads_change_nothing_and_a_wedged_hand_ends_safely():
+    one, four = (engine('press', reuse=True, **WIDE, LEGOPHYS_PAIR_THREADS=threads) for threads in '14')
+    assert one == four
+    old = engine('press', reuse=True, **ROUNDS)
+    for report in (one, old):  # It is sent through the table, whose top is at -3 mm.
+        assert report['pressed_ticks'] > 300 and report['hand_depth_mm'] < .5 and report['lowest_mm'] > -3.2, report
+        assert report['fastest_joint_rad_s'] < .5, report
