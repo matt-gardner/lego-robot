@@ -88,6 +88,21 @@ pub(crate) struct Stats {
     pub roll_rows: u64,
     pub roll_active: u64,
     pub zero_plus_hits: u64,
+    /// Rounds around the arm (fast_rows.rs), and calls that ended settled, without progress, and at their number.
+    pub rounds: u64,
+    pub rounds_ended: [u64; 3],
+    /// Ticks done again because the arm reached a group that was left out (pile/sleep.rs).
+    pub woken_by_arm: u64,
+}
+pub(crate) fn woken() {
+    if enabled() {
+        STATS.with(|cell| cell.borrow_mut().woken_by_arm += 1);
+    }
+}
+pub(crate) fn rounds(count: usize, end: usize) {
+    if enabled() {
+        STATS.with(|cell| { let mut c = cell.borrow_mut(); c.rounds += count as u64; c.rounds_ended[end] += 1; });
+    }
 }
 pub(crate) fn roll_counts(rows: u64, active: u64) {
     if enabled() {

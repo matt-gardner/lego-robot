@@ -78,6 +78,9 @@ pub(crate) struct Memory {
     pairs: super::still::Pairs,
     /// Pairs being pushed apart since they overlapped by more than LEGOPHYS_PROJ_SAFETY_UM.
     pub deep: BTreeSet<(usize, usize)>,
+    /// Groups left out because nothing changes in them (sleep.rs). A restored world finds them again.
+    #[cfg_attr(feature = "python", serde(skip))]
+    pub sleep: super::sleep::Sleep,
 }
 
 impl Memory {
@@ -97,6 +100,16 @@ impl Memory {
 /// The deep pairs of the world being stepped.
 pub(crate) fn with_deep<R>(f: impl FnOnce(&mut BTreeSet<(usize, usize)>) -> R) -> R {
     MEMORY.with(|m| f(&mut m.borrow_mut().deep))
+}
+
+/// The groups left out of the world being stepped.
+pub(crate) fn with_sleep<R>(f: impl FnOnce(&mut super::sleep::Sleep) -> R) -> R {
+    MEMORY.with(|m| f(&mut m.borrow_mut().sleep))
+}
+
+/// Whether a group that is reused stands still, instead of moving at a speed below the limit.
+pub(crate) fn stands_still() -> bool {
+    raised().is_some()
 }
 
 thread_local! {
@@ -182,10 +195,16 @@ pub(crate) fn enter(bodies: &mut [Body], contacts: &mut [Contact], touched: &[bo
     let mut plan = Plan { open: stray, arm: touched.iter().any(|t| *t), couples: Vec::new(), groups: Vec::new() };
     MEMORY.with(|memory| {
         let mut memory = memory.borrow_mut();
-        let Memory { groups: memory, counts: (reused, solved), .. } = &mut *memory;
+        let Memory { groups: memory, counts: (reused, solved), sleep, .. } = &mut *memory;
         for r in 0..n {
             if rows[r].is_empty() {
-                memory.remove(&r);
+                match sleep.out.get(r) {
+                    // Left out: its answer is reused without looking.
+                    Some(&g) if g != 0 => *reused += u64::from(g == r + 1),
+                    _ => {
+                        memory.remove(&r);
+                    }
+                }
                 continue;
             }
             let start: Vec<(V, V)> = members[r].iter().map(|&i| (bodies[i].velocity, bodies[i].spin)).collect();
@@ -231,6 +250,11 @@ pub(crate) fn enter(bodies: &mut [Body], contacts: &mut [Contact], touched: &[bo
                     }
                 }
                 *solved += 1;
+                for &i in &members[r] {
+                    if let Some(s) = sleep.solved.get_mut(i) {
+                        *s = true;
+                    }
+                }
                 plan.open.extend(&rows[r]);
                 if !arm[r] {
                     plan.groups.push((std::mem::take(&mut members[r]), std::mem::take(&mut rows[r]), start));

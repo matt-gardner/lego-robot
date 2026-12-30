@@ -10,6 +10,7 @@ mod spin_predict;
 pub mod collision;
 mod face_clip;
 mod flat_patch;
+mod hull_support;
 mod face_normal;
 pub(crate) mod seam;
 #[cfg(test)]
@@ -66,7 +67,7 @@ const CONFIG_KEYS: &[&str] = &[
     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
     "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
-    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_STICK_FILTER", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_SUBSTEP_SWEEPS",
+    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_NO_SLEEP", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_STICK_FILTER", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_SUBSTEP_SWEEPS",
 ];
 
 static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -162,14 +163,14 @@ fn refresh_deep_pair(
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), V>>,
     workspace: &mut Option<rapier3d::parry::query::ContactManifoldsWorkspace>,
 ) {
-    use rapier3d::parry::query::{DefaultQueryDispatcher, PersistentQueryDispatcher};
+    use rapier3d::parry::query::PersistentQueryDispatcher;
     if manifolds
         .iter()
         .any(|m| m.points.iter().any(|p| p.dist < -0.03))
     {
         manifolds.clear();
         *workspace = None;
-        DefaultQueryDispatcher
+        hull_support::Dispatcher
             .contact_manifolds(
                 relative,
                 first.as_ref(),
@@ -216,12 +217,10 @@ pub(crate) fn cold_deeper_than(
     relative: &rapier3d::na::Isometry3<f64>,
     thr: f64,
 ) -> bool {
-    use rapier3d::parry::query::{
-        ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
-    };
+    use rapier3d::parry::query::{ContactManifold, PersistentQueryDispatcher};
     let rel32 = relative.cast();
     let mut manifolds = Vec::<ContactManifold<(), V>>::new();
-    DefaultQueryDispatcher
+    hull_support::Dispatcher
         .contact_manifolds(&rel32, first.as_ref(), second.as_ref(), 0., &mut manifolds, &mut None)
         .unwrap();
     let raw = |m: &ContactManifold<(), V>| m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
@@ -267,11 +266,9 @@ pub(crate) fn deepest_contacts_per_leaf(
     second_annuli: &collision::Annuli,
     relative: &rapier3d::na::Isometry3<f64>,
 ) -> Vec<(u32, u32, f64, V, rapier3d::na::Point3<f64>)> {
-    use rapier3d::parry::query::{
-        ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher,
-    };
+    use rapier3d::parry::query::{ContactManifold, PersistentQueryDispatcher};
     let mut manifolds = Vec::<ContactManifold<(), V>>::new();
-    DefaultQueryDispatcher
+    hull_support::Dispatcher
         .contact_manifolds(
             &relative.cast(),
             first.as_ref(),
