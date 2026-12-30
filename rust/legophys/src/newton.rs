@@ -726,3 +726,116 @@ impl Problem {
         (gap.is_finite() && self.result(found.iter().copied()).iter().zip(&u).take(n - 1).all(|(a, b)| good(a, b))).then_some(found)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UP: [T; 3] = [[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]];
+    const USUAL: Options = Options { steps: 40, gap: 1e-9, start: 1., speed: 1e-3 };
+
+    fn diagonal(d: [f64; 6]) -> Six {
+        std::array::from_fn(|i| std::array::from_fn(|j| if i == j { d[i] } else { 0. }))
+    }
+
+    /// A block of mass 1 on four corners, and an arm of mass 5 that moves up and down above it.
+    fn block(free: [f64; 6], arm: f64) -> Problem {
+        let (block, hand) = ([1., 1., 1., 40., 40., 60.], [5.; 6]);
+        let corner = |x: f64, y: f64| Row {
+            node: [FIXED, 0], shape: Shape::Point { frame: UP, arms: [[x, y, 0.], [x, y, -5.]] },
+            bias: 0., mu: 0.5, law: Law::Contact, impulse: [0.; 3],
+        };
+        let mut rows = vec![corner(-10., -10.), corner(10., -10.), corner(-10., 10.), corner(10., 10.)];
+        let mut touch = [[[0.; 6]; 3]; 2];
+        for k in 0..3 {
+            touch[0][k] = Shape::Point { frame: UP, arms: [[0., 0., 5.], [0.; 3]] }.weights(0)[k];
+        }
+        touch[1][0][0] = 1.;
+        rows.push(Row { node: [0, 1], shape: Shape::Map(Box::new(touch)), bias: 0., mu: 0.5, law: Law::Contact, impulse: [0.; 3] });
+        Problem { inverse: vec![diagonal(block.map(|m| 1. / m)), diagonal(hand.map(|m| 1. / m))], mass: vec![diagonal(block), diagonal(hand)], free: vec![free, [arm, 0., 0., 0., 0., 0.]], rows }
+    }
+
+    fn solved(p: &Problem) -> (Vec<T>, Vec<[f64; 6]>) {
+        let x = p.solve(&USUAL, &Symbolic::new(p.free.len(), &p.joined())).unwrap();
+        let u = p.result(x.iter().copied());
+        (x, u)
+    }
+
+    fn near(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-3, "{a} instead of {b}");
+    }
+
+    #[test]
+    fn factorisation_solves_a_chain_and_a_ring() {
+        for joined in [vec![(0, 1), (1, 2), (2, 3), (3, 4)], vec![(0, 1), (1, 2), (2, 3), (0, 3), (3, 4), (1, 4)]] {
+            let s = Symbolic::new(5, &joined);
+            let mut h = vec![ZERO; s.blocks()];
+            let mut full = [[0.; 30]; 30];
+            for a in 0..5 {
+                h[s.at(a, a).0] = diagonal([9., 10., 11., 12., 13., 14.]);
+                (0..6).for_each(|i| full[6 * a + i][6 * a + i] = 9. + i as f64);
+            }
+            for &(a, b) in &joined {
+                let (place, turned) = s.at(a, b);
+                for i in 0..6 {
+                    for j in 0..6 {
+                        let x = ((i * 7 + j * 3 + a) % 5) as f64 * 0.1 - 0.2;
+                        if turned { h[place][j][i] = x } else { h[place][i][j] = x }
+                        full[6 * a + i][6 * b + j] = x;
+                        full[6 * b + j][6 * a + i] = x;
+                    }
+                }
+            }
+            let want: Vec<[f64; 6]> = (0..5).map(|a| std::array::from_fn(|i| (a * 6 + i) as f64 - 11.)).collect();
+            let mut x = vec![[0.; 6]; 5];
+            for a in 0..5 {
+                x[s.place[a]] = std::array::from_fn(|i| (0..30).map(|j| full[6 * a + i][j] * want[j / 6][j % 6]).sum());
+            }
+            s.factor(&mut h);
+            s.solve(&h, &mut x);
+            for a in 0..5 {
+                (0..6).for_each(|i| assert!((x[s.place[a]][i] - want[a][i]).abs() < 1e-9));
+            }
+        }
+    }
+
+    #[test]
+    fn a_falling_block_is_stopped_and_a_rising_one_let_go() {
+        let (x, u) = solved(&block([0., 0., -20., 0., 0., 0.], 5.));
+        near(x[..4].iter().map(|x| x[0]).sum(), 20.);
+        u[0].iter().for_each(|v| near(*v, 0.));
+        let (x, u) = solved(&block([0., 0., 20., 0., 0., 0.], 100.));
+        x.iter().for_each(|x| near(x[0], 0.));
+        near(u[0][2], 20.);
+    }
+
+    #[test]
+    fn a_sliding_block_loses_half_its_weight_in_speed_and_does_not_lift_off() {
+        let (x, u) = solved(&block([50., 0., -20., 0., 0., 0.], 5.));
+        near(u[0][0], 40.);
+        near(u[0][2], 0.);
+        for x in &x[..4] {
+            assert!(x[0] >= 0. && x[1].hypot(x[2]) <= 0.5 * x[0] + 1e-3);
+        }
+        // Slower than friction can stop, it sticks.
+        let (_, u) = solved(&block([5., 0., -20., 0., 0., 0.], 5.));
+        near(u[0][0], 0.);
+    }
+
+    #[test]
+    fn an_arm_pressing_on_a_block_is_carried_by_the_table() {
+        let (x, u) = solved(&block([0.; 6], -10.));
+        near(x[4][0], 50.);
+        near(x[..4].iter().map(|x| x[0]).sum(), 50.);
+        near(u[0][2], 0.);
+        near(u[1][0], 0.);
+    }
+
+    #[test]
+    fn a_step_reaches_the_edge_of_the_cone_and_no_farther() {
+        near(reach(&[1., 0., 0.], &[0., 1., 0.], 5.), 1.);
+        near(reach(&[1., 0., 0.], &[-1., 0., 0.], 5.), 1.);
+        near(reach(&[1., 0., 0.], &[1., 0.5, 0.], 5.), 5.);
+        near(reach(&[2., 0., 0.], &[-0.5, 0.5, 0.], 5.), 2.);
+    }
+}
