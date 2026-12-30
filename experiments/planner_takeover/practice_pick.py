@@ -67,7 +67,7 @@ def look(arm, folder, line):
     else:
         k = next((k for k, tick in enumerate(ticks) if tick >= start + 500), None)
         moments = [(k, 'wandering')] if k is not None else []
-    return dict(stay_s=best[0] * .1, stuck=bool(stuck), under_mm=round(under * 1e3, 1), closes=bool(len(shuts)), moments=moments)
+    return dict(stay_s=best[0] * .1, ticks=[start, stop], stuck=bool(stuck), under_mm=round(under * 1e3, 1), closes=bool(len(shuts)), moments=moments)
 
 
 def write(out, folder, rows, chosen=None):
