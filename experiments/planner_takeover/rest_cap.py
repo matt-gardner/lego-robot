@@ -7,6 +7,7 @@ import argparse
 from collections import Counter, defaultdict
 import hashlib
 import json
+import re
 from pathlib import Path
 
 parser = argparse.ArgumentParser()
@@ -18,8 +19,8 @@ before, taught = Counter(), set()
 
 
 def start(name):
-    """Try and decision a correction starts from; the same in every set."""
-    return name.split('attempts-')[-1].rsplit('-', 2)[0]
+    """Try and decision a correction starts from; the same in every set. The tries of one group (uCYCLE-GROUP-TRY) are still the same at their first decision."""
+    return re.sub(r'^(u\d+-\d+)-\d+(-\d+-0)$', r'\1\2', name.split('attempts-')[-1].rsplit('-', 2)[0])
 
 
 for folder in args.also:
@@ -33,6 +34,7 @@ for row in map(json.loads, (args.results / 'rows.jsonl').read_text().splitlines(
     if row['id'] in use and start(row['id']) in taught:
         out.append(row['id'])
     elif row['id'] in use:
+        taught.add(start(row['id']))
         attempt = '-'.join(row['id'].split('attempts-')[1].split('-')[:4])
         tasks[row['pile'], row['target']]['ready' if 'stands ready' in row['made'] else 'way'].append((attempt, abs(turns.get(row['id'], {}).get('turn', 0.)), row['id']))
 for task, kinds in tasks.items():
