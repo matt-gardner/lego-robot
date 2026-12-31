@@ -29,7 +29,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
-from continue_commands import FARTHEST_ORDER, at_frames, keep, spreads
+from continue_commands import FARTHEST_ORDER, MOST_SPREADS, at_frames, keep, spreads
 from planner_takeover import Moment
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
@@ -44,9 +44,10 @@ from so101.policy_trial import PolicyTrial
 
 KINDS = dict(over=.2, near=.4, low=.2, far=.2)  # Shares of the states asked for.
 DOWN = dict(down=.75, off=.25)  # With --down.
-BESIDE = dict(over=(0., .008), near=(.008, .040), low=(.040, .130), far=(.040, .130), down=(0., .0075), off=(.010, .022))
-HEIGHT = dict(over=(.002, .050), near=(.002, .050), low=(.002, .015), far=(.030, .050), down=(0., 0.), off=(0., 0.))
-STANDS = dict(down=3., off=3.)  # Seconds, at most, that the hand stands there, its jaws shut.
+BESIDE = dict(over=(0., .008), near=(.008, .040), low=(.040, .130), far=(.040, .130), down=(0., .0075), off=(.010, .022), short=(.010, .020), almost=(.005, .010), there=(0., .005))
+HEIGHT = dict(over=(.002, .050), near=(.002, .050), low=(.002, .015), far=(.030, .050), down=(0., 0.), off=(0., 0.), short=(0., .008), almost=(.006, .010), there=(0., 0.))
+STANDS = dict(down=3., off=3., short=1., almost=1., there=1.)  # Seconds, at most, that the hand stands there, its jaws shut.
+PAIR, OPENING, OPENED = .8, .4, (math.radians(2), math.radians(6))  # With --short: share of ``short`` rather than ``almost``; share of pairs whose jaws had begun to open, and by how much.
 TURN, MOVING, CARRIES = math.radians(40), .3, .16  # The most that the hand is turned more; share decided while the hand is still moving; metres a second on the way there, which nobody learns.
 DRAWS, OPTIONS, GRIPPED, STAYS, TRY_S = 25, 80, .010, .002, 60.
 
@@ -123,8 +124,8 @@ def in_the_way(demo, goal):
     return bool(any(tree.query(points[::2] + np.r_[(np.asarray(goal) - middle) * share, 0.])[0].min() < .002 for share in np.linspace(.1, 1., 10)))
 
 
-def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label):
-    """Go on from ``lifted`` to a drawn place and answer there. Returns the row."""
+def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label, opens=0., pair=None):
+    """Go on from ``lifted`` to a drawn place and answer there. Returns the row. ``opens``: radians by which the jaws have begun to open, still pressing."""
     row = dict(id=label, held=kind, goal=[round(float(value), 5) for value in goal])
     trial = slots[0].begin(lifted)
     demo, recorder = trial.demo, trial.demo.recorder
@@ -134,13 +135,15 @@ def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label):
     way, wanted = found
     before, others = demo.in_hand(), np.asarray(demo.world.poses(), float)
     length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in way], axis=0), axis=1).sum()
-    moving = bool(rng.random() < MOVING and length > .02) and kind not in DOWN
+    moving = bool(rng.random() < MOVING and length > .02) and kind not in STANDS
     seconds = max(.6, 1.5 * length / CARRIES)
     ends = len(recorder.requested) + round(seconds * rng.uniform(.75, .95) / DT) if moving else None
     recorder.phase = 'transport'
     recorder.move(list(way), seconds, stop=(lambda: len(recorder.requested) >= ends) if moving else None)
     if not moving:
         recorder.hold(rng.uniform(0., STANDS.get(kind, .4)))
+    if opens:
+        recorder.move([recorder.request + np.r_[np.zeros(5), opens]], .1)
     while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
         recorder.tick()
     now = np.asarray(demo.world.poses(), float)
@@ -178,12 +181,16 @@ def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label):
                 order_ahead=float((np.abs(np.degrees(applied - joints)[:5]) / FARTHEST_ORDER).max()), spreads=spreads(at_frames(took.requested, tick, 50), applied), moment='late', stage='holding', differs='own', target_pixels=None)
     if told['order_ahead'] > 1:
         return dict(row, result='the order was too far ahead of the hand')
-    made = dict(over='over its goal', near='near its goal', low='carried too low', far='on its way', down='set down at its goal, jaws shut', off='set down beside its goal, jaws shut')[kind]
+    if kind in ('short', 'almost', 'there') and told['spreads'] > MOST_SPREADS:
+        return dict(row, result='the answer changes too abruptly')
+    if kind in ('short', 'almost') and report['kind'] == 'let go' or kind == 'there' and report['kind'] != 'let go':
+        return dict(row, result=f"{kind}, but the answer is to {report['kind']}")
+    made = dict(over='over its goal', near='near its goal', low='carried too low', far='on its way', down='set down at its goal, jaws shut', off='set down beside its goal, jaws shut', short='short of its goal, moves on, then opens', almost='short of its goal, moves on, then opens', there='at its goal, opens')[kind]
     state = dict(id=label, tick=tick, policy_from_tick=tick, recording=f"{whole['pile_id']}/none", late=None, weights=dict(name='planner start'), shift_mm=0., own=('place', int(demo.target), trial.goal), made=f'held: {made}')
     saved = keep(args, types.SimpleNamespace(doc=whole), going, told, state)
     file = Path(saved) / 'trajectory.json'
     doc = json.loads(file.read_text())
-    doc['correction']['held'] = dict(kind=kind, wanted=wanted, off=off, steered=bool(going.steered))
+    doc['correction']['held'] = dict(kind=kind, wanted=wanted, off=off, steered=bool(going.steered), opens_deg=round(math.degrees(opens), 1), pair=pair)
     file.write_text(json.dumps(doc))
     return dict(row, result='saved', saved=saved, kind=report['kind'], steered=going.steered, error_mm=round(float(report['goal_error_mm']), 2), seconds_long=round((len(took.requested) - tick) * DT, 2))
 
@@ -239,7 +246,12 @@ def one_pile(job):
             trial.demo.scene = planner.Scene(scene.parts, np.asarray(trial.demo.world.poses(), float), scene.walls)
             trial.begin(30.)
             lifted = Moment(trial)
-            for number in range(args.each):
+            for number in range(args.each if args.short else 0):  # Pairs: the same piece in the same grip and with the same goal, short of it and at it.
+                goal, pair = goals[number % len(goals)], f'{name}-short{args.seed}-p{target}-{number}'
+                opens = float(rng.uniform(*OPENED)) if rng.random() < OPENING else 0.
+                for kind in ('short' if rng.random() < PAIR else 'almost', 'there'):
+                    rows.append(dict(one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, f'{pair}-{kind}', opens, pair), piece=target, pair=pair, opens_deg=round(math.degrees(opens), 1)))
+            for number in range(0 if args.short else args.each):
                 shares = DOWN if args.down else KINDS
                 goal, kind = goals[number % len(goals)], str(rng.choice(list(shares), p=list(shares.values())))
                 since = time.process_time()
@@ -264,6 +276,7 @@ def main():
     parser.add_argument('--patience', type=float, default=3.)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--down', action='store_true', help='only pieces that stand on the table already, still in the shut jaws: up to 7.5 mm beside the goal, where all that is missing is to open and leave, or 10 to 22 mm')
+    parser.add_argument('--short', action='store_true', help='pairs: a piece held low 5 to 20 mm short of its goal, and the same one at it; --each counts pairs')
     args = parser.parse_args()
     args.validation = False
     for name in ('states', 'trajectories'):
