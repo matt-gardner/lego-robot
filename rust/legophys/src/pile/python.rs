@@ -760,7 +760,7 @@ impl World {
             iterations,
             restarts,
         };
-        let (q, ep, er, ok) = arm::kinematics::ik(|q| robot.frames_at(q), robot.limits(), &req);
+        let (q, ep, er, ok) = arm::kinematics::ik(&robot.chain(), &req, super::fast_contacts::threads());
         Ok((q, ep / 1000., er, ok))
     }
     fn arm_limits(&self) -> Option<[[f64; 2]; 6]> {
