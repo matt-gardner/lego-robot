@@ -130,7 +130,7 @@ def one_pile(job):
         arm = new_starts.begin(args.data)
         pile = load_pile(args.data / 'piles' / name)
         for _ in range(60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
-            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
+            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH) if not args.farthest or rng.random() < .5 else rng.uniform(planner.REACH[1], args.farthest)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
             scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], int(rng.integers(len(pile.poses))), *placement.values())
             if planner.base_is_clear(arm, scene):
                 break
@@ -157,7 +157,7 @@ def one_pile(job):
             since = time.process_time()
             if args.until and time.time() > args.until:
                 break
-            if target in used or not in_reach(scene.centre(target)) or planner.covered(scene, target):
+            if target in used or not (in_reach(scene.centre(target)) or args.farthest and planner.REACH[0] <= np.hypot(*scene.centre(target)[:2]) <= args.farthest and abs(math.atan2(scene.centre(target)[1], scene.centre(target)[0])) <= planner.AZIMUTH) or planner.covered(scene, target) > args.under:
                 continue
             obstacles = grasping.Obstacles(scene, target)
             seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
@@ -205,7 +205,7 @@ def one_pile(job):
                     rows.append(dict(about, wanted=wanted, result='another grasp is as near'))
                     since = spent('nearest', since)
                     continue
-                off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1), neighbour_mm=round(room * 1e3, 1))
+                off = dict(away_mm=round(float(np.hypot(*scene.centre(target)[:2])) * 1e3), above=int(planner.covered(scene, target)), beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1), neighbour_mm=round(room * 1e3, 1))
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
                 doc = dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/none', piece=target, own=None)
@@ -236,6 +236,8 @@ def main():
     parser.add_argument('--fewest', type=int, default=2, help='pieces a pile must have')
     parser.add_argument('--right', type=float, default=RIGHT, help='share of the hands that stand right and only have to close')
     parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
+    parser.add_argument('--farthest', type=float, help='metres from the robot up to which pieces are told, instead of the .26 of recordings; every second pile then lies farther out as a whole')
+    parser.add_argument('--under', type=int, default=0, help='pieces with so many others partly above them are tried too')
     parser.add_argument('--tries', type=int, help='hands drawn for a piece until --each of them have an answer; without it --each are drawn, whatever becomes of them')
     parser.add_argument('--used', type=Path, nargs='*', default=[], help='folders of earlier runs: pieces of a pile that have an answer there are passed over')
     parser.add_argument('--until', type=float, help='seconds since 1970 after which no other hand is begun; piles then under way are written as far as they are')
