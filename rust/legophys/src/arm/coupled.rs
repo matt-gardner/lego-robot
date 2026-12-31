@@ -316,7 +316,8 @@ impl Robot {
     }
     /// Contacts between the arm's own links that may touch: links i and j, unit normal from i to j, gap (mm), point (mm)
     /// and sub-shapes. `shapes` stand for the links' own.
-    pub(crate) fn self_touches(&mut self, frames: &[Pose; 6], shapes: &[SharedShape]) -> Vec<(usize, usize, V, f64, V, [u32; 2])> {
+    /// Links, normal, gap, point, and the parts that meet with a number that the point keeps from tick to tick.
+    pub(crate) fn self_touches(&mut self, frames: &[Pose; 6], shapes: &[SharedShape]) -> Vec<(usize, usize, V, f64, V, [u32; 3])> {
         const MARGIN: f32 = 0.3;
         let mut out = Vec::new();
         let Some(driver) = &mut self.external else { return out };
@@ -336,7 +337,11 @@ impl Robot {
                         if p.dist <= 0.005 {
                             driver.self_contacts.push((i, j, p.dist as f64));
                         }
-                        out.push((i, j, normal, p.dist as f64, (frames[i] * (local * p.local_p1).cast::<f64>()).coords, [m.subshape1, m.subshape2]));
+                        let mut id = [m.subshape1, m.subshape2, p.fid1.0, p.fid2.0].iter().fold(0x811c_9dc5u32, |h, x| (h ^ x).wrapping_mul(0x0100_0193).rotate_left(13));
+                        while out.iter().rev().take_while(|o: &&(usize, usize, V, f64, V, [u32; 3])| (o.0, o.1) == (i, j)).any(|o| o.5[2] == id) {
+                            id = id.wrapping_add(1);
+                        }
+                        out.push((i, j, normal, p.dist as f64, (frames[i] * (local * p.local_p1).cast::<f64>()).coords, [m.subshape1, m.subshape2, id]));
                     }
                 }
             }

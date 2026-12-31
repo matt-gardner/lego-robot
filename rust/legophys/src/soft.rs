@@ -58,6 +58,8 @@ pub struct Spot {
     pub normal: T,
     /// Negative: overlap.
     pub gap: f64,
+    /// Stiffness of its springs, as a multiple of the law's.
+    pub stiff: f64,
     pub mu: f64,
     /// On the second body; that of the last step before a solve, that of this one after it.
     pub impulse: T,

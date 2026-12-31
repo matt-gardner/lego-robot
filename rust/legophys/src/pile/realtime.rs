@@ -18,6 +18,9 @@ struct Settings {
     /// with itself.
     damp: f64,
     firm_damp: f64,
+    /// How many times stiffer than between pieces contacts are where no light piece takes part: arm and table, arm and
+    /// itself. There the motors press with all their force.
+    firm: f64,
     /// How far (mm) from a point the gripper and the jaw hold a piece against twisting and rolling (`Spot::reach`).
     reach: [f64; 2],
     /// Whether pieces resist rolling, each as its material says.
@@ -46,6 +49,7 @@ fn settings() -> &'static Settings {
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
+        firm: setting("LEGOPHYS_SOFT_FIRM", 10.),
         // The robot's model: MuJoCo's condim 6, 5 mm against twisting. Rolling stays free: all three draw on one friction,
         // and a reach as short as that between pieces (0.01 mm) lets the least rolling use it up, so that a grip slips.
         reach: [setting("LEGOPHYS_SOFT_TWIST", 5.), setting("LEGOPHYS_SOFT_ROLL", 0.)],
@@ -163,7 +167,8 @@ type Carried = [V; 2];
 /// Give what points that are gone have carried to the new points in about the same direction, or to all if none is new.
 fn inherit(spots: &mut [Spot], fresh: &[bool], gone: impl Iterator<Item = Carried>) {
     for [x, torque] in gone {
-        let along = |s: &Spot| V::from(s.normal).dot(&x) > 0.7 * x.norm();
+        // With friction 1 a load leans by up to 45 degrees; a little more, as the normal turns between ticks.
+        let along = |s: &Spot| V::from(s.normal).dot(&x) > 0.6 * x.norm();
         let any = spots.iter().zip(fresh).any(|(s, &f)| f && along(s));
         let heirs: Vec<usize> = (0..spots.len()).filter(|&i| along(&spots[i]) && (fresh[i] || !any)).collect();
         for &i in &heirs {
@@ -352,7 +357,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
                 let at = known.iter().position(|k| k.0 == s.id);
                 fresh.push(at.is_none());
                 let [impulse, couple] = at.map_or_else(|| [V::zeros(); 2], |i| known.swap_remove(i).1);
-                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach, couple: couple.into(), kept_couple: [0.; 3] });
+                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, stiff: if link.is_some() && node[a] == FIXED { o.firm } else { 1. }, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach, couple: couple.into(), kept_couple: [0.; 3] });
             }
             p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len(), drag: None });
         }
@@ -371,23 +376,27 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
     let mut keys: Vec<([u32; 2], u32)> = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).collect();
     // The arm against itself: both sides move with the joints.
     let own = robot.as_mut().map_or_else(Vec::new, |r| r.self_touches(&frames, finder.as_ref().map_or(&[], |f| f.thin())));
-    for (k, (i, j, normal, gap, point, _)) in own.iter().enumerate() {
+    for (k, (i, j, normal, gap, point, sub)) in own.iter().enumerate() {
         let pair = [(n + i) as u32, (n + j) as u32];
         let first = k == 0 || (own[k - 1].0, own[k - 1].1) != (*i, *j);
         if first {
             let link: Six = std::array::from_fn(|r| std::array::from_fn(|c| speeds[*j][r][c] - speeds[*i][r][c]));
             p.pairs.push(Couple { nodes: [FIXED, arm], link: Some(Box::new(link)), spots: p.spots.len()..p.spots.len(), drag: None });
         }
-        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.firm_damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] });
+        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, stiff: o.firm, mu: 1., impulse: [0.; 3], damp: o.firm_damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] });
         let here = p.pairs.last_mut().unwrap();
         here.spots.end += 1;
-        keys.push((pair, here.spots.len() as u32 - 1));
+        keys.push((pair, sub[2]));
         if own.get(k + 1).is_none_or(|next| (next.0, next.1) != (*i, *j)) {
-            // Their points have no lasting numbers: together they carry on with what the pair has carried.
             let mut gone = last.remove(&pair).unwrap_or_default();
             gone.sort_unstable_by_key(|k| k.0);
             let spots = p.pairs.last().unwrap().spots.clone();
-            inherit(&mut p.spots[spots.clone()], &vec![true; spots.len()], gone.into_iter().map(|k| k.1));
+            let fresh: Vec<bool> = spots.clone().zip(&keys[keys.len() - spots.len()..]).map(|(s, key)| {
+                let at = gone.iter().position(|g| g.0 == key.1);
+                if let Some(at) = at { p.spots[s].impulse = gone.remove(at).1[0].into(); }
+                at.is_none()
+            }).collect();
+            inherit(&mut p.spots[spots], &fresh, gone.into_iter().map(|k| k.1));
         }
     }
     let built = busy();
@@ -540,6 +549,9 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
     }
     let deepest = p.spots.iter().fold(0f64, |d, s| d.max(-s.gap));
     if o.watch > 0 {
+        for ((i, j, normal, gap, _, sub), x) in own.iter().zip(&p.spots[p.spots.len() - own.len()..]).filter(|((i, j, ..), _)| [n + i, n + j].contains(&o.watch)) {
+            eprintln!("WATCH {} {:?} parts {sub:?} gap {gap:.4} at {:.2?} n {:.2?} impulse {:.1?} kept {:.1?}", (t_now / dt).round(), [n + i, n + j], x.at, normal.as_slice(), x.impulse, x.kept);
+        }
         for (t, c) in touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair.contains(&(o.watch as u32))) {
             for (s, x) in t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]) {
                 eprintln!("WATCH {} {:?} id {} mu {:.2} gap {:.4} at {:.5?} n {:.5?} impulse {:.4?}", (t_now / dt).round(), t.pair, s.id, x.mu, s.gap, x.at, x.normal, x.impulse);
@@ -653,7 +665,7 @@ mod tests {
 
     #[test]
     fn only_bodies_stuck_from_both_sides_forget_their_loads() {
-        let spot = |up: f64, gap: f64| Spot { at: [0.; 3], normal: [0., 0., up], gap, mu: 0.5, impulse: [0., 0., 10. * up], damp: 0., kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] };
+        let spot = |up: f64, gap: f64| Spot { at: [0.; 3], normal: [0., 0., up], gap, stiff: 1., mu: 0.5, impulse: [0., 0., 10. * up], damp: 0., kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] };
         let loads = |mut spots: Vec<Spot>| {
             forget_stuck(&mut spots);
             spots.iter().map(|s| s.impulse[2].abs()).collect::<Vec<_>>()

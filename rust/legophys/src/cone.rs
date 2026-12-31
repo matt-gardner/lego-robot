@@ -116,7 +116,7 @@ fn walk<const D: usize>(a: &mut f64, b: &mut [f64; D], da: f64, db: &[f64; D], s
 impl<const D: usize> Point<D> {
     /// A contact whose bodies move against each other by `r`, at the common origin.
     fn of(s: &Spot, r: &S, law: &Law) -> Self {
-        let w = law.weight;
+        let w = law.weight * s.stiff;
         let along = dot(&s.normal, &s.impulse);
         // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
         let firm = w + s.damp;
@@ -299,9 +299,12 @@ impl<const D: usize> Point<D> {
         let load = spring.max(self.p.min(spring + self.firm * ROUNDING));
         // What damping gives is not remembered: it would add up instead of calming anything.
         let load = (load + s.damp * along).clamp(0., 2. * load);
-        s.kept = from_fn(|k| load * self.n[k] + self.f[k]);
+        // Nor the friction that only the damping's load has held: it must fit the load it is remembered with.
+        let part = (self.mu * load / dot(&self.f, &self.f).sqrt().max(1e-30)).min(1.);
+        let f: [f64; D] = self.f.map(|k| part * k);
+        s.kept = from_fn(|k| load * self.n[k] + f[k]);
         s.impulse = upper(&self.given);
-        (s.kept_couple, s.couple) = (s.reached(&lower(&self.f)), s.reached(&lower(&self.given)));
+        (s.kept_couple, s.couple) = (s.reached(&lower(&f)), s.reached(&lower(&self.given)));
     }
 }
 
@@ -544,7 +547,7 @@ mod tests {
     }
 
     fn spot(at: T, normal: T, gap: f64) -> Spot {
-        Spot { at, normal, gap, mu: 0.5, impulse: [0.; 3], damp: 0., kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] }
+        Spot { at, normal, gap, stiff: 1., mu: 0.5, impulse: [0.; 3], damp: 0., kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] }
     }
 
     fn body(m: f64, turn: f64) -> Six {
@@ -629,6 +632,17 @@ mod tests {
         settle(&mut c);
         c.end(&mut s);
         assert!(s.kept[2] < 1e-6, "{:?}", s.kept);
+    }
+
+    #[test]
+    fn friction_that_only_damping_has_held_is_not_remembered() {
+        // A point that closes fast: nearly all its load is damping's, and friction leans on that.
+        let mut c = Point { firm: 103., soft: 3., held: [40., 0., 0.], v: [0., 0., -1.], ..point(4., [0.; 3], [0.; 3]) };
+        settle(&mut c);
+        let mut s = Spot { damp: 100., ..spot([0.; 3], [0., 0., 1.], 0.) };
+        c.end(&mut s);
+        assert!(c.p > 100. && (c.f[0] - 40.).abs() < 0.1, "{} {:?}", c.p, c.f);
+        assert!((s.kept[2] - 7.).abs() < 0.1 && (s.kept[0] - 0.5 * s.kept[2]).abs() < 1e-6, "{:?}", s.kept);
     }
 
     #[test]
