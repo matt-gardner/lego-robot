@@ -477,6 +477,12 @@ class Place(Going):
         opening go on. Otherwise a policy that carries out the first half second of every plan would wait for ever.
         """
         recorder = self.recorder
+        if self.stuck:  # It presses the piece onto the table: the order comes back while the jaws open, not before.
+            recorder.phase = 'release'
+            left = min(1., (self.arm.opened - recorder.request[5]) / (self.arm.opened - CLOSED - .05))
+            recorder.move([np.r_[np.asarray(self.demo.world.joints(), float)[:5], max(self.arm.opened, recorder.request[5])]], max(.2, .8 * left))
+            self.stuck = False
+            return self.set_down(lambda stop: False, attitude(self.arm, recorder.request)[0], 0.)
         heading, _, _ = attitude(self.arm, recorder.request)
         if not self.rests:
             return self.set_down(lambda stop: self.play(follow([recorder.request], self.speed, .3)), heading, 0. if recorder.request[5] > CLOSED + .05 else SET_DOWN_S)
@@ -493,7 +499,7 @@ def at_goal(going, up=.001):
 
 
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
-    first = Place.ready(begin(), toward, pressed)
+    first = Place(begin(), toward, pressed)
     if at_goal(first, (RELEASE_STILL if first.rests else RELEASE_UP) if pressed else .001):
         if not first.recorder.touching and not pressed:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
@@ -503,6 +509,9 @@ def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=No
         if report['success']:
             return
         first = Place.ready(begin(), toward, pressed)
+    elif first.stuck:
+        first.recorder.phase = 'let up'
+        first.let_up()
     if pressed:
         try:
             plans = first.carries()
