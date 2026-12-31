@@ -30,6 +30,7 @@ from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101.arm_planner import CLOSED, FINGERS, TABLE_Z, rotation
 from so101.demo_recorder import DT
+from so101.episodes import _own
 
 LEVER = .05  # Metres. Turning the hand by an angle counts like moving it by the arc at this distance, 0.9 mm a degree.
 WIDE_COSTS = .005  # Metres. Wider pieces slip more easily, so an easy grasp may be this much farther away.
@@ -510,6 +511,21 @@ class Continuation:
         recorder.hold(.2)
         self.speed = np.zeros(6)
 
+    def back_up(self, height):
+        """``let_up`` and ``let_go``. Every try from one moment begins with the very same motion, so with ``trial.freed`` it is stepped once for each height."""
+        freed, recorder = getattr(self.trial, 'freed', None), self.recorder
+        if freed is None or height not in freed:
+            self.let_up()
+            self.let_go(height)
+            if freed is not None:
+                freed[height] = recorder.world.save(), {name: _own(value) for name, value in vars(recorder).items() if name not in ('world', 'tick', '_measure')}
+            return
+        state, measured = freed[height]
+        recorder.world.reset(state)
+        recorder.world.configure_impulse_ledger()
+        vars(recorder).update({name: _own(value) for name, value in measured.items()})
+        self.speed, self.stuck = np.zeros(6), False
+
     def choose(self, skip=()):
         """The nearest grasp that fits and has a free way, leaving out those like ``skip``. Raises ``NoPlan``."""
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
@@ -654,11 +670,12 @@ class Continuation:
                 demo.pick = self.carry_on  # The piece's rise is still measured from where the attempt found it.
             else:
                 near = np.linalg.norm(self.arm.site(demo_joints(demo))[:3] - planner.box_centre(demo.points())) < NEAR
-                self.let_up(meanwhile=kind in ('straight', 'small move') or kind == 'as recorded' and near)
                 if kind == 'back up':
                     report['back_up_mm'] = height * 1e3
-                    self.let_go(height)
-                elif kind == 'small move':
+                    self.back_up(height)
+                else:
+                    self.let_up(meanwhile=kind in ('straight', 'small move') or kind == 'as recorded' and near)
+                if kind == 'small move':
                     self.loosen()
                 self.look()
                 demo.plan = plan = plan or (self.choose_recorded if kind == 'as recorded' else self.choose)(skip)
