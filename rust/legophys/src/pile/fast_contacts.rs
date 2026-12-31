@@ -162,7 +162,8 @@ pub(crate) struct Count {
 
 #[derive(Default)]
 pub(crate) struct Finder {
-    seen: std::collections::HashMap<(u32, u32), Seen>,
+    /// The pairs near each other in the last tick, in order.
+    seen: Vec<((u32, u32), Seen)>,
     last: Vec<Isometry3<f64>>,
     /// Where all were one tick before, for a second search in the same tick.
     prior: Vec<Isometry3<f64>>,
@@ -261,13 +262,11 @@ impl Finder {
     /// What the next ticks depend on, in a fixed order, and back. Boxes and thinned hulls follow from the shapes.
     #[cfg(feature = "python")]
     pub fn save(&self) -> Saved {
-        let mut seen: Vec<_> = self.seen.iter().map(|(k, s)| (*k, s.clone())).collect();
-        seen.sort_unstable_by_key(|s| s.0);
-        Saved { seen, last: self.last.clone(), tick: self.tick, bound: self.bound }
+        Saved { seen: self.seen.clone(), last: self.last.clone(), tick: self.tick, bound: self.bound }
     }
     #[cfg(feature = "python")]
     pub fn load(saved: Saved) -> Self {
-        Finder { seen: saved.seen.into_iter().collect(), last: saved.last, tick: saved.tick, ..Self::new(saved.bound) }
+        Finder { seen: saved.seen, last: saved.last, tick: saved.tick, ..Self::new(saved.bound) }
     }
 
     pub fn new(bound: f64) -> Self {
@@ -355,8 +354,12 @@ impl Finder {
         let mut anew: Vec<std::sync::Mutex<Job>> = Vec::new();
         let mut found: Vec<Option<usize>> = Vec::with_capacity(near.len());
         let mut reaches: Vec<f64> = Vec::with_capacity(near.len());
+        let mut before = std::mem::replace(&mut self.seen, Vec::with_capacity(near.len())).into_iter().peekable();
         for &(a, b) in &near {
-            let seen = self.seen.entry((a as u32, b as u32)).or_default();
+            let key = (a as u32, b as u32);
+            while before.next_if(|s| s.0 < key).is_some() {}
+            self.seen.push(before.next_if(|s| s.0 == key).unwrap_or_else(|| (key, Seen::default())));
+            let seen = &mut self.seen.last_mut().unwrap().1;
             seen.tick = self.tick;
             let relative = all[a].inv_mul(&all[b]);
             let most = pace[a] + pace[b];
@@ -406,8 +409,7 @@ impl Finder {
         });
         tube::QUICK.with(|q| q.set(false));
         let searching = busy() - clock2;
-        for ((&(a, b), at), &reach) in near.iter().zip(&found).zip(&reaches) {
-            let seen = self.seen.get_mut(&(a as u32, b as u32)).unwrap();
+        for (((&(a, b), at), &reach), (_, seen)) in near.iter().zip(&found).zip(&reaches).zip(&mut self.seen) {
             if let Some(k) = at {
                 *seen = std::mem::take(&mut anew[*k].get_mut().unwrap().seen);
             }
@@ -421,8 +423,6 @@ impl Finder {
             count.touching += usize::from(points > 0);
             count.many += usize::from(points > PER_PLANE);
         }
-        let tick = self.tick;
-        self.seen.retain(|_, s| s.tick == tick);
         self.prior = std::mem::replace(&mut self.last, all);
         count.search_s = searching;
         count.measure_s = busy() - clock - count.sweep_s - searching;

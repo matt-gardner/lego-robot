@@ -3,6 +3,7 @@
 use super::*;
 use crate::collision::ClipPlane;
 use rapier3d::na::Matrix3;
+use std::cell::OnceCell;
 type D=Vector3<f64>;
 fn n(p:&ClipPlane)->D {D::from(p.normal)}
 fn plane(normal:D,offset_mm:f64)->ClipPlane {ClipPlane{normal:normal.into(),offset_mm}}
@@ -297,16 +298,24 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
         let mut step=std::f32::consts::TAU/12.;
         for _ in 0..if quick {4} else {8} {
             let origin=selected;step*=0.5;
-            for i in -1..=1 {for j in if other_tube.is_some(){-1..=1}else{0..=0} {
-                if i==0 && j==0 {continue;}
-                let a=origin.0+i as f32*step;let b=origin.1+j as f32*step;
-                let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
+            let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
+            // Each cap serves up to three pairs, so it is made once, when first asked for.
+            let turned=[-1,0,1].map(|i|(origin.0+i as f32*step,origin.1+i as f32*step));
+            let firsts=[const {OnceCell::new()};3];
+            let seconds=[const {OnceCell::new()};3];
+            for i in 0..3usize {for j in if other_tube.is_some(){0..3usize}else{1..2} {
+                if i==1 && j==1 {continue;}
+                let (a,b)=(turned[i].0,turned[j].1);
                 if quick && !(reaches(a,margin) && reached(b,margin)) {continue;}
-                let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
+                let first:&Option<CapShape>=firsts[i].get_or_init(||CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())));
+                let Some(first)=first else {continue;};
+                // Only what is nearer than the best so far counts: the query may give up beyond that.
+                let within=margin.min(best.dist.max(0.));
                 let found=if let Some((tube,planes))=other_tube {
-                    let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {continue;};
-                    contact_support_map_support_map(pose,&first,&second,margin)
-                }else{contact_support_map_support_map(pose,&first,other,margin)};
+                    let second:&Option<CapShape>=seconds[j].get_or_init(||CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())));
+                    let Some(second)=second else {continue;};
+                    contact_support_map_support_map(pose,first,second,within)
+                }else{contact_support_map_support_map(pose,first,other,within)};
                 if let Some(c)=found {if c.dist<best.dist {best=c;selected=(a,b);}}
             }}
         }
