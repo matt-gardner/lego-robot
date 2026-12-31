@@ -712,10 +712,10 @@ fn choose(near_first: f64, mut found: Vec<Known>, relative: &Isometry3<f64>, kep
 }
 
 /// On the table, points at most this much (mm) further away than the deepest are chosen first: they can touch before the pair
-/// is searched again (LEGOPHYS_CONTACT_NEAR_FIRST, e.g. 0.1; not set: only width and gap count).
+/// is searched again (LEGOPHYS_CONTACT_NEAR_FIRST; -inf: only width and gap count).
 fn near_first() -> f64 {
     static N: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
-    *N.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_NEAR_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::NEG_INFINITY))
+    *N.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_NEAR_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1))
 }
 
 #[cfg(test)]
