@@ -1,0 +1,262 @@
+"""Whole grasps with the robot somewhere else and the arm where a command left it: the piece 13 to 32 cm away, no walls, any free start pose.
+
+usage: elsewhere.py DATA OUT --ends ENDS.json --not-piles FILE [FILE ...] [--processes 8] [--seed 1] [--count N]     goes on where it stopped
+
+Matt's tries on the play page (31 Dec) failed where nothing had been taught: 98% of 400 grasps and places had the piece 15 to 26 cm from the base, and every recording begins with all joints at 0.
+Here the pile is turned and shifted under the robot, which is the same as moving the robot, and its walls are gone. ENDS is from command_ends.py. The start is made as the play page makes it: the arm stands there, half a second passes in
+which the jaws open, then the command counts. The hand looks first and turns once the camera has the piece; it rises before that where it stands between pieces. Limits as in hemmed_ladder.json, the usual ones first; answers that need
+looser ones are held to the limits of hemmed_make.py on how the other pieces move, and all are held two seconds longer. Every second pile has 40 pieces or more. The distance is drawn first and kept until a piece is found that can be
+grasped there, so that far ones are not lost. OUT/states/NUMBER.json tells everything, OUT/all/trajectories has the recordings: ``correction.made`` is "elsewhere, after a place" and so on.
+"""
+import argparse
+import copy
+import json
+import math
+import multiprocessing
+from pathlib import Path
+import time
+import traceback
+import types
+
+import turn_data  # First: sets thread counts before numpy.
+import numpy as np
+from scipy.spatial import cKDTree
+
+from guard import guard_piles
+from hemmed_in import loosened
+from hemmed_make import FAR, MANY, LadderLook
+from hemmed_try import LADDER, MOVED, TRY_S, held_longer, shifts
+import look_first_replan as looking
+import new_starts
+from other_targets import evaluation_piles, reserved_piles
+from planner_takeover import Moment, at_frames, keep_correction
+from so101 import arm_planner as planner
+from so101 import demo_recorder
+from so101 import grasp_continuation as grasping
+from so101.demo_recorder import DT, Demonstration
+from so101.episodes import Slot
+from so101.pile_state import load_pile
+from so101.policy_trial import SETTLE_S, PolicyTrial
+
+NEAREST, FARTHEST = .13, .32
+STARTS = {'after a grasp': .25, 'after a place': .2, 'after a push': .15, 'after a view': .15, 'anywhere free': .25}
+RISES, HIGH = (.03, .06, .10, .15), (.03, .25)  # Metres straight up before looking, the least that will do; and of a free start over what lies below.
+PLACES, POSES, TRIES, STAYS = 12, 60, 4, .003  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles.
+FEWEST_BIG = 40
+
+
+def posed(arm, q):
+    """``arm``, but worlds built with it start at joints ``q``. As on the play page."""
+    other, robot = copy.copy(arm), copy.copy(arm.robot)
+    robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in q]))
+    other.robot = robot
+    return other
+
+
+class FreeTrial(PolicyTrial):
+    """An episode that begins where the arm stands, with no recording before it."""
+
+    def __init__(self, arm, scene, target, q):
+        self.own_build, self.command, self.goal = True, 'grasp', None
+        self.start(Demonstration(posed(arm, q), scene, 'grasp', target, {}), np.asarray(arm.world.arm_limits(), float))
+        self.demo.arm = arm
+        recorder = self.demo.recorder
+        recorder.request[5] = arm.opened
+        for _ in range(round(SETTLE_S / DT)):
+            self._tick(recorder.request)
+        while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+            self._tick(recorder.request)
+        self.begin(30.)
+
+
+class Elsewhere(LadderLook):
+    """Rises first where the hand stands too low to look; needs no look where the camera has the piece already."""
+
+    def look_until_seen(self, obstacles):
+        if looking.enough(at := self.now()):
+            self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
+            return
+        why = None
+        arm, joints = self.arm, self.recorder.request.copy()
+        for rise in (0., *RISES):
+            up = joints if not rise else (None if (found := grasping.move_hand(arm, joints, (0., 0., rise))) is None else np.r_[found, joints[5]])
+            if up is None:
+                continue
+            first = looking.look_way(arm, up, np.zeros(6), self.told, looking.HIGH, self.trial.limits)
+            steps = np.linspace(joints, up, 8)
+            if first is None or not self.free(obstacles, first) or rise and not self.free(obstacles, steps, True):
+                why = planner.NoPlan('look 1: way not free')
+                continue
+            if rise:
+                self.story['rises_mm'] = rise * 1e3
+                for order in grasping.smooth_way([joints, up], np.zeros(6), [max(.4, 1.5 * math.sqrt(rise / .05) / 2)]):
+                    self.recorder.request, frames = np.clip(order, self.trial.limits[:, 0], self.trial.limits[:, 1]), len(self.recorder.observations)
+                    self.recorder.tick()
+                    if len(self.recorder.observations) > frames and looking.enough(at := self.now()):
+                        self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
+                        return
+            return super().look_until_seen(obstacles)
+        raise why or planner.NoPlan('look 1: out of reach')
+
+
+def under_foot(points):
+    x, y = points[:, 0], points[:, 1]
+    return bool(((np.hypot(x, y) < .085) | ((x < 0) & (x > -.12) & (np.abs(y) < .07))).any())  # As arm_planner.base_is_clear.
+
+
+def start_pose(arm, scene, kind, ends, target, rng):
+    """Free joints of this kind of start, or None."""
+    points = np.vstack(scene.clouds)
+    tree, limits = cKDTree(points), np.asarray(arm.world.arm_limits(), float)
+    rows = ends.get(kind.split()[-1])
+    for _ in range(POSES):
+        if rows:
+            q = np.array(rows[int(rng.integers(len(rows)))], float)
+        else:
+            spot = scene.centre(int(rng.integers(len(scene.clouds))))[:2] + rng.normal(0., .04, 2)
+            if not .10 < np.linalg.norm(spot) < .36:
+                continue
+            below = points[np.linalg.norm(points[:, :2] - spot, axis=1) < .04, 2]
+            height = max(below.max() if len(below) else planner.TABLE_Z, planner.TABLE_Z) + rng.uniform(*HIGH)
+            found = arm.ik([*spot, height], rng.uniform(-math.pi, math.pi), np.r_[math.atan2(spot[1], spot[0]), arm.home[1:]], rng.uniform(-.7, .35))
+            if found is None:
+                continue
+            q = np.r_[found, rng.uniform(planner.CLOSED, 1.)]
+        q = np.clip(q, limits[:, 0], limits[:, 1])
+        wide = np.r_[q[:5], arm.opened]  # The jaws open in the half second before the command.
+        if not any(arm.hits(pose, tree) for pose in (q, wide)) and not arm.jams(q) and arm.site(q)[2] > planner.TABLE_Z + .004:
+            return q
+    return None
+
+
+def fits(look):
+    """The first step of the ladder with a grasp and a way to it in the recordings' manner, or None. Geometry only, to spare hopeless tries."""
+    for level in LADDER:
+        with loosened(look, **{key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}):
+            obstacles = grasping.Obstacles(look.demo.scene, look.demo.target)
+            seed, options = grasping.recorded_grasps(look.arm, look.demo.scene, look.demo.target, look.toward)
+            if any(grasping.fit(look.arm, obstacles, option, seed, as_recorded=True) for option in options):
+                return level
+    return None
+
+
+def study(job):
+    args, number = job
+    began, path, rng = time.process_time(), args.out / 'states' / f'{number:05d}.json', np.random.default_rng([args.seed, number])
+    big = bool(number % 2)
+    row = dict(number=number, tries=[], refused=[])
+    try:
+        arm = new_starts.begin(args.data)
+        names = args.big if big else args.small
+        name = names[(number // 2) % len(names)]
+        pile, kind = load_pile(args.data / 'piles' / name), str(rng.choice(list(STARTS), p=list(STARTS.values())))
+        radius = float(rng.uniform(NEAREST, FARTHEST))
+        row.update(pile=name, pieces=len(pile.poses), start=kind, radius_m=radius)
+        for _ in range(PLACES):
+            if time.process_time() - began > 600:
+                break
+            resting = planner.Scene(pile.part_bytes, pile.poses, [])
+            targets = [i for i in planner.target_order(resting.clouds, 'grasp', rng) if not planner.covered(resting, i)]
+            if not targets:
+                break
+            target, azimuth, turn = int(targets[0]), float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), float(rng.uniform(-math.pi, math.pi))
+            scene = planner.place_scene(pile.part_bytes, pile.poses, [], target, azimuth, radius, turn)
+            if any(under_foot(cloud) for cloud in scene.clouds):
+                row['refused'].append('pieces under the foot')
+                continue
+            q = start_pose(arm, scene, kind, args.ends, target, rng)
+            if q is None:
+                row['refused'].append('no free start')
+                continue
+            trial = FreeTrial(arm, scene, target, q)
+            now, first = np.asarray(trial.demo.world.poses(), float), np.asarray(scene.poses, float)
+            if np.linalg.norm(now[:, :3] - first[:, :3], axis=1).max() > STAYS:
+                row['refused'].append('the pile moves without its walls or under the arm')
+                continue
+            if trial.demo.recorder.touched_piece or grasping.arm_touches(trial.demo.world):
+                row['refused'].append('the arm touches a piece')
+                continue
+            look = grasping.Continuation(trial, arm.site(trial.demo.world.joints()))
+            look.look()
+            level = fits(look)
+            if level is None:
+                row['refused'].append('no grasp fits')
+                continue
+            row.update(target=target, azimuth_rad=azimuth, turn_rad=turn, joints=q.tolist(), hand_mm=(arm.site(q)[:3] * 1e3).round().tolist())
+            break
+        else:
+            row['result'] = 'no place found'
+        if 'target' not in row:
+            row.setdefault('result', 'no place found')
+            path.write_text(json.dumps(dict(row, seconds=round(time.process_time() - began, 1)), default=float, indent=1))
+            return number, name, row['result'], row['refused'][-1:], round(time.process_time() - began)
+        tick, moment, slot, skip, kept = len(trial.demo.recorder.requested), Moment(trial), Slot(), [], None
+        label = f'{name}-elsewhere{args.seed}-{number:05d}'
+        for _ in range(TRIES):
+            trial = slot.begin(moment)
+            told, off = looking.told_point(label, trial.demo.scene, target)
+            going = Elsewhere(trial, told, looking.Eye(arm, trial.demo.scene, target))
+            demo_recorder.ATTEMPT_LIMIT = TRY_S
+            report = going.run('as recorded', skip)
+            report.update(kind='look twice' if len(going.story['looks']) > 1 else 'look first', look=going.story, told_off_mm=off, hemmed=going.level)
+            line = dict(level=going.level, why=report['why'], success=report['success'])
+            row['tries'].append(line)
+            if report.get('no_plan'):
+                break
+            end, way = shifts(going)
+            line['shift_mm'] = report['shift_mm'] = dict(largest=end[:5].round(1).tolist(), median=round(float(np.median(end)), 2), moved=int((end > MOVED * 1e3).sum()), on_the_way=round(float(way[0]), 1)) if len(end) else dict(largest=[0.], median=0., moved=0, on_the_way=0.)
+            if report['success'] and (report['shift_mm']['largest'][0] > FAR or report['shift_mm']['moved'] > MANY):
+                line['why'] = 'moves the others too much'
+            elif report['success']:
+                orders, channels = at_frames(going.recorder.requested, tick - 1, 50), going.recorder.channels()
+                demo_recorder.ATTEMPT_LIMIT = 4 * TRY_S
+                line['held'] = report['held'] = held_longer(going)
+                if 'error' not in line['held'] and line['held']['pressed'] and line['held']['slides_mm'] <= 2.:
+                    going.recorder.channels, kept = lambda: channels, report
+                    break
+                line['why'] = 'lets go of it within two seconds'
+            skip.append((np.asarray(report['grasp'], float), json.dumps(going.level)))
+        row['result'] = 'works' if kept else row['tries'][-1]['why']
+        if kept:
+            placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=0)
+            doc = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), command=dict(phrase='grasp', target_index=target, goal_xy=None), static_boxes=[], placement=placement)
+            row['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=None), types.SimpleNamespace(doc=doc),
+                                               dict(decision=0, tick=tick, tries=[kept], kind=kept['kind']), going, orders, tick, target,
+                                               dict(state_repeats=True, policy_plan_rad=None, attempt=label, source_state='free start', made=f'elsewhere, {kind}', same_state=dict(id=label),
+                                                    hemmed=dict(limits=going.level, firm=False, shift_mm=kept['shift_mm'], held=kept['held']), elsewhere=dict(start=kind, joints=q.tolist(), radius_m=radius, walls=len(pile.static_boxes)))))
+    except Exception as error:
+        row.update(result=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc())
+    path.write_text(json.dumps(dict(row, seconds=round(time.process_time() - began, 1)), default=float, indent=1))
+    return number, row.get('pile'), row.get('pieces'), row.get('start'), f"{row.get('radius_m', 0) * 100:.0f} cm", row['result'], [(json.dumps(t['level'])[:14], t.get('shift_mm', {}).get('largest', [None])[0]) for t in row['tries']], round(time.process_time() - began)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--ends', type=Path, required=True)
+    parser.add_argument('--not-piles', type=Path, nargs='+', required=True)
+    parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--count', type=int, default=1200)
+    args = parser.parse_args()
+    (args.out / 'states').mkdir(parents=True, exist_ok=True)
+    names, hashes = reserved_piles(args.data)
+    banned = names | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
+    small, big = [], []
+    for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
+        if path.parent.name not in banned and (args.data / 'trajectories' / path.parent.name).is_dir():  # Only piles that training has already.
+            count = len(json.loads(path.read_text())['plan'])
+            if count > 1 and load_pile(path).sha256 not in hashes:
+                (big if FEWEST_BIG <= count <= 170 else small).append(path.parent.name)
+    order = np.random.default_rng(args.seed)
+    args.small, args.big, args.ends = [small[i] for i in order.permutation(len(small))], [big[i] for i in order.permutation(len(big))], json.loads(args.ends.read_text())
+    todo = [number for number in range(args.count) if not (args.out / 'states' / f'{number:05d}.json').exists()]
+    print(len(small), 'small piles,', len(big), 'of 40 and more;', len(todo), 'to do', flush=True)
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=3) as pool:
+        for row in pool.imap_unordered(study, [(args, number) for number in todo], chunksize=1):
+            print(*row, flush=True)
+
+
+if __name__ == '__main__':
+    main()
