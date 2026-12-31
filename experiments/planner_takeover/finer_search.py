@@ -5,24 +5,28 @@ The usual ones stay first, and ``fit``, the way there and the proof in the engin
 """
 from contextlib import contextmanager
 
+import numpy as np
+
 from so101 import all_grasps
 from so101 import grasp_continuation as grasping
 
 
-def more(arm, scene, target, toward, seed):
-    """The finer options that leave room for the fixed jaw, jaws along the piece's sides before turned ones, nearest first."""
-    points, found = all_grasps.Pile(scene).beside(target), []
-    for askew in all_grasps.FINE_TURNS:
-        options = all_grasps.finer(arm, scene, target, toward, seed, askew)
-        if options:
-            free = all_grasps.jaw_free(arm.shover or arm, options, points)
-            found += sorted((option for option, room in zip(options, free) if room), key=lambda option: option[0])
-    return found
-
-
 @contextmanager
 def finer():
-    nearest, recorded = grasping.nearest_grasps, grasping.recorded_grasps
+    nearest, recorded, known = grasping.nearest_grasps, grasping.recorded_grasps, {}
+
+    def more(arm, scene, target, toward, seed):
+        """The finer options that leave room for the fingers, jaws along the piece's sides before turned ones, nearest first."""
+        key = target, np.asarray(scene.poses).tobytes(), np.asarray(toward).tobytes(), np.asarray(seed).tobytes()
+        if key not in known:
+            points, found = all_grasps.Pile(scene).beside(target), []
+            for askew in all_grasps.FINE_TURNS:
+                options = all_grasps.finer(arm, scene, target, toward, seed, askew)
+                if options:
+                    free = all_grasps.room(arm, options, scene.clouds[target], points)
+                    found += sorted((option for option, has in zip(options, free) if has), key=lambda option: option[0])
+            known[key] = found
+        return known[key]
 
     def nearest_then_finer(arm, scene, target, toward, seed):
         return nearest(arm, scene, target, toward, seed) + more(arm, scene, target, toward, recorded(arm, scene, target, toward)[0])
