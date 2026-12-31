@@ -42,7 +42,7 @@ ENGINES = {
     '6f7ac2a91659c7f5c943439bab183548910f0f1c56bc33b64f00c4c6ae8fedf1': dict(commit='c1204b13', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6'}),
-    '06cb46df2b6653a94a5456f8e7cc21537d02977f7f1bda86f984bb7474dd8a96': dict(commit='209737a1', defaults={
+    '21b7bf844c593ee09ccfa27b031eda722bf477d9cb0f2de101402c28d7001a77': dict(commit='7fe4e87d', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6', 'LEGOPHYS_STICK_FILTER': '0'}),
 }
@@ -51,7 +51,7 @@ ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOP
                    'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3',
                    'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2'}
 # One friction cone and one contact search per tick: close to real time, but other motions than the builds before. The play page runs it.
-REALTIME_ENGINE = dict(native_sha256='06cb46df2b6653a94a5456f8e7cc21537d02977f7f1bda86f984bb7474dd8a96', settings=ENGINE_SETTINGS | {'LEGOPHYS_STICK_FILTER': '1'})
+REALTIME_ENGINE = dict(native_sha256='21b7bf844c593ee09ccfa27b031eda722bf477d9cb0f2de101402c28d7001a77', settings=ENGINE_SETTINGS | {'LEGOPHYS_STICK_FILTER': '1'})
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
