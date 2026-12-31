@@ -21,6 +21,8 @@ struct Settings {
     /// How many times stiffer than between pieces contacts are where no light piece takes part: arm and table, arm and
     /// itself. There the motors press with all their force.
     firm: f64,
+    /// The same between arm and piece, where the hand squeezes with some 20 N.
+    grip: f64,
     /// How far (mm) from a point the gripper and the jaw hold a piece against twisting and rolling (`Spot::reach`).
     reach: [f64; 2],
     /// Whether pieces resist rolling, each as its material says.
@@ -50,6 +52,7 @@ fn settings() -> &'static Settings {
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
         firm: setting("LEGOPHYS_SOFT_FIRM", 10.),
+        grip: setting("LEGOPHYS_SOFT_GRIP", 10.),
         // The robot's model: MuJoCo's condim 6, 5 mm against twisting. Rolling stays free: all three draw on one friction,
         // and a reach as short as that between pieces (0.01 mm) lets the least rolling use it up, so that a grip slips.
         reach: [setting("LEGOPHYS_SOFT_TWIST", 5.), setting("LEGOPHYS_SOFT_ROLL", 0.)],
@@ -359,7 +362,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
                 let at = known.iter().position(|k| k.0 == s.id);
                 fresh.push(at.is_none());
                 let [impulse, couple] = at.map_or_else(|| [V::zeros(); 2], |i| known.swap_remove(i).1);
-                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, stiff: if link.is_some() && node[a] == FIXED { o.firm } else { 1. }, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach, couple: couple.into(), kept_couple: [0.; 3] });
+                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, stiff: match link { Some(_) if node[a] == FIXED => o.firm, Some(_) => o.grip, None => 1. }, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach, couple: couple.into(), kept_couple: [0.; 3] });
             }
             p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len(), drag: None });
         }
