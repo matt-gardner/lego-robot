@@ -20,7 +20,8 @@ def course(seconds, start=START_S, stop=STOP_S):
     return along / along[-1]
 
 
-class Flowing(grasping.Sinking):
+class Flow:
+    """For a ``Continuation``: put before it among the bases."""
     after_s = 0.
 
     def close_along(self, arrive, points):
@@ -70,6 +71,10 @@ class Flowing(grasping.Sinking):
         turn = grasping.rotation(self.arm.site(joints)[3:])
         self.demo.plan = dict(heading=float(np.arctan2(turn[1, 0], turn[0, 0])), pitch=0.)
         self.lift(raised)
+
+
+class Flowing(Flow, grasping.Sinking):
+    pass
 
 
 class FlowingHeld(Flowing):

@@ -32,12 +32,14 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, Demonstration
 from so101.policy_trial import SETTLE_S, PolicyTrial
 from so101.trajectory_data import load_trajectory
+import turned_near_piece
 
 turning = side.turning
 BESIDE, HIGH, TURN, RIGHT = .030, .030, 60., .25  # Metres, metres, degrees; share that stands right.
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 24, .002, 60.
-FLOW = 'held15'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
+SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
+FLOW = 'held0'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
 
 
 class Standing(PolicyTrial):
@@ -85,6 +87,22 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
     return None
 
 
+def switches(arm, joints, fits):
+    """Whether another grasp is about as near as the nearest one but asks for another motion: the wrist to turn otherwise, or the hand to go another way. Close to such a switch like pictures would get unlike answers."""
+    hand = arm.site(joints)
+    costs = [float(np.linalg.norm(site - hand[:3]) + grasping.LEVER * grasping.turn_between(turn, hand[3:])) for site, turn, _ in fits]
+    best = int(np.argmin(costs))
+    way = fits[best][0][:2] - hand[:2]
+    for cost, (site, turn, closing) in zip(costs, fits):
+        if cost > costs[best] + SWITCH[0]:
+            continue
+        other = site[:2] - hand[:2]
+        sizes = np.linalg.norm(way), np.linalg.norm(other)
+        if abs(turning.signed(fits[best][2], closing)) > math.radians(SWITCH[1]) or min(sizes) > SWITCH[2] and way @ other < math.cos(math.radians(SWITCH[3])) * sizes[0] * sizes[1]:
+            return True
+    return False
+
+
 def one_pile(job):
     global FLOW
     args, name = job
@@ -111,7 +129,7 @@ def one_pile(job):
                 ahead, half = -local[:, 2], math.tan(math.radians(view.model.cam_fovy[view.camera]) / 2)
                 return json.dumps([int(pixels), float(np.mean((ahead > 0) & (np.abs(local[:, 1]) < half * ahead) & (np.abs(local[:, 0]) < half * ahead * 4 / 3)))])
             return json.loads(view.answer(ask))
-        turning.in_view, turning.grasp = in_view, one_try
+        turning.in_view, turning.grasp, turning.OFF_LEAST, fitting = in_view, one_try, 5., turned_near_piece.fitting
         since, pieces = spent('begin', began), 0
         for target in map(int, rng.permutation(len(scene.clouds))):
             if pieces == args.pieces:
@@ -153,6 +171,12 @@ def one_pile(job):
                     rows.append(dict(about, wanted=wanted, result='no grasp fits from there'))
                     continue
                 level, above = side.beside(arm, start, nearest)
+                fits = fitting(arm, planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls), target, arm.site(start), start)
+                turning.fitting = lambda *_: fits  # Asked again there.
+                if fits and switches(arm, start, fits):
+                    rows.append(dict(about, wanted=wanted, result='another grasp is as near'))
+                    since = spent('nearest', since)
+                    continue
                 off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1))
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
                 doc = dict(dict(placement=None), **dict(recording.doc, command=dict(phrase='grasp', target_index=target, goal_xy=None)))
@@ -197,8 +221,11 @@ def main():
             if 1 < count <= 170 and planner_sha(path) not in hashes:
                 sizes['small' if count < 40 else 'middle' if count < 80 else 'large'].append(path.parent.name)
     order = np.random.default_rng(args.seed)
-    lots = [[some[i] for i in order.permutation(len(some))] for some in sizes.values()]
-    mixed = [lot[k] for k in range(max(map(len, lots))) for lot in lots if k < len(lot)][:args.piles]
+    lots = {key: iter([some[i] for i in order.permutation(len(some))]) for key, some in sizes.items()}
+    mixed = []
+    while len(mixed) < min(args.piles, sum(map(len, sizes.values()))):  # Half small ones, as long as there are any.
+        mixed += [name for key in ('large', 'small', 'middle', 'small') if (name := next(lots[key], None))]
+    mixed = mixed[:args.piles]
     todo = [name for name in mixed if not (args.out / 'states' / f'{name}-{args.seed}.json').exists()]
     print({key: len(value) for key, value in sizes.items()}, 'piles;', len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=2) as pool:
