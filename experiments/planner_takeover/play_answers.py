@@ -77,6 +77,64 @@ class LadderGrasp(LadderPlace, flowing.Flowing):
     fit, finish = grasping.Continuation.fit, grasping.Continuation.finish
 
 
+class OutOf:
+    """For a hand with a finger in, or its jaws round, another piece: opens wide at once, rises straight until it is clear of every rim, and only then goes for the told piece. Put it before a Ladder class."""
+
+    OPENS_S, RISES_MM_S, CLEAR, HIGHEST, ROUND, TIPS = .25, 120., .004, .16, .045, .007  # Metres: how far round the hand a rim counts; how far the fingertips reach below the hand point.
+
+    def let_go(self, height):
+        recorder, arm, demo = self.recorder, self.arm, self.demo
+        recorder.phase = 'back up'
+        here = np.asarray(grasping.demo_joints(demo), float)
+        wide, first = max(here[5], arm.opened), recorder.request.copy()
+        poses = np.asarray(demo.world.poses(), float)
+        clouds = planner.Scene(demo.scene.parts, poses, demo.scene.walls).clouds
+        tree, hand = grasping.cKDTree(np.vstack(clouds)), arm.site(here)
+        touched = {int(body) - 1 for _, body, *_ in demo.world.current_arm_contacts()}
+        beside = [cloud[np.linalg.norm(cloud[:, :2] - hand[:2], axis=1) < self.ROUND] for i, cloud in enumerate(clouds) if i != demo.target or i in touched]
+        rim = max([float(cloud[:, 2].max()) for cloud in beside if len(cloud)], default=planner.TABLE_Z)  # Whatever stands round the fingers.
+        up = None
+        for rise in np.arange(.01, self.HIGHEST, .01):  # The lowest with the fingertips over the rim, and from which nothing is touched with the jaws open.
+            if hand[2] + rise < rim + self.TIPS + self.CLEAR:
+                continue
+            q = grasping.move_hand(arm, here, (0., 0., rise))
+            if q is None:
+                break
+            if not arm.hits(np.r_[q, wide], tree):
+                up = q, rise
+                break
+        if up is None:
+            raise planner.NoPlan('no height is clear')
+        self.rose_mm = up[1] * 1e3
+        opens = flowing.course(self.OPENS_S)
+        begins = round(.6 * self.OPENS_S / DT)  # It starts to rise as the jaws let go.
+        ways = [here[:5]]
+        for part in np.linspace(0, 1, 9)[1:]:
+            q = grasping.move_hand(arm, here, (0., 0., up[1] * part))
+            ways.append(up[0] if part == 1 or q is None else q)
+        rises = flowing.course(max(.25, up[1] * 1e3 / self.RISES_MM_S), .1, .1)
+        for tick in range(begins + len(rises)):
+            jaw = first[5] + (wide - first[5]) * (opens[tick] if tick < len(opens) else 1.)
+            share = 0. if tick < begins else rises[tick - begins]
+            arms = np.array([np.interp(share * 8, np.arange(9), column) for column in np.array(ways).T])
+            blend = min(1., (tick + 1) / begins)
+            recorder.request = np.r_[first[:5] * (1 - blend) + arms * blend if tick < begins else arms, jaw]
+            recorder.tick()
+        self.speed = np.zeros(6)
+
+    def choose(self, skip=()):
+        near = grasping.low_beside(self.arm.site(grasping.demo_joints(self.demo)), self.demo.points(), self.straight_from)
+        return super().choose(skip) if near else self.choose_recorded(skip)
+
+
+class OutPlace(OutOf, LadderPlace):
+    pass
+
+
+class OutGrasp(OutOf, LadderGrasp):
+    pass
+
+
 def limits_of(level):
     return {key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}
 
@@ -86,21 +144,31 @@ def right_at(arm, scene, target, hand, start, level):
         return fitting(arm, scene, target, hand, start)
 
 
-def answers(arm, moment, slot, hand, place, most):
-    """``(tries, going)``: until one works and keeps the others where they are, or ``most`` tries."""
+def moved_others(going, wrong):
+    """As ``shifts``: millimetres that the other pieces ended up from where they were, largest first, without those the hand held wrongly, which fall back as it lets go."""
+    demo, rows = going.demo, going.recorder.observations[going.seen - 1:]
+    first, last = (np.asarray(rows[k][4], float) for k in (0, -1))
+    return np.sort([float(np.linalg.norm(last[i, :3] - first[i, :3])) * 1e3 for i in range(len(first)) if i != demo.target and i not in wrong])[::-1]
+
+
+def answers(arm, moment, slot, hand, place, most, out=False):
+    """``(tries, going)``: until one works and keeps the others where they are, or ``most`` tries. ``out``: the hand is in or around another piece."""
     tries, skip, taken = [], [], []
     going = None
     for _ in range(most):
         trial = slot.begin(moment)
-        going = (LadderPlace if place else LadderGrasp)(trial, hand)
+        wrong = {int(body) - 1 for _, body, *_ in trial.demo.world.current_arm_contacts()} - {trial.demo.target}
+        going = ((OutPlace if place else OutGrasp) if out else (LadderPlace if place else LadderGrasp))(trial, hand)
         going.taken = tuple(taken)
         near = grasping.low_beside(arm.site(grasping.demo_joints(trial.demo)), trial.demo.points(), going.straight_from)
-        report = going.run('straight' if near else 'as recorded', skip)
+        report = going.run('back up' if out else 'straight' if near else 'as recorded', skip, height=.03 if out else None)
         report['hemmed'] = going.level
+        if out:
+            report.update(rose_mm=getattr(going, 'rose_mm', None), wrong=sorted(wrong))
         tries.append(report)
         if report.get('no_plan') and 'grasp' not in report:
             break
-        end, way = shifts(going)
+        end = moved_others(going, wrong if out else set())
         report['shift_mm'] = dict(largest=end[:5].round(1).tolist(), moved=int((end > MOVED * 1e3).sum())) if len(end) else dict(largest=[0.], moved=0)
         if report['success'] and (report['shift_mm']['largest'][0] > FAR or report['shift_mm']['moved'] > MANY):
             report.update(success=False, why='moves the others too much')
@@ -141,6 +209,7 @@ def main():
     parser.add_argument('out')
     parser.add_argument('--at', type=float, nargs='*', default=[])
     parser.add_argument('--tries', type=int, default=6)
+    parser.add_argument('--out-of', type=lambda word: word == 'yes', help='yes or no; by itself: whether the hand touches another piece than the told one')
     args = parser.parse_args()
     arm, play = new_starts.begin(args.data), json.loads((args.play / 'play.json').read_text())
     arm.slanted = play['ended']['command'] == 'place'
@@ -175,7 +244,9 @@ def main():
         hand, moment, slot = arm.site(start), Moment(trial), Slot()
         row = dict(second=second, tick=tick, off_rad=trial.off, touches=sorted({int(body) - 1 for _, body, *_ in trial.demo.world.current_arm_contacts()}))
         rows.append(row)
-        tries, going = answers(arm, moment, slot, hand, play['ended']['command'] == 'place', args.tries)
+        stuck = bool(set(row['touches']) - {target}) if args.out_of is None else args.out_of
+        tries, going = answers(arm, moment, slot, hand, play['ended']['command'] == 'place', args.tries, stuck)
+        row.update(out=stuck, rose_mm=tries[-1].get('rose_mm') if tries else None)
         row['tries'] = [(report['kind'], json.dumps(report['hemmed'])[:34], report['success'], report.get('why'), report.get('shift_mm')) for report in tries]
         row['result'] = 'works' if tries and tries[-1]['success'] else 'planner fails'
         if row['result'] == 'works':
@@ -186,8 +257,8 @@ def main():
             row.update(level=going.level, fits=len(fits), off=dict(beside_mm=round(float(np.linalg.norm(off[:2])) * 1e3, 1), high_mm=round(float(off[2]) * 1e3, 1), roll_deg=round(math.degrees(tries[-1]['grasp_joints'][4] - start[4]), 1),
                                                                    away_mm=round(away * 1e3, 1), turn_deg=round(turn, 1)), near_switch=bool(fits) and switches(arm, start, fits))
             label = f'{name}-{second:g}'
-            extra = dict(state_repeats=True, attempt=label, source_state='play', made=f"own {play['ended']['command']}, stands free", same_state=dict(id=label), play_moment="Matt's run", play_success=False,
-                         side=dict(id=label, place="Matt's run", way='stand', off=row['off'], source=play['play'], piece=int(target), own=None), flow='held0', near_switch=row['near_switch'], moment='stands', hemmed=dict(limits=going.level, firm=False, shift_mm=tries[-1]['shift_mm'], held=None), asked_for='Matt, 31 Dec 16:26Z: make some training data based on that run',
+            extra = dict(state_repeats=True, attempt=label, source_state='play', made=f"own {play['ended']['command']}, stands free", same_state=dict(id=label), play_moment="Matt's run: wrong piece in the jaws" if stuck else "Matt's run", play_success=False,
+                         side=dict(id=label, place="Matt's run", way='stand', off=row['off'], source=play['play'], piece=int(target), own=None), flow='arrived', near_switch=row['near_switch'], moment='stands', hemmed=dict(limits=going.level, firm=False, shift_mm=tries[-1]['shift_mm'], held=None), asked_for='Matt, 31 Dec 16:26Z: make some training data based on that run',
                          right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits])
             row['saved'] = keep_correction(types.SimpleNamespace(data=args.data, corrections=out), dict(name=label, recording=play['recording'], late=None, weights=dict(name=play['weights'])), types.SimpleNamespace(doc=doc),
                                            dict(decision=0, tick=tick, tries=tries, kind=tries[-1]['kind']), going, at_frames(motion['requested_joint_targets_rad'].astype(float), tick, 50), int(motion['begins']), None, extra)
