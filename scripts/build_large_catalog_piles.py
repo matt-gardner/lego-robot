@@ -27,6 +27,8 @@ SNAP_DIR = Path(_os.environ.get("PILE_SNAPSHOT_DIR", "."))
 LAST = {}
 DROP_GAP = .005  # spawn 5 mm above the local surface under each part's footprint
 BATCH_SETTLE_S = .6
+RESETTLE_S, WATCHED_S = 5, 31  # A pile set up anew must stay for as long as post_accept_gate.py watches it; after each of these parts it is asked whether it still does.
+STAYS = .5, .4, .04  # What counts as no motion then: millimetres from its start, and within a second at most millimetres and radians of path. A little less than that check allows.
 HEAP_MAX = .05  # prefer drop spots whose local surface is <= 5 cm above the table
 # v13-rim tray rim (Matt, via coordinator). Engine table = fixed cuboid half extents 400x400x10 mm with its
 # top at the table surface (legophys src/pile/python.rs:53, per Physics B). Rim outer faces sit on the table
@@ -173,6 +175,11 @@ class Recorder:
         self.w, self.total, self.frames, self.times = world, total, [], []
         self.every = max(1, round(1 / FPS / world.dt))
         self.hi, self.hi_t = [], []
+        self.offset = 0.
+
+    def go_on(self, world, before):
+        """Record ``world`` next, whose clock begins at 0, as from ``before`` seconds on."""
+        self.w, self.offset = world, before
 
     def snap(self):
         if not self.enabled:
@@ -181,7 +188,7 @@ class Recorder:
         cur = np.asarray(self.w.poses(), np.float32)
         p[:len(cur)] = cur
         self.frames.append(p)
-        self.times.append(self.w.time)
+        self.times.append(self.offset + self.w.time)
 
     def run(self, ticks, settle_check=False):
         done = 0
@@ -219,7 +226,29 @@ def generator_provenance():
             "script_sha256": sha(here.read_bytes()), "spawn_rule": SPAWN_RULE}
 
 
-def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=True, save_snapshot=True):
+def stays(track):
+    """Whether no piece moves on ``track``, poses [frames, pieces, 7] at ``FPS``, by more than ``STAYS``."""
+    net = np.linalg.norm(track[-1, :, :3] - track[0, :, :3], axis=1).max() * 1e3
+    way = np.linalg.norm(np.diff(track[:, :, :3], axis=0), axis=2) * 1e3
+    turn = 2 * np.arccos(np.clip(np.abs((track[1:, :, 3:] * track[:-1, :, 3:]).sum(2)), 0, 1))
+    second = lambda steps: max((steps[i:i + FPS].sum(0).max() for i in range(max(1, len(steps) - FPS + 1))))
+    return bool(net <= STAYS[0] and second(way) <= STAYS[1] and second(turn) <= STAYS[2])
+
+
+def cold(parts, plan, poses):
+    """A world with the pieces of ``plan`` at ``poses``, at rest and with nothing remembered."""
+    world = None
+    for p, q in zip(plan, poses.tolist()):
+        if world is None:
+            world = legophys.World.from_catalog_part(parts[p["part_id"]]["text"], xyz=q[:3], wxyz=q[3:])
+            if USE_RIM:
+                RIM_IDS[:] = add_rim(world)
+        else:
+            world.add_catalog_part(parts[p["part_id"]]["text"], q[:3], q[3:])
+    return world
+
+
+def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=True, save_snapshot=True, resettle=0):
     ids = [str(x) for x in rng.choice(sorted(parts), size=count, replace=True)]
     plan, world, rec = [], None, None
     LAST["plan"] = plan  # exposed so an engine exception can still dump the exact spawn plan
@@ -308,10 +337,31 @@ def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=
         rec.run(round(BATCH_SETTLE_S / world.dt))
     world.configure_settlement(1., max_motion_m=1e-4)
     rec.run(round(settle_s / world.dt), settle_check=True)
-    if not rec.times or rec.times[-1] != world.time:
+    settlement = world.settlement(criterion="path")
+    # A pile is used as its poses alone. What holds it here is also the load that friction took up while pieces came down;
+    # without that some slide on by millimetres. So it is set up anew from its poses until it stays as it is.
+    moved_mm = []
+    for _ in range(resettle):
+        begin, before, seen = np.asarray(world.poses()), rec.offset + world.time, len(rec.frames)
+        world = cold(parts, plan, begin)
+        rec.go_on(world, before)
+        world.configure_settlement(1., max_motion_m=1e-4)
+        track = [begin]
+        for k in range(1, round(WATCHED_S * FPS) + 1):
+            rec.run(rec.every)
+            track.append(np.asarray(world.poses()))
+            if k % (RESETTLE_S * FPS) == 0 and not stays(np.stack(track)):
+                break
+        moved_mm.append(float(np.linalg.norm(track[-1][:, :3] - begin[:, :3], axis=1).max() * 1e3))
+        settlement = world.settlement(criterion="path")
+        if stays(np.stack(track)):  # This start is kept: from it the engine does the same every time.
+            world = cold(parts, plan, begin)
+            rec.go_on(world, before)
+            del rec.frames[seen:], rec.times[seen:]
+            break
+    if moved_mm or not rec.times or rec.times[-1] != rec.offset + world.time:
         rec.snap()  # final frame exactly at the end state, so the recording matches final poses
     poses = np.asarray(world.poses())
-    settlement = world.settlement(criterion="path")
     contacts = world.current_contacts()
     rim_ids = set(RIM_IDS)
     rim_touch = sorted({(b if a in rim_ids else a) for a, b, g in contacts if (a in rim_ids) != (b in rim_ids)})
@@ -327,7 +377,7 @@ def build_pile(rng, parts, count, batch, settle_s, region, *, record_generation=
               # the table. Non-rim runs (v12b, frozen b99bc78) keep 0.3 m for comparability.
               "on_table_region": bool(np.abs(poses[:, :2]).max() <= region_limit_m()),
               "deepest_overlap_le_1mm": bool(deepest_mm <= 1.)}
-    return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": world.time, "ticks": world.tick,
+    return {"plan": plan, "final_poses_xyzwxyz": poses.tolist(), "simulated_s": rec.offset + world.time, "ticks": round((rec.offset + world.time) / world.dt), "resettled_mm": moved_mm,
             "final_velocities": [list(v) for v in world.velocities()],
             "final_overlaps_internal_ids": [list(c) for c in contacts],
             "dt_s": world.dt, "settlement": settlement, "deepest_overlap_mm": deepest_mm,
@@ -358,6 +408,7 @@ def main():
     ap.add_argument("--region-m", type=float, default=.04)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--settle-s", type=float, default=15.)
+    ap.add_argument("--resettle", type=int, default=0, help="most times that a settled pile is set up anew from its poses and settled again, until it stays")
     ap.add_argument("--max-attempts", type=int, default=0)
     ap.add_argument("--record-generation", action="store_true", help="Save drop-animation traces and failed attempts for debugging")
     ap.add_argument("--exclude-shape-kind", action="append", default=[])
@@ -404,7 +455,7 @@ def main():
         t0 = time.time()
         try:
             r = build_pile(rng, parts, count, a.batch, a.settle_s, a.region_m,
-                           record_generation=a.record_generation, save_snapshot=a.record_generation)
+                           record_generation=a.record_generation, save_snapshot=a.record_generation, resettle=a.resettle)
         except BaseException as e:  # engine panic etc.: record as failed attempt, never hide
             row = {"seed": a.seed, "attempt": k, "parts": count, "passed": False, "error": repr(e)[:500]}
             d = a.output / f"error_attempt_s{a.seed}_{k:04d}"

@@ -1,7 +1,7 @@
-"""Make piles of fewer than 70 pieces like the published ones, check them, and stage them outside the dataset.
+"""Make piles like the published ones, check them, and stage them outside the dataset.
 
-usage: make_small_piles.py build DATA RUN --kind scatter|heap --seeds 100000:100010 [--workers 1]
-       make_small_piles.py stage DATA STAGED RUN...
+usage: make_small_piles.py build DATA RUN --kind scatter|heap|crowd|'large crowd' --seeds 100000:100010 [--workers 1]
+       make_small_piles.py stage DATA STAGED RUN... [--first 5001]
 
 ``build`` drops and settles one pile per seed and applies the published piles' checks: the generator's own, no hard
 motion, no ejected part, and 30 s at rest, both continued and rebuilt from the saved poses. ``stage`` copies accepted
@@ -23,7 +23,10 @@ LIST = 'catalog/pile-eligible/list-v26-studrole-r2.json'
 KINDS = {  # Pieces and where they drop, as in the published piles of that size.
     'scatter': ['--min-parts', '15', '--max-parts', '40', '--region-m', '0.30', '--spawn-annulus', '-0.22', '0', '0.155', '0.275', '0.38'],
     'heap': ['--min-parts', '40', '--max-parts', '69', '--region-m', '0.04'],
+    'crowd': ['--min-parts', '40', '--max-parts', '79', '--region-m', '0.04', '--resettle', '12'],
+    'large crowd': ['--min-parts', '80', '--max-parts', '130', '--region-m', '0.04', '--resettle', '12'],
 }
+MOST = 130  # Pieces.
 AT_REST = dict(LEGOPHYS_PROFILE='exact', POST_ACCEPT_SECONDS='30', POST_ACCEPT_PATH_MM='0.5', POST_ACCEPT_ROT_RAD='0.05',
                POST_ACCEPT_REJECT_MM='1.0', POST_ACCEPT_FLAG_MM='0.1', POST_ACCEPT_COLD='1')
 
@@ -41,14 +44,14 @@ def build(data, run, kind, seeds, workers):
         raise SystemExit(f'{run} exists')
     script('run_piles_parallel.py', '--python', sys.executable, '--workers', workers, '--seeds', seeds, '--output', run, '--',
            '--record-generation', '--scene-rule', 'v13-rim', '--eligible', data / LIST, '--engine-override', '--settle-s', 20, *KINDS[kind],
-           '--status', f'small {kind} pile by make_small_piles.py; list-v26-studrole-r2; scene v13-rim', LEGOPHYS_GEN_SETTLE_SWITCH='1')
+           '--status', f'{kind} pile by make_small_piles.py; list-v26-studrole-r2; scene v13-rim', LEGOPHYS_PROFILE='exact', LEGOPHYS_GEN_SETTLE_SWITCH='1')
     script('apply_hard_motion_gate.py', run)
     script('ejection_gate.py', run)
     script('post_accept_gate.py', run, **AT_REST, POST_ACCEPT_WORKERS=str(workers))
 
 
-def stage(data, staged, runs):
-    """Copy accepted piles under new names. Returns ``{name: (source, pieces)}``."""
+def stage(data, staged, runs, first=1):
+    """Copy accepted piles under new names, numbered from ``first`` on. Returns ``{name: (source, pieces)}``."""
     staged.mkdir(parents=True, exist_ok=True)
     folders = [folder for root in (data / 'piles', staged) for folder in root.glob('pile_*')]
     starts, sources = {}, set()
@@ -56,7 +59,7 @@ def stage(data, staged, runs):
         starts[start_of(json.loads((folder / 'pile.json').read_text()))] = folder.name
         if folder.parent == staged:
             sources.add(json.loads((folder / 'source.json').read_text())['source'])
-    number = max((int(folder.name.split('_')[1]) for folder in folders), default=0)
+    number = max([first - 1, *(int(folder.name.split('_')[1]) for folder in folders)])
     added = {}
     for run in runs:
         for row in json.loads((run / 'accepted.json').read_text())['accepted']:
@@ -65,8 +68,8 @@ def stage(data, staged, runs):
                 continue
             body = (source / 'pile.json').read_bytes()
             doc = json.loads(body)
-            if not doc['passed'] or len(doc['plan']) >= 70:
-                raise SystemExit(f'{source} was accepted but failed a check or has 70 pieces or more')
+            if not doc['passed'] or len(doc['plan']) > MOST:
+                raise SystemExit(f'{source} was accepted but failed a check or has more than {MOST} pieces')
             if twin := starts.get(start_of(doc)):
                 print(f'{source} starts exactly like {twin}; left out')
                 continue
@@ -76,7 +79,7 @@ def stage(data, staged, runs):
             shutil.rmtree(partial, ignore_errors=True)
             partial.mkdir()
             (partial / 'pile.json').write_bytes(body)
-            (partial / 'source.json').write_text(json.dumps(dict(source=str(source), pile_sha256=digest(body))))
+            (partial / 'source.json').write_text(json.dumps(dict(source=str(source), pile_sha256=digest(body), use='training only')))
             partial.rename(staged / name)
             starts[start_of(doc)] = name
             added[name] = str(source), len(doc['plan'])
@@ -96,11 +99,12 @@ def main():
     staging.add_argument('data', type=Path)
     staging.add_argument('staged', type=Path)
     staging.add_argument('runs', type=Path, nargs='+')
+    staging.add_argument('--first', type=int, default=1, help='smallest number a new pile may get')
     args = parser.parse_args()
     if args.action == 'build':
         build(args.data.resolve(), args.run.resolve(), args.kind, args.seeds, args.workers)
     else:
-        for name, (source, pieces) in stage(args.data, args.staged, [run.resolve() for run in args.runs]).items():
+        for name, (source, pieces) in stage(args.data, args.staged, [run.resolve() for run in args.runs], args.first).items():
             print(name, pieces, 'pieces from', source)
 
 
