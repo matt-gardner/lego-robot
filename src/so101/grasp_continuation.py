@@ -138,8 +138,8 @@ def facing(arm, centre, seed):
     return seed
 
 
-def nearest_grasps(arm, scene, target, toward, seed):
-    """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first. Not yet tested."""
+def nearest_grasps(arm, scene, target, toward, seed, finer=True):
+    """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first, then the ``finer_grasps`` unless told not to. Not yet tested."""
     cloud, piece, seed = scene.clouds[target], rotation(scene.poses[target][3:]), np.asarray(seed, float)
     if abs((there := facing(arm, scene.centre(target), seed))[0] - seed[0]) > LOOKS_AWAY:
         seed = there
@@ -161,7 +161,7 @@ def nearest_grasps(arm, scene, target, toward, seed):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
-    return numbered(sorted(found, key=lambda row: row[0]) + finer_grasps(arm, scene, target, toward, seed))
+    return numbered(sorted(found, key=lambda row: row[0]) + (finer_grasps(arm, scene, target, toward, seed) if finer else []))
 
 
 def finer_grasps(arm, scene, target, toward, seed):
