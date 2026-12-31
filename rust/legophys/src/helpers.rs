@@ -8,6 +8,7 @@ type Work = &'static (dyn Fn(usize) + Sync);
 #[derive(Default)]
 struct State {
     round: u64,
+    /// The work of this round while there may be some left, and for how many helpers.
     work: Option<(Work, usize)>,
     /// Helpers still at work on this round.
     busy: usize,
@@ -31,17 +32,17 @@ static POOL: Mutex<Option<Pool>> = Mutex::new(None);
 
 fn helper(shared: &Shared, me: usize, mut seen: u64) {
     loop {
-        let (work, taken) = {
+        let work = {
             let mut s = shared.state.lock().unwrap();
             while s.round == seen {
                 s = shared.start.wait(s).unwrap();
             }
             seen = s.round;
-            s.work.unwrap()
+            // Whoever wakes up when the others are done already is not waited for.
+            let Some((work, _)) = s.work.filter(|w| me < w.1) else { continue };
+            s.busy += 1;
+            work
         };
-        if me >= taken {
-            continue;
-        }
         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(me + 1))).is_ok();
         let mut s = shared.state.lock().unwrap();
         s.failed |= !ok;
@@ -84,18 +85,20 @@ pub(crate) fn each(threads: usize, count: usize, begin: impl Fn() + Sync, job: i
     }
     let helpers = helpers.min(pool.helpers);
     let work: &(dyn Fn(usize) + Sync) = &work;
-    // SAFETY: no helper calls it after `busy` is back to 0, and this function does not return or unwind before that.
+    // SAFETY: a helper takes it only while `work` is set, counting itself into `busy` under the same lock; this function takes
+    // it away and waits until `busy` is 0 before it returns or unwinds.
     let lasting: Work = unsafe { std::mem::transmute::<&(dyn Fn(usize) + Sync), Work>(work) };
     {
         let mut s = pool.shared.state.lock().unwrap();
         s.round += 1;
         s.work = Some((lasting, helpers));
-        s.busy = helpers;
+        s.busy = 0;
         s.failed = false;
     }
     pool.shared.start.notify_all();
     let mine = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(0)));
     let mut s = pool.shared.state.lock().unwrap();
+    s.work = None;
     while s.busy > 0 {
         s = pool.shared.done.wait(s).unwrap();
     }
