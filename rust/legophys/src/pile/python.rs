@@ -1655,17 +1655,8 @@ impl World {
                 Some(crate::impulse_ledger::Capture::begin(&self.impulse_observer,
                     self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
             } else { None };
-            depth = depth.max(crate::pile::advance_scene_cc1(
-                &geometry,
-                &mut self.poses,
-                &mut self.bodies,
-                &mut self.cache,
-                self.dt,
-                -9810. * V::z(),
-                self.robot
-                    .as_mut()
-                    .map(|r| (r, self.robot_step as f64 * self.dt)),
-            ));
+            let time = self.robot_step as f64 * self.dt;
+            depth = depth.max(crate::pile::realtime::tick(&geometry, &mut self.poses, &mut self.bodies, self.dt, -9810. * V::z(), self.robot.as_mut(), time));
             if let Some(capture) = capture {
                 self.impulse_observer.last = Some(capture.finish());
             }
