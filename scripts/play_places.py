@@ -75,8 +75,10 @@ def let_out(arm, trial):
     joints = recorder.request.copy()
     opened = np.r_[joints[:5], max(joints[5], min(arm.opened, joints[5] + OPENS))]
     recorder.move([opened], .5)
+    low, high = trial.limits.T
     for rise in OUT:
-        if (up := grasping.move_hand(arm, opened, (0., 0., rise))) is not None:
+        up = grasping.move_hand(arm, opened, (0., 0., rise))
+        if up is not None and (up[:5] >= low[:5]).all() and (up[:5] <= high[:5]).all():  # Beyond a joint's limit the next way would begin with a jump back.
             recorder.phase = 'approach'
             recorder.move([np.r_[up[:5], opened[5]]], 1.875 * rise / LEAVES)
             break
