@@ -74,7 +74,8 @@ pub(crate) struct Memory {
 }
 
 /// How long a piece has stayed near one place.
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) struct Rest {
     ticks: u32,
     place: Isometry3<f64>,
