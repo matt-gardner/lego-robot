@@ -36,12 +36,13 @@ ENGINES = {
     '51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306': dict(commit='59d9ecd1', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6'}),
+    '2365ee9cf339b80a920001e7f9841b5809eadf03328afb22d812793cda076960': dict(commit='2613fbd9', defaults={}),
+    '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9': dict(commit='96bd3280', defaults={}),
 }
-ENGINE_SHA256 = '51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306'  # The build for new recordings.
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
-                   'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3',
-                   'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2'}
+ENGINE_SHA256 = '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9'  # The build for new recordings.
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact'}
 DT, FPS = .002, 30
+NEAR_TABLE = .004  # Metres over the table from which a piece coming down is asked for contact with it: listing all contacts of a large pile takes 10 ms a tick.
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
 PUSH_STROKES = 6
@@ -110,7 +111,7 @@ def _find_build(checksum, wheels):
     installed = importlib.util.find_spec('legophys')
     if installed and any(_checksum(path.read_bytes()) == checksum for path in Path(installed.origin).parent.glob('_native*')):
         return
-    for wheel in sorted(Path(wheels).rglob('*.whl')) if wheels else ():
+    for wheel in (path for folder in (wheels, Path(wheels).resolve().parents[1] / 'results/physics-audit/wheels') for path in sorted(Path(folder).rglob('*.whl'))) if wheels else ():  # New builds lie there first.
         with zipfile.ZipFile(wheel) as archive:
             if not any(name.startswith('legophys/_native') and _checksum(archive.read(name)) == checksum for name in archive.namelist()):
                 continue
@@ -489,7 +490,7 @@ class Demonstration:
     def set_down(self, lower, heading, wait=.05):
         """Bring the held piece down onto the table with ``lower(stop)``, let go of it after ``wait`` seconds, and go home. The hand is turned to ``heading``."""
         arm, recorder = self.arm, self.recorder
-        on_table = lambda: any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
+        on_table = lambda: self.points()[:, 2].min() - TABLE_Z < NEAR_TABLE and any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
         self.phase('place')
         if lower(on_table):
             recorder.request = np.r_[np.asarray(self.world.joints())[:5], CLOSED]
