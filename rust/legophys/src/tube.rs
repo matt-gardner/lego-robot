@@ -214,6 +214,19 @@ thread_local! {
     /// The real-time step's searches (pile/fast_contacts.rs): micrometres are enough.
     pub(crate) static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// Whether some direction proves that `other` is farther than `margin` from the cylinder. parry's query answers "none" also
+/// where it fails, now and then for a tube that just touches the table; only with this proof does "none" mean apart.
+pub(crate) fn surely_apart(pose: &Isometry3<f32>, cylinder: &dyn SupportMap, other: &dyn SupportMap, margin: f32) -> bool {
+    let turn = pose.rotation.to_rotation_matrix();
+    let axes = [Vector3::y(), turn * Vector3::x(), turn * Vector3::y(), turn * Vector3::z()];
+    let beyond = |d: Vector3<f32>| {
+        let near = pose * other.local_support_point(&pose.inverse_transform_vector(&-d));
+        d.dot(&near.coords) - d.dot(&cylinder.local_support_point(&d).coords) > margin
+    };
+    let between = (pose * other.local_support_point(&pose.inverse_transform_vector(&-pose.translation.vector))).coords;
+    axes.iter().any(|a| beyond(*a) || beyond(-a)) || [between, Vector3::new(between.x, 0., between.z)].iter().any(|d| d.norm() > 1e-6 && beyond(d.normalize()))
+}
 thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 // `tilted` runs the global branch-and-bound only for a cylinder partner (a stud
 // entering the bore, where narrow wall basins hide between coarse caps);
@@ -1171,7 +1184,7 @@ impl Tube {
             // The tube is part of its solid cylinder: no contact there is none here, and a point there on material of
             // the tube is the tube's own. Deep ones are left to the search, the partner may be inside the bore.
             match contact_support_map_support_map(pose, &self.outer, other, prediction) {
-                None => return None,
+                None if surely_apart(pose, &self.outer, other, prediction) => return None,
                 Some(c) if self.shows(&c.point1, c.dist) => return Some(c),
                 _ => {}
             }
@@ -1893,7 +1906,7 @@ impl Tube {
         if QUICK.with(|q| q.get()) {
             // As in `tilted`.
             match contact_support_map_support_map(pose, &self.outer, &other.outer, prediction) {
-                None => return Vec::new(),
+                None if surely_apart(pose, &self.outer, &other.outer, prediction) => return Vec::new(),
                 Some(c) if self.shows(&c.point1, c.dist) && other.shows(&c.point2, c.dist) => {
                     best = Some(c);
                     passes = 0..0;
@@ -2075,6 +2088,20 @@ fn tilted_bore_and_outer_contacts() {
         let outer = tube.tilted(&pose, shape, 0.).unwrap();
         assert!(outer.normal1.x > 0.9 && outer.dist < -0.05, "{outer:?}");
     }
+}
+
+#[test]
+fn a_tube_that_just_touches_the_table_is_never_said_to_be_apart() {
+    QUICK.with(|q| q.set(true));
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    let table = rapier3d::parry::shape::Cuboid::new(Vector3::new(400., 400., 10.));
+    // The table's pose in the tube's frame in the tick in which a falling 7452 lost this contact and sank 0.7 mm.
+    let turn = rapier3d::na::UnitQuaternion::new_unchecked(rapier3d::na::Quaternion::new(0.320337f32, 0.35884234, 0.6357691, -0.60366714));
+    let pose = Isometry3::from_parts(Vector3::new(6.552539f32, 11.484451, -10.21748).into(), turn);
+    assert!(contact_support_map_support_map(&pose, &tube.outer, &table, 1.).is_none(), "parry no longer fails here: choose another pose");
+    let found = tube.tilted(&pose, &table, 1.).expect("touching tube missed");
+    assert!((found.dist + 0.0164).abs() < 2e-3, "{}", found.dist);
+    QUICK.with(|q| q.set(false));
 }
 
 #[test]

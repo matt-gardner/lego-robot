@@ -522,6 +522,8 @@ impl Seen {
         let turn = rel.rotation.to_rotation_matrix().into_inner();
         let mut old = std::mem::take(&mut self.leaves);
         let mut anew: Vec<ContactManifold<(), V>> = Vec::new();
+        // What lies on a face of the table: calculated, not searched.
+        let mut laid: Vec<ContactManifold<(), V>> = Vec::new();
         let mut limits: Vec<((u32, u32), f32)> = Vec::new();
         for &(i, _) in &ours {
             let x = &la.all[i as usize];
@@ -558,6 +560,10 @@ impl Seen {
                 m.subshape_pos1 = la.compound.then_some(x.pos);
                 m.subshape_pos2 = lb.compound.then_some(y.pos);
                 limits.push(((i, j), 0.02 - d));
+                if a == 0 && nb.end_clips(j).is_empty() && on_face(crate::collision::leaf(first, i).unwrap(), crate::collision::leaf(second, j).unwrap(), &x.pos.inv_mul(&(rel * y.pos)), &x.pos.inverse_transform_point(&centre), prediction, &mut m) {
+                    laid.push(m);
+                    continue;
+                }
                 anew.push(m);
             }
         }
@@ -586,27 +592,7 @@ impl Seen {
         crate::face_normal::correct_poly(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew);
         crate::face_clip::refine(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew, &[]);
         crate::seam::fix(first.as_ref(), second.as_ref(), &rel, &mut anew);
-        // On the table every corner of a hull or box that is near its face counts. The search gives a single point where a
-        // large plate lies a little deep: its ends then sink in turn and it never comes to rest.
-        for m in anew.iter_mut().filter(|m| a == 0 && !m.points.is_empty() && nb.get(&m.subshape2).is_none() && nb.end_clips(m.subshape2).is_empty()) {
-            let (one, two) = (crate::collision::leaf(first, m.subshape1).unwrap(), crate::collision::leaf(second, m.subshape2).unwrap());
-            let Some(half) = one.as_cuboid().map(|c| c.half_extents) else { continue };
-            let k = m.local_n1.iamax();
-            let side = m.local_n1[k].signum();
-            let corners: Vec<Point3<f32>> = if let Some(h) = two.as_convex_polyhedron() { h.points().to_vec() } else if let Some(c) = two.as_cuboid() {
-                (0..8).map(|i| Point3::from(c.half_extents.zip_map(&Vector3::new(i & 1, i >> 1 & 1, i >> 2 & 1), |h, s| if s == 0 { h } else { -h }))).collect()
-            } else { continue };
-            let local = m.subshape_pos1.unwrap_or_default().inv_mul(&(rel * m.subshape_pos2.unwrap_or_default()));
-            let near: Vec<_> = corners.iter().map(|p| (local * p, p)).map(|(at, p)| (side * at[k] - half[k], at, p)).filter(|x| x.0 <= prediction).collect();
-            // Beyond the face's sides, or not facing it squarely, the search's answer stands.
-            if m.local_n1[k].abs() < PLANE as f32 || near.is_empty() || near.iter().any(|(_, at, _)| (0..3).any(|j| j != k && at[j].abs() > half[j])) {
-                continue;
-            }
-            let none = rapier3d::parry::shape::PackedFeatureId::UNKNOWN;
-            m.local_n1 = Vector3::ith(k, side);
-            m.local_n2 = local.inverse_transform_vector(&-m.local_n1);
-            m.points = near.iter().map(|&(gap, mut at, p)| { at[k] = side * half[k]; rapier3d::parry::query::TrackedContact::new(at, *p, none, none, gap) }).collect();
-        }
+        anew.append(&mut laid);
         // The box and hull search now and then answers with a far side of a shape, or with a point of neither. No two
         // sub-shapes can overlap by more than their boxes do; the one-shot query decides instead then. Where that fails too,
         // nothing is known: these are asked again in the next tick, not remembered as apart.
@@ -667,6 +653,51 @@ impl Seen {
         part(4, watch() - c4);
         part(7, self.leaves.len() as f64);
     }
+}
+
+/// The contact of a sub-shape (`local`: its pose in the box's frame, `centre`: its middle there) that lies over a face of a box:
+/// every corner near the face, and of a cylinder or tube its lowest points and those a quarter turn on at both rims. False where
+/// it reaches over the face's sides or has its middle inside: then it must be searched. A search against the table, 80 cm wide,
+/// is wrong by 0.02 to 0.1 mm in one of 150 poses of a small tube, and may see nothing; one point under a large plate lets it rock.
+fn on_face(face: &SharedShape, shape: &SharedShape, local: &Isometry3<f32>, centre: &Point3<f32>, prediction: f32, m: &mut ContactManifold<(), V>) -> bool {
+    let Some(half) = face.as_cuboid().map(|c| c.half_extents) else { return false };
+    let k = (centre.coords.abs() - half).imax();
+    let side = centre[k].signum();
+    if side * centre[k] <= half[k] {
+        return false;
+    }
+    let normal = Vector3::ith(k, side);
+    let away = local.inverse_transform_vector(&-normal);
+    let mut near = Vec::new();
+    let mut inside = true;
+    let mut take = |p: Point3<f32>| {
+        let at = local * p;
+        let gap = side * at[k] - half[k];
+        if gap <= prediction {
+            inside &= (0..3).all(|j| j == k || at[j].abs() <= half[j]);
+            near.push((gap, at, p));
+        }
+    };
+    if let Some(h) = shape.as_convex_polyhedron() {
+        h.points().iter().copied().for_each(&mut take);
+    } else if let Some(c) = shape.as_cuboid() {
+        (0..8).for_each(|i| take(Point3::from(c.half_extents.zip_map(&Vector3::new(i & 1, i >> 1 & 1, i >> 2 & 1), |h, s| if s == 0 { h } else { -h }))));
+    } else if let Some(c) = shape.as_cylinder() {
+        let down = Unit::try_new(Vector3::new(away.x, 0., away.z), 1e-6).map_or(Vector3::x(), Unit::into_inner) * c.radius;
+        let across = Vector3::y().cross(&down);
+        for h in [-c.half_height, c.half_height] {
+            [down, across, -across, -down].iter().for_each(|r| take(Point3::from(r + Vector3::y() * h)));
+        }
+    } else {
+        return false;
+    }
+    if !inside {
+        return false;
+    }
+    let none = rapier3d::parry::shape::PackedFeatureId::UNKNOWN;
+    (m.local_n1, m.local_n2) = (normal, away);
+    m.points = near.into_iter().map(|(gap, mut at, p)| { at[k] = side * half[k]; rapier3d::parry::query::TrackedContact::new(at, p, none, none, gap) }).collect();
+    true
 }
 
 /// At most four points per plane and eight in all: the deepest, then always the one that widens the support most; last
@@ -738,6 +769,33 @@ fn near_first() -> f64 {
 #[cfg(test)]
 mod choice_tests {
     use super::*;
+
+    #[test]
+    fn what_lies_over_the_table_has_the_gap_it_has() {
+        let table = SharedShape::cuboid(400., 400., 10.);
+        let hull: Vec<_> = (0..8).map(|i| Point3::new(if i & 1 == 0 { 5f32 } else { -5. }, if i & 2 == 0 { 2. } else { -2. }, if i & 4 == 0 { 1. } else { -1. })).collect();
+        let mut seed = 7u32;
+        let mut random = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); (seed >> 8) as f32 / (1u32 << 24) as f32 };
+        for k in 0..30000 {
+            let turn = rapier3d::na::UnitQuaternion::from_euler_angles(random() * 6.28, random() * 6.28, random() * 6.28);
+            let gap = random() * 0.6 - 0.1;
+            let up = turn.inverse() * Vector3::z();
+            let (shape, low) = match k % 3 {
+                0 => (SharedShape::cylinder(0.8, 2.4), 0.8 * up.y.abs() + 2.4 * up.x.hypot(up.z)),
+                1 => (SharedShape::cuboid(5., 2., 1.), up.abs().dot(&Vector3::new(5., 2., 1.))),
+                _ => (SharedShape::convex_hull(&hull).unwrap(), up.abs().dot(&Vector3::new(5., 2., 1.))),
+            };
+            let at = Isometry3::from_parts(Vector3::new(random() * 200. - 100., random() * 200. - 100., 10. + gap + low).into(), turn);
+            let mut m = ContactManifold::with_data(0, 0, ());
+            assert!(on_face(&table, &shape, &at, &(at * Point3::origin()), 1., &mut m));
+            let found = m.points.iter().map(|p| p.dist).fold(f32::INFINITY, f32::min);
+            assert!((found - gap).abs() < 1e-3, "{k}: {found} instead of {gap}");
+        }
+        // Over the edge of the table it must be searched.
+        let mut m = ContactManifold::with_data(0, 0, ());
+        let at = Isometry3::translation(400., 0., 10.9);
+        assert!(!on_face(&table, &SharedShape::cylinder(0.8, 2.4), &at, &(at * Point3::origin()), 3., &mut m));
+    }
 
     #[test]
     fn the_points_of_a_rolling_rod_stay_under_its_axis() {

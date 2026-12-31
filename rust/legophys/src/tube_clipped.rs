@@ -239,9 +239,10 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
         let one:&dyn SupportMap=first.as_ref().map_or(&t.outer as &dyn SupportMap,|s|s);
         let second=match other_tube {None=>None,Some((b,c))=>{let Some(s)=solid(b,c) else {return Vec::new();};s}};
         let two:&dyn SupportMap=second.as_ref().map_or(other,|s|s);
-        let Some(c)=contact_support_map_support_map(pose,one,two,prediction) else {return Vec::new();};
-        let flat=c.normal1.y.abs()>0.999 || clips.iter().any(|p|n(p).dot(&c.normal1.cast::<f64>())>0.999);
-        if !flat && t.shows(&c.point1,c.dist) && other_tube.is_none_or(|(b,_)|b.shows(&c.point2,c.dist)) {return vec![c];}
+        if let Some(c)=contact_support_map_support_map(pose,one,two,prediction) {
+            let flat=c.normal1.y.abs()>0.999 || clips.iter().any(|p|n(p).dot(&c.normal1.cast::<f64>())>0.999);
+            if !flat && t.shows(&c.point1,c.dist) && other_tube.is_none_or(|(b,_)|b.shows(&c.point2,c.dist)) {return vec![c];}
+        } else if surely_apart(pose,one,two,prediction) {return Vec::new();}
     }
     let first_angles=angles(t,clips,pose.translation.vector);
     let second_angles=other_tube.map(|(b,c)|angles(b,c,pose.inverse().translation.vector)).unwrap_or_else(||vec![0.]);
