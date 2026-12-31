@@ -57,7 +57,7 @@ fn settings() -> &'static Settings {
             hold: setting("LEGOPHYS_CONE_HOLD", 0.05),
             steps: setting("LEGOPHYS_SOFT_STEPS", 12.) as usize,
             settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
-            patience: 4,
+            sure: true,
             loose: setting("LEGOPHYS_CONE_LOOSE", 30.),
             missed: setting("LEGOPHYS_CONE_MISSED", 5.),
         },
