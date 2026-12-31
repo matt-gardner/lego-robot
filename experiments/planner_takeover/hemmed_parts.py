@@ -71,7 +71,7 @@ def put_down(doc, row):
         named.append('way over twice the shortest')
     if report.get('carried_along_mm', 0) > 80:
         named.append('another piece carried along')
-    if np.degrees(np.abs(np.diff(told[begin:], axis=0)).max()) / .002 > 180.2:
+    if np.degrees(np.abs(np.diff(told[begin:, :5], axis=0)).max()) / .002 > 180.2:  # The arm's joints; the jaws may open faster.
         named.append('an order over 180 degrees a second')
     return named
 
