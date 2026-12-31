@@ -179,7 +179,7 @@ def study(job):
     except Exception as error:
         rows.append(dict(result=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc()))
     seconds = round(time.process_time() - began, 1)
-    (args.out / 'states' / f"{line['attempt']}.json").write_text(json.dumps(dict(attempt=line['attempt'], pile=line['pile'], target=line['target'], success=line['success'], rows=rows, seen=seen, seconds=seconds), default=float, indent=1))
+    (args.out / 'looked' / f"{line['attempt']}.json").write_text(json.dumps(dict(attempt=line['attempt'], pile=line['pile'], target=line['target'], success=line['success'], rows=rows, seen=seen, seconds=seconds), default=float, indent=1))
     return line['attempt'], 'succeeded' if line['success'] else 'failed', [(row.get('moment'), row['result'][:60]) for row in rows], seconds
 
 
@@ -191,7 +191,7 @@ def main():
     parser.add_argument('--processes', type=int, default=6)
     parser.add_argument('--watch', action='store_true')
     args = parser.parse_args()
-    (args.out / 'states').mkdir(parents=True, exist_ok=True)
+    (args.out / 'looked').mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         if not (args.out / name).is_symlink():
             (args.out / name).symlink_to(Path('../../../data') / name)
@@ -212,7 +212,7 @@ def main():
                     words['not for this'] += 1
                 elif line['success'] and int(hashlib.sha256(key.encode()).hexdigest(), 16) % ONE_IN:
                     words['succeeded, not drawn'] += 1
-                elif not (args.out / 'states' / f'{key}.json').exists():
+                elif not (args.out / 'looked' / f'{key}.json').exists():
                     yield args, line
             if closed or not args.watch:
                 return
