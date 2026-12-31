@@ -158,8 +158,10 @@ impl Problem {
             let closing = if along > 0. { w } else { firm };
             let push = law.keep * along.max(0.) - if s.gap > 0. { closing * s.gap / law.step } else { w * s.gap / (law.step + law.ease) };
             let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
+            // The friction bound follows the last step's load, or the one that an earlier pass of this step has found.
+            let bearing = s.load.unwrap_or(along);
             // Next to nothing counts as nothing: the square of a load that fades from tick to tick would become 0.
-            let bound = if along > 1e-6 { s.mu * along } else { 0. };
+            let bound = if bearing > 1e-6 { s.mu * bearing } else { 0. };
             let x = push - firm * dot(&s.normal, &v);
             let root = (x * x + 4. * (w * path.begin).powi(2)).sqrt();
             let p = 0.5 * (x + root);
