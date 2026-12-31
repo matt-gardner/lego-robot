@@ -31,17 +31,18 @@ import new_starts
 from other_targets import evaluation_piles, reserved_piles
 from planner_takeover import Moment, at_frames, keep_correction
 from so101 import arm_planner as planner
-from so101 import demo_recorder
+from so101 import command_continuation, demo_recorder
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, Demonstration
 from so101.episodes import Slot
 from so101.pile_state import load_pile
 from so101.policy_trial import SETTLE_S, PolicyTrial
 
-NEAREST, FARTHEST = .13, .32
+RADII = ((.05, .13, .15), (.45, .15, .24), (.5, .24, .32))  # Share, metres from the base: Matt puts pieces far away most often.
+MADE_BY = dict(name='planner start')  # No policy brought the arm to its start; the training build wants a name here.
 STARTS = {'after a grasp': .25, 'after a place': .2, 'after a push': .15, 'after a view': .15, 'anywhere free': .25}
 RISES, HIGH = (.03, .06, .10, .15), (.03, .25)  # Metres straight up before looking, the least that will do; and of a free start over what lies below.
-PLACES, POSES, TRIES, STAYS = 12, 60, 4, .003  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles.
+PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 60.  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles; processor's seconds to look for a grasp that fits.
 FEWEST_BIG = 40
 
 
@@ -56,9 +57,9 @@ def posed(arm, q):
 class FreeTrial(PolicyTrial):
     """An episode that begins where the arm stands, with no recording before it."""
 
-    def __init__(self, arm, scene, target, q):
-        self.own_build, self.command, self.goal = True, 'grasp', None
-        self.start(Demonstration(posed(arm, q), scene, 'grasp', target, {}), np.asarray(arm.world.arm_limits(), float))
+    def __init__(self, arm, scene, target, q, command='grasp', goal=None):
+        self.own_build, self.command, self.goal = True, command, goal
+        self.start(Demonstration(posed(arm, q), scene, command, target, {} if goal is None else dict(goal=np.asarray(goal, float))), np.asarray(arm.world.arm_limits(), float))
         self.demo.arm = arm
         recorder = self.demo.recorder
         recorder.request[5] = arm.opened
@@ -72,10 +73,8 @@ class FreeTrial(PolicyTrial):
 class Elsewhere(LadderLook):
     """Rises first where the hand stands too low to look; needs no look where the camera has the piece already."""
 
-    def look_until_seen(self, obstacles):
-        if looking.enough(at := self.now()):
-            self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
-            return
+    def way_to_look(self, obstacles):
+        """``(metres straight up, joints there)`` from where the first look is free. Raises ``NoPlan``."""
         why = None
         arm, joints = self.arm, self.recorder.request.copy()
         for rise in (0., *RISES):
@@ -83,20 +82,35 @@ class Elsewhere(LadderLook):
             if up is None:
                 continue
             first = looking.look_way(arm, up, np.zeros(6), self.told, looking.HIGH, self.trial.limits)
-            steps = np.linspace(joints, up, 8)
-            if first is None or not self.free(obstacles, first) or rise and not self.free(obstacles, steps, True):
+            if first is None or not self.free(obstacles, first) or rise and not self.free(obstacles, np.linspace(joints, up, 8), True):
                 why = planner.NoPlan('look 1: way not free')
                 continue
-            if rise:
-                self.story['rises_mm'] = rise * 1e3
-                for order in grasping.smooth_way([joints, up], np.zeros(6), [max(.4, 1.5 * math.sqrt(rise / .05) / 2)]):
-                    self.recorder.request, frames = np.clip(order, self.trial.limits[:, 0], self.trial.limits[:, 1]), len(self.recorder.observations)
-                    self.recorder.tick()
-                    if len(self.recorder.observations) > frames and looking.enough(at := self.now()):
-                        self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
-                        return
-            return super().look_until_seen(obstacles)
+            return rise, up
         raise why or planner.NoPlan('look 1: out of reach')
+
+    def look_until_seen(self, obstacles):
+        if looking.enough(at := self.now()):
+            self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
+            return
+        joints = self.recorder.request.copy()
+        rise, up = self.way_to_look(obstacles)
+        if rise:
+            self.story['rises_mm'] = rise * 1e3
+            for order in grasping.smooth_way([joints, up], np.zeros(6), [max(.4, 1.5 * math.sqrt(rise / .05) / 2)]):
+                self.recorder.request, frames = np.clip(order, self.trial.limits[:, 0], self.trial.limits[:, 1]), len(self.recorder.observations)
+                self.recorder.tick()
+                if len(self.recorder.observations) > frames and looking.enough(at := self.now()):
+                    self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
+                    return
+        super().look_until_seen(obstacles)
+
+
+class ElsewherePlace(Elsewhere, command_continuation.Place):
+    """The same, and then on to the goal: only grasps with which it can be reached, and put down with a slanted hand where an upright one does not get to."""
+
+
+def drawn_radius(rng):
+    return float(rng.uniform(*RADII[int(rng.choice(len(RADII), p=[share for share, *_ in RADII]))][1:]))
 
 
 def under_foot(points):
@@ -131,12 +145,16 @@ def start_pose(arm, scene, kind, ends, target, rng):
 
 def fits(look):
     """The first step of the ladder with a grasp and a way to it in the recordings' manner, or None. Geometry only, to spare hopeless tries."""
+    began = time.process_time()
     for level in LADDER:
         with loosened(look, **{key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}):
             obstacles = grasping.Obstacles(look.demo.scene, look.demo.target)
             seed, options = grasping.recorded_grasps(look.arm, look.demo.scene, look.demo.target, look.toward)
-            if any(grasping.fit(look.arm, obstacles, option, seed, as_recorded=True) for option in options):
-                return level
+            for option in options:
+                if look.fit(obstacles, option, seed, as_recorded=True):
+                    return level
+                if time.process_time() - began > FIT_S:
+                    return None
     return None
 
 
@@ -150,7 +168,10 @@ def study(job):
         names = args.big if big else args.small
         name = names[(number // 2) % len(names)]
         pile, kind = load_pile(args.data / 'piles' / name), str(rng.choice(list(STARTS), p=list(STARTS.values())))
-        radius = float(rng.uniform(NEAREST, FARTHEST))
+        radius = drawn_radius(rng)
+        if args.command == 'place':
+            arm.slanted = True
+            row['goal_radius_m'] = goal_radius = drawn_radius(rng)
         row.update(pile=name, pieces=len(pile.poses), start=kind, radius_m=radius)
         for _ in range(PLACES):
             if time.process_time() - began > 600:
@@ -164,11 +185,18 @@ def study(job):
             if any(under_foot(cloud) for cloud in scene.clouds):
                 row['refused'].append('pieces under the foot')
                 continue
+            goal = None
+            if args.command == 'place':
+                goals = command_continuation.places_free(scene, target, 'place', rng, 1, away=(goal_radius - .005, goal_radius + .005))
+                if not goals:
+                    row['refused'].append('no room for a goal')
+                    continue
+                goal = goals[0]
             q = start_pose(arm, scene, kind, args.ends, target, rng)
             if q is None:
                 row['refused'].append('no free start')
                 continue
-            trial = FreeTrial(arm, scene, target, q)
+            trial = FreeTrial(arm, scene, target, q, args.command, goal)
             now, first = np.asarray(trial.demo.world.poses(), float), np.asarray(scene.poses, float)
             if np.linalg.norm(now[:, :3] - first[:, :3], axis=1).max() > STAYS:
                 row['refused'].append('the pile moves without its walls or under the arm')
@@ -176,13 +204,20 @@ def study(job):
             if trial.demo.recorder.touched_piece or grasping.arm_touches(trial.demo.world):
                 row['refused'].append('the arm touches a piece')
                 continue
-            look = grasping.Continuation(trial, arm.site(trial.demo.world.joints()))
+            eye = Elsewhere(trial, looking.told_point(f'{name}-elsewhere{args.seed}-{number:05d}', scene, target)[0], looking.Eye(arm, trial.demo.scene, target))
+            if not looking.enough(eye.now()):
+                try:
+                    eye.way_to_look(grasping.Obstacles(trial.demo.scene, target))
+                except planner.NoPlan as error:
+                    row['refused'].append(str(error))
+                    continue
+            look = (command_continuation.Place if goal else grasping.Continuation)(trial, arm.site(trial.demo.world.joints()))
             look.look()
             level = fits(look)
             if level is None:
                 row['refused'].append('no grasp fits')
                 continue
-            row.update(target=target, azimuth_rad=azimuth, turn_rad=turn, joints=q.tolist(), hand_mm=(arm.site(q)[:3] * 1e3).round().tolist())
+            row.update(target=target, goal=goal, azimuth_rad=azimuth, turn_rad=turn, joints=q.tolist(), hand_mm=(arm.site(q)[:3] * 1e3).round().tolist())
             break
         else:
             row['result'] = 'no place found'
@@ -195,20 +230,27 @@ def study(job):
         for _ in range(TRIES):
             trial = slot.begin(moment)
             told, off = looking.told_point(label, trial.demo.scene, target)
-            going = Elsewhere(trial, told, looking.Eye(arm, trial.demo.scene, target))
-            demo_recorder.ATTEMPT_LIMIT = TRY_S
+            going = (ElsewherePlace if goal else Elsewhere)(trial, told, looking.Eye(arm, trial.demo.scene, target))
+            demo_recorder.ATTEMPT_LIMIT = 2 * TRY_S if goal else TRY_S
             report = going.run('as recorded', skip)
             report.update(kind='look twice' if len(going.story['looks']) > 1 else 'look first', look=going.story, told_off_mm=off, hemmed=going.level)
             line = dict(level=going.level, why=report['why'], success=report['success'])
             row['tries'].append(line)
-            if report.get('no_plan'):
+            if report.get('no_plan') and not (goal and report.get('grasp') is not None):  # A place that finds no way to its goal with the piece in hand may do with another grasp.
                 break
+            if report.get('no_plan'):
+                skip.append((np.asarray(report['grasp'], float), json.dumps(going.level)))
+                continue
             end, way = shifts(going)
             line['shift_mm'] = report['shift_mm'] = dict(largest=end[:5].round(1).tolist(), median=round(float(np.median(end)), 2), moved=int((end > MOVED * 1e3).sum()), on_the_way=round(float(way[0]), 1)) if len(end) else dict(largest=[0.], median=0., moved=0, on_the_way=0.)
             if report['success'] and (report['shift_mm']['largest'][0] > FAR or report['shift_mm']['moved'] > MANY):
                 line['why'] = 'moves the others too much'
             elif report['success']:
                 orders, channels = at_frames(going.recorder.requested, tick - 1, 50), going.recorder.channels()
+                if goal:
+                    report.update(held=None, lean_deg=math.degrees(trial.demo.lean))
+                    kept = report
+                    break
                 demo_recorder.ATTEMPT_LIMIT = 4 * TRY_S
                 line['held'] = report['held'] = held_longer(going)
                 if 'error' not in line['held'] and line['held']['pressed'] and line['held']['slides_mm'] <= 2.:
@@ -219,9 +261,9 @@ def study(job):
         row['result'] = 'works' if kept else row['tries'][-1]['why']
         if kept:
             placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=0)
-            doc = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), command=dict(phrase='grasp', target_index=target, goal_xy=None), static_boxes=[], placement=placement)
-            row['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=None), types.SimpleNamespace(doc=doc),
-                                               dict(decision=0, tick=tick, tries=[kept], kind=kept['kind']), going, orders, tick, target,
+            doc = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), command=dict(phrase=args.command, target_index=target, goal_xy=goal), static_boxes=[], placement=placement)
+            row['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=MADE_BY), types.SimpleNamespace(doc=doc),
+                                               dict(decision=0, tick=tick, tries=[kept], kind=kept['kind']), going, orders, tick, None if goal else target,
                                                dict(state_repeats=True, policy_plan_rad=None, attempt=label, source_state='free start', made=f'elsewhere, {kind}', same_state=dict(id=label),
                                                     hemmed=dict(limits=going.level, firm=False, shift_mm=kept['shift_mm'], held=kept['held']), elsewhere=dict(start=kind, joints=q.tolist(), radius_m=radius, walls=len(pile.static_boxes)))))
     except Exception as error:
@@ -237,6 +279,7 @@ def main():
     parser.add_argument('--ends', type=Path, required=True)
     parser.add_argument('--not-piles', type=Path, nargs='+', required=True)
     parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--command', choices=('grasp', 'place'), default='grasp', help='places need another OUT and seed than the grasps')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=1200)
     args = parser.parse_args()
