@@ -46,6 +46,7 @@ from turned_near_piece import fitting_as_asked as fitting
 
 turning = side.turning
 NEAR, STAYS, FITS, AIMS, APART, ONE_IN, MOST, EMPTIES = .04, (.004, 6.), (.006, 12.), (.010, 15.), 1., 5, 4, 3
+PIXELS = 200  # Of the ordered piece in the picture: with fewer it counts as not in view.
 DATA = Path('/mnt/data/lego-planner-takeover')
 AFTER = False  # Set by --after in every process: the decisions right after empty closings, at most two a play.
 
@@ -171,7 +172,7 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     away, turn = apart(hand, fits)
     row.update(off=dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1), away_mm=round(away * 1e3, 1), turn_deg=round(turn, 1)),
                pixels=int(pixels), inside=round(share, 2), near_switch=switches(arm, start, fits))
-    if pixels < 200:
+    if pixels < PIXELS:
         return dict(row, result='piece not in view')
     moment, slot, tries, going = Moment(trial), Slot(), [], None
     demo_recorder.ATTEMPT_LIMIT, place = (180., True) if line['command'] == 'place' else (90., False)

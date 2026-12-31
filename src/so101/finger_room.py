@@ -98,6 +98,8 @@ def room(arm, options, own, points, steps=(40, 8, 2)):
     free, hit, at_contact = np.ones(len(options), bool), np.zeros(len(options), np.int64), np.full(len(options), FIXED)
     angle = np.zeros(len(options), int)
     for number, step in enumerate(steps):
+        if not free.any():
+            break
         some = points[::step]
         for left in np.array_split(np.flatnonzero(free), int(free.sum() * len(some) / 3e5) + 1):  # Not too much memory at once.
             hit[left] |= theirs.bits(theirs.sure, theirs.places(beside[left], turns[left], some))
