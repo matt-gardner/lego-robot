@@ -189,24 +189,30 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     return dict(row, result='works', kind=last['kind'], saved=saved)
 
 
+def opened(folder, line):
+    """``(arm, recording, motion, decisions)`` of one play."""
+    arm = new_starts.begin(DATA / 'data')
+    recording = load_trajectory(DATA / line.get('recordings', 'data') / 'trajectories' / line['trajectory'], piles=DATA / 'data/piles', robots=DATA / 'data/robot')
+    if line['command'] == 'place':  # With its goal, as recorded.
+        arm.slanted = True
+        if recording.command['phrase'] != 'place' or recording.command['target_index'] != line['target']:
+            raise ValueError('another piece or command than the recording asks for')
+    else:
+        recording.command = dict(phrase='grasp', target_index=line['target'], goal_xy=None)
+    with np.load(folder / 'motion' / f"{line['attempt']}.npz") as file:
+        motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s')}
+    with np.load(folder / 'decisions' / f"{line['attempt']}.npz") as file:
+        taken = {key: file[key] for key in ('time_s', 'plan_rad')}
+    return arm, recording, motion, taken
+
+
 def study(job):
     global AFTER
     args, line = job
     AFTER = args.after
     began, rows, seen, folder = time.process_time(), [], [], args.attempts
     try:
-        arm = new_starts.begin(DATA / 'data')
-        recording = load_trajectory(DATA / line.get('recordings', 'data') / 'trajectories' / line['trajectory'], piles=DATA / 'data/piles', robots=DATA / 'data/robot')
-        if line['command'] == 'place':  # With its goal, as recorded.
-            arm.slanted = True
-            if recording.command['phrase'] != 'place' or recording.command['target_index'] != line['target']:
-                raise ValueError('another piece or command than the recording asks for')
-        else:
-            recording.command = dict(phrase='grasp', target_index=line['target'], goal_xy=None)
-        with np.load(folder / 'motion' / f"{line['attempt']}.npz") as file:
-            motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s')}
-        with np.load(folder / 'decisions' / f"{line['attempt']}.npz") as file:
-            taken = {key: file[key] for key in ('time_s', 'plan_rad')}
+        arm, recording, motion, taken = opened(folder, line)
         chosen, seen = look(arm, line, recording, motion, taken)
         for k, name, fits in chosen:
             rows.append(answer(args, arm, folder, line, recording, motion, taken, k, name, fits) if fits else dict(decision=k, moment=name, result='no grasp fits'))
