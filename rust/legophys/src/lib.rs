@@ -7,7 +7,7 @@ mod cold_static;
 mod depen;
 mod fast_rows;
 mod newton;
-mod inner;
+
 mod cone;
 mod soft;
 mod spin_predict;
@@ -349,9 +349,14 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
     solve_with(b, contacts, limit, tolerance, true, |_, _| 0.)
 }
 
-/// LEGOPHYS_REALTIME=1: one implicit step per tick with slightly soft contacts (pile/realtime.rs).
+/// One implicit step per tick with slightly soft contacts (pile/realtime.rs). LEGOPHYS_REALTIME=0 takes the older step.
+/// The unit tests of the older step run without this one unless they ask for it.
 pub(crate) fn realtime() -> bool {
-    env_flag!("LEGOPHYS_REALTIME")
+    if cfg!(test) {
+        return env_flag!("LEGOPHYS_REALTIME");
+    }
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_REALTIME").map_or(true, |v| v != "0"))
 }
 /// The real-time step solves the joints' dry friction together with the contacts; LEGOPHYS_SOFT_JOINTS=0: before them.
 pub(crate) fn joints_in_solve() -> bool {

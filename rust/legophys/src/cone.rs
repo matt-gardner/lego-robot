@@ -8,14 +8,14 @@
 //!
 //! In each step every contact moves its r and its y as far as their cones allow, so that only the speeds are shared and
 //! no contact holds up another. What is then missing from r - z = W y is part of the next step.
-use crate::inner::{gather, Path, Push};
-use crate::newton::{Six, Symbolic};
-use crate::soft::{cross, dot, times, Cost, Law, Problem, S, T};
+use crate::newton::Symbolic;
+use crate::soft::{cross, dot, gather, times, Cost, Law, Path, Problem, Push, S, T, ZERO};
 use std::time::Instant;
 
-const ZERO: Six = [[0.; 6]; 6];
 /// Friction coefficients below this count as this: the cone must have an inside.
 const LEAST_MU: f64 = 1e-3;
+/// Overlap (mm) from which on a contact's remembered load fades.
+const DEEP: f64 = 0.3;
 
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -163,7 +163,8 @@ impl Point {
 }
 
 impl Problem {
-    pub fn cone(&mut self, law: &Law, path: &Path, u: &mut [S], order: &Symbolic, limit: usize, settled: f64) -> Cost {
+    /// Improve the speeds `u`, and leave in every spot the impulse that they contain.
+    pub fn solve(&mut self, law: &Law, path: &Path, u: &mut [S], order: &Symbolic) -> Cost {
         let (n, w) = (self.mass.len(), law.weight);
         let arm = n - 1;
         let clock = Instant::now();
@@ -179,7 +180,10 @@ impl Problem {
             // A load that is remembered yields to a hair's gap as slowly as it grows from overlap: at the full pace the
             // load of a piece on few points jumps between them in every step, and it never comes to rest.
             let pace = if s.gap > 0. && !(along > 0. && s.gap < law.hair) { law.step } else { law.step + law.ease };
-            let push = law.keep * along.max(0.) - if s.gap > 0. { closing } else { w } * s.gap / pace;
+            // Where bodies stand deep in each other, contacts may push against one another without end: there the spring
+            // alone has to do, and what is remembered fades.
+            let kept = along.max(0.) * (1. - (-s.gap - DEEP).max(0.) / DEEP).max(0.5);
+            let push = kept - if s.gap > 0. { closing } else { w } * s.gap / pace;
             let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
             let mut c = Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() };
             c.begin(w * speed);
@@ -191,8 +195,8 @@ impl Problem {
         // start of the step throughout: that problem is convex, and steps lead to its answer. A piece that begins to
         // slide in just this step may lift a little.
         let (first, begun) = (points.clone(), u.to_vec());
-        let mut follow = law.follow > 0;
-        for _ in 0..path.patience * limit {
+        let mut follow = true;
+        for _ in 0..path.patience * path.steps {
             cost.steps += 1;
             let began = Instant::now();
             points.iter_mut().for_each(|c| c.prepare(w * speed * speed));
@@ -233,16 +237,17 @@ impl Problem {
                     c.given = std::array::from_fn(|k| p * c.n[k] + f[k]);
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     c.advance(p, &f, path.hold);
-                    if follow && cost.steps <= law.follow {
-                        c.follow(path.rub);
+                    if follow {
+                        c.follow(path.share);
                     }
                 }
             }
             cost.change = largest.sqrt();
-            if cost.change < settled && last || cost.steps >= limit && cost.change < path.loose && (follow || cost.steps >= limit + limit / 2) {
+            let enough = if follow { path.steps } else { path.steps + path.steps / 2 };
+            if cost.change < path.settled && last || cost.steps >= enough && cost.change < path.loose {
                 break;
             }
-            if follow && cost.steps >= limit && path.patience > 1 {
+            if follow && cost.steps >= path.steps && path.patience > 1 {
                 follow = false;
                 points.copy_from_slice(&first);
                 u.copy_from_slice(&begun);

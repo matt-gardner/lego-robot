@@ -2612,8 +2612,9 @@ pub(crate) fn advance_scene_cc1(
     }
     // Arm worlds: the redo must also start from the arm's pre-step state (prepare/integrate mutate it).
     let mut robot = robot;
-    if let Some((r, t)) = robot.as_mut().filter(|_| crate::realtime() && unified_arm) {
-        return realtime::tick(geometry, poses, bodies, dt, gravity, r, *t);
+    if crate::realtime() && (robot.is_none() || unified_arm) {
+        let (r, t) = robot.map_or((None, 0.), |(r, t)| (Some(r), t));
+        return realtime::tick(geometry, poses, bodies, dt, gravity, r, t);
     }
     let p0 = poses.to_vec();
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();

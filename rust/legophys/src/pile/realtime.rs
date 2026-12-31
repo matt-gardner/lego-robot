@@ -1,9 +1,10 @@
-//! The real-time step (LEGOPHYS_REALTIME=1): one implicit step per tick for the pile and the arm together, from one
-//! contact search (fast_contacts.rs) and one solve with slightly soft contacts (src/soft.rs).
+//! The real-time step: one implicit step per tick for the pile and the arm together, from one contact search
+//! (fast_contacts.rs) and one solve with slightly soft contacts (src/soft.rs, src/cone.rs). LEGOPHYS_REALTIME=0 takes the
+//! older step with its substeps instead.
 use super::*;
 use crate::fast_touch::Touch;
 use crate::newton::{Six, FIXED};
-use crate::soft::{Law, Pair as Couple, Problem, Spot};
+use crate::soft::{Law, Pair as Couple, Path, Problem, Spot};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -12,19 +13,10 @@ struct Settings {
     stiffness: f64,
     ease: f64,
     hair: f64,
-    keep: f64,
     /// Damping of the arm's contacts with pieces, N s/m, and of those with nothing light between: with the table and
     /// with itself.
     damp: f64,
     firm_damp: f64,
-    memory: usize,
-    /// How often a tick is solved, each time with friction bound by the load found before.
-    loads: usize,
-    sweeps: usize,
-    steps: usize,
-    settled: f64,
-    round: f64,
-    shrink: f64,
     /// Ticks per line of the log; 0: none.
     log: usize,
     /// Print the contacts of this body in every tick; 0: of none.
@@ -32,18 +24,11 @@ struct Settings {
     dump: Option<String>,
     /// Write only problems whose last step still changed a speed by more than this, mm/s; 0: every 25th.
     trouble: f64,
-    /// Interior point steps instead of Newton's.
-    inner: bool,
-    /// The same with load and friction in one cone.
-    cone: bool,
     /// Pieces at rest that nothing comes near are left out.
     sleep: bool,
-    /// Its path, and steps in which the slip follows.
-    cone_path: crate::inner::Path,
-    follow: usize,
-    /// Change of speed (mm/s) in the last tick from which on the solver starts with loose bounds; 0: always.
+    /// Change of speed (mm/s) in the last tick from which on the solver starts as far out as it can; 0: always.
     calm: f64,
-    path: crate::inner::Path,
+    path: Path,
 }
 
 fn settings() -> &'static Settings {
@@ -53,42 +38,24 @@ fn settings() -> &'static Settings {
         stiffness: setting("LEGOPHYS_SOFT_K", 3e4),
         ease: setting("LEGOPHYS_SOFT_EASE", 0.02),
         hair: setting("LEGOPHYS_SOFT_HAIR", 0.01),
-        sweeps: setting("LEGOPHYS_SOFT_SWEEPS", 0.) as usize,
-        memory: setting("LEGOPHYS_SOFT_MEMORY", 0.) as usize,
-        loads: setting("LEGOPHYS_SOFT_LOADS", 1.) as usize,
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
-        keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
-        steps: setting("LEGOPHYS_SOFT_STEPS", 12.) as usize,
-        settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
-        round: setting("LEGOPHYS_SOFT_ROUND", 0.),
-        shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
         watch: setting("LEGOPHYS_SOFT_WATCH", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
         trouble: setting("LEGOPHYS_SOFT_TROUBLE", 0.),
-        inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
-        cone: setting("LEGOPHYS_SOFT_CONE", 1.) > 0.,
         sleep: setting("LEGOPHYS_SOFT_SLEEP", 1.) > 0.,
-        cone_path: crate::inner::Path {
+        calm: setting("LEGOPHYS_SOFT_CALM", 20.),
+        path: Path {
             begin: setting("LEGOPHYS_CONE_BEGIN", 10.),
-            rub: setting("LEGOPHYS_CONE_SHARE", 0.5),
-            shrink: setting("LEGOPHYS_CONE_SHRINK", 0.1),
             least: setting("LEGOPHYS_CONE_LEAST", 0.003),
+            shrink: setting("LEGOPHYS_CONE_SHRINK", 0.1),
+            share: setting("LEGOPHYS_CONE_SHARE", 0.5),
             hold: setting("LEGOPHYS_CONE_HOLD", 0.05),
+            steps: setting("LEGOPHYS_SOFT_STEPS", 12.) as usize,
+            settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
             patience: 4,
             loose: setting("LEGOPHYS_CONE_LOOSE", 30.),
-        },
-        follow: setting("LEGOPHYS_CONE_FOLLOW", 1000.) as usize,
-        calm: setting("LEGOPHYS_SOFT_CALM", 20.),
-        path: crate::inner::Path {
-            begin: setting("LEGOPHYS_SOFT_BEGIN", 1.),
-            rub: setting("LEGOPHYS_SOFT_RUB", 10.),
-            shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
-            least: setting("LEGOPHYS_SOFT_LEAST", 0.01),
-            hold: 0.1,
-            patience: 1,
-            loose: 0.,
         },
     })
 }
@@ -219,19 +186,22 @@ fn mass(b: &Body, com: &V) -> Six {
 /// Impulses up to this count as none in reports (0.08 mN over a tick).
 const TRACE: f64 = 0.06;
 
-pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, robot: &mut arm::coupled::Robot, t: f64) -> f32 {
+pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64) -> f32 {
     let o = settings();
     let n = poses.len();
     let clock = busy();
     let t_now = t;
     let mut memory = rest::with_realtime(std::mem::take);
     let Memory { finder, touches, impulses, changed, pull, rest } = &mut memory;
-    let frames = robot.frames();
-    let links = fast_contacts::Links { shapes: robot.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| robot.link_friction(i)) };
+    let frames = robot.as_ref().map_or([Isometry3::identity(); 6], |r| r.frames());
+    let links = match &robot {
+        Some(r) => fast_contacts::Links { shapes: r.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| r.link_friction(i)) },
+        None => fast_contacts::Links { shapes: &[], poses: &[], friction: [0.; 6] },
+    };
     static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     let bound = *BOUND.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_BOUND").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1));
     let finder_before = finder.as_ref().map_or(0, |f| f.bodies());
-    if finder_before != n + 6 {
+    if finder_before != n + links.shapes.len() {
         // The arm's links are numbered after the pieces: with other pieces the old numbers mean nothing.
         impulses.clear();
     }
@@ -244,9 +214,14 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     for b in (0..n).filter(|&b| asleep[b]) {
         (bodies[b].velocity, bodies[b].spin) = (V::zeros(), V::zeros());
     }
-    let (before, _, _) = robot.direct();
-    robot.prepare(t, dt, poses, bodies, geometry);
-    let (free, inverse, _) = robot.direct();
+    // Without an arm its place in the equations is taken by joints that nothing moves.
+    let (mut before, mut free, mut joints) = (arm::dynamics::Q::zeros(), arm::dynamics::Q::zeros(), rapier3d::na::Matrix6::identity());
+    if let Some(robot) = &mut robot {
+        before = robot.direct().0;
+        robot.prepare(t, dt, poses, bodies, geometry);
+        let (speeds, inverse, _) = robot.direct();
+        (free, joints) = (speeds, inverse.try_inverse().expect("the arm's mass matrix"));
+    }
     let armed = busy();
 
     let mut node = vec![FIXED; n];
@@ -264,7 +239,6 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         u.push(at_origin(&x.velocity, &x.spin, &com[b]));
         p.free.push(at_origin(&(x.velocity + gravity * dt), &x.spin, &com[b]));
     }
-    let joints = inverse.try_inverse().expect("the arm's mass matrix");
     p.mass.push(std::array::from_fn(|i| std::array::from_fn(|j| joints[(i, j)])));
     p.free.push(free.into());
     u.push(before.into());
@@ -294,7 +268,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
                 let at = known.iter().position(|k| k.0 == s.id);
                 fresh.push(at.is_none());
                 let impulse = at.map_or_else(V::zeros, |i| known.swap_remove(i).1);
-                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3], load: None });
+                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3] });
             }
             p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
         }
@@ -303,7 +277,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
     let mut keys: Vec<([u32; 2], u32)> = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).collect();
     // The arm against itself: both sides move with the joints.
-    let own = robot.self_touches(&frames, finder.as_ref().map_or(&[], |f| f.thin()));
+    let own = robot.as_mut().map_or_else(Vec::new, |r| r.self_touches(&frames, finder.as_ref().map_or(&[], |f| f.thin())));
     for (k, (i, j, normal, gap, point, _)) in own.iter().enumerate() {
         let pair = [(n + i) as u32, (n + j) as u32];
         let first = k == 0 || (own[k - 1].0, own[k - 1].1) != (*i, *j);
@@ -311,7 +285,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             let link: Six = std::array::from_fn(|r| std::array::from_fn(|c| speeds[*j][r][c] - speeds[*i][r][c]));
             p.pairs.push(Couple { nodes: [FIXED, arm], link: Some(Box::new(link)), spots: p.spots.len()..p.spots.len() });
         }
-        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.firm_damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3], load: None });
+        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.firm_damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3] });
         let here = p.pairs.last_mut().unwrap();
         here.spots.end += 1;
         keys.push((pair, here.spots.len() as u32 - 1));
@@ -340,63 +314,33 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         eprintln!("DEEP tick {} pair {:?} gap {:.2} id {} normal {:.2?} arms {:.1?} {:.1?} centres apart {apart:.1} speeds {:.0?}", (t_now / dt).round(), t.pair, deep.0, t.points[i].id, t.normal.as_slice(),
             t.points[i].arms[0].as_slice(), t.points[i].arms[1].as_slice(), t.pair.map(|b| if (b as usize) < n { bodies[b as usize].velocity.norm() } else { 0. }));
     }
-    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, hair: o.hair, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: o.follow, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, hair: o.hair, step: dt };
     let start = u.clone();
     // The less the last tick changed, the nearer to its answer this one starts.
     let near = if o.calm > 0. { (*changed / o.calm).clamp(1e-3, 1.) } else { 1. };
-    let path = crate::inner::Path { begin: (o.path.begin * near).max(o.path.least), rub: o.path.rub * near, ..o.path };
-    let last: Vec<_> = p.spots.iter().map(|s| s.impulse).collect();
-        // Dry friction of the joints within the solve: a joint is held (a drag so strong that it creeps by nothing that
-        // matters) until that takes more than its friction, then its friction is a fixed pull against the motion. Which of
-        // the two follows from the last solve, of this tick or of the one before.
-        let limit = if crate::joints_in_solve() { robot.joint_friction() * dt / (arm::coupled::BRICK_KG * 1e-6) } else { 0. };
-        let (plain, loose) = (joints, joints * rapier3d::na::SVector::<f64, 6>::from(p.free[arm]));
-        let drag: [f64; 6] = std::array::from_fn(|i| 1e3 * plain[(i, i)]);
-        let rig = |p: &mut Problem, pull: &[f64; 6]| {
-            if limit > 0. {
-                let mut m = plain;
-                let mut push = loose;
-                for i in 0..6 {
-                    if pull[i] == 0. { m[(i, i)] += drag[i]; } else { push[i] += pull[i]; }
-                }
-                p.mass[arm] = std::array::from_fn(|i| std::array::from_fn(|j| m[(i, j)]));
-                p.free[arm] = m.cholesky().expect("the arm's mass matrix").solve(&push).into();
-            }
-        };
-        let judge = |pull: &mut [f64; 6], v: &[f64; 6]| {
-            for i in 0..6 {
-                if pull[i] != 0. {
-                    if v[i] * pull[i] > 0. { pull[i] = 0.; }
-                } else if drag[i] * v[i].abs() > limit {
-                    pull[i] = -limit * v[i].signum();
-                }
-            }
-        };
-        rig(&mut p, pull);
-    let started = o.dump.as_ref().map(|_| dump(&p, &u));
-    let cost = if o.cone {
-        let cost = p.cone(&law, &crate::inner::Path { begin: (o.cone_path.begin * near).max(o.cone_path.least), ..o.cone_path }, &mut u, &order, o.steps, o.settled);
-        judge(pull, &u[arm]);
-        cost
-    } else if o.inner {
-        let mut cost = p.inner(&law, &path, &mut u, &order, o.steps, o.settled);
-        judge(pull, &u[arm]);
-        for _ in 1..o.loads {
-            rig(&mut p, pull);
-            // Again with friction bound by the load just found: where finger, piece and table jam, load and friction
-            // carry each other, which the last tick's load knows nothing of.
-            for (s, last) in p.spots.iter_mut().zip(&last) {
-                s.load = Some(crate::soft::dot(&s.normal, &s.kept).max(0.));
-                s.impulse = *last;
-            }
-            let more = p.inner(&law, &path, &mut u, &order, o.steps, o.settled);
-            judge(pull, &u[arm]);
-            cost = crate::soft::Cost { steps: cost.steps + more.steps, assembly: cost.assembly + more.assembly, factor: cost.factor + more.factor, rest: cost.rest + more.rest, ..more };
+    let path = Path { begin: (o.path.begin * near).max(o.path.least), ..o.path };
+    // Dry friction of the joints within the solve: a joint is held (a drag so strong that it creeps by nothing that
+    // matters) until that takes more than its friction, then its friction is a fixed pull against the motion. Which of
+    // the two follows from the last tick.
+    let limit = if crate::joints_in_solve() { robot.as_ref().map_or(0., |r| r.joint_friction()) * dt / (arm::coupled::BRICK_KG * 1e-6) } else { 0. };
+    let drag: [f64; 6] = std::array::from_fn(|i| 1e3 * joints[(i, i)]);
+    if limit > 0. {
+        let (mut m, mut push) = (joints, joints * rapier3d::na::SVector::<f64, 6>::from(p.free[arm]));
+        for i in 0..6 {
+            if pull[i] == 0. { m[(i, i)] += drag[i]; } else { push[i] += pull[i]; }
         }
-        cost
-    } else {
-        p.solve(&law, &mut u, &order, o.steps, o.settled)
-    };
+        p.mass[arm] = std::array::from_fn(|i| std::array::from_fn(|j| m[(i, j)]));
+        p.free[arm] = m.cholesky().expect("the arm's mass matrix").solve(&push).into();
+    }
+    let started = o.dump.as_ref().map(|_| dump(&p, &u));
+    let cost = p.solve(&law, &path, &mut u, &order);
+    for (i, v) in u[arm].iter().enumerate().filter(|_| limit > 0.) {
+        if pull[i] != 0. {
+            if v * pull[i] > 0. { pull[i] = 0.; }
+        } else if drag[i] * v.abs() > limit {
+            pull[i] = -limit * v.signum();
+        }
+    }
     let changes: Vec<[f64; 6]> = u.iter().zip(&start).map(|(a, b)| std::array::from_fn(|k| a[k] - b[k])).collect();
     *changed = p.point_speeds(&changes).iter().map(|v| v.iter().map(|x| x * x).sum::<f64>()).fold(0., f64::max).sqrt();
     let solved = busy();
@@ -409,7 +353,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
 
     impulses.clear();
     impulses.extend(carried);
-    impulses.extend(keys.into_iter().zip(&p.spots).map(|(id, s)| (id, V::from(if o.inner { s.kept } else { s.impulse }))));
+    impulses.extend(keys.into_iter().zip(&p.spots).map(|(id, s)| (id, V::from(s.kept))));
     // For those who ask what pushed whom. The solver leaves a trace of load on every point that is near.
     let led = crate::impulse_ledger::active();
     if led {
@@ -458,9 +402,11 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         poses[b].rotation = UnitQuaternion::from_scaled_axis(spin * dt) * poses[b].rotation;
         poses[b].translation.vector = middle.coords - poses[b].rotation * centre.coords;
     }
-    robot.take_direct(u[arm].into(), std::iter::empty());
-    robot.integrate(dt, bodies, &[], false);
-    robot.record(&frames, dt, at_arm.into_iter());
+    if let Some(robot) = robot {
+        robot.take_direct(u[arm].into(), std::iter::empty());
+        robot.integrate(dt, bodies, &[], false);
+        robot.record(&frames, dt, at_arm.into_iter());
+    }
     let deepest = p.spots.iter().fold(0f64, |d, s| d.max(-s.gap));
     if o.watch > 0 {
         for (t, c) in touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair.contains(&(o.watch as u32))) {
@@ -473,7 +419,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         let hand: V = touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair[1] as usize >= n).flat_map(|(_, c)| &p.spots[c.spots.clone()]).map(|s| V::from(s.impulse)).sum();
         let newtons = hand.norm() * arm::coupled::BRICK_KG * 1e-3 / dt;
         let done = busy();
-        log(o.log, [cost.steps as f64, cost.searches as f64, p.spots.len() as f64, p.pairs.len() as f64, order.blocks() as f64, cost.change, newtons,
+        log(o.log, [cost.steps as f64, 0., p.spots.len() as f64, p.pairs.len() as f64, order.blocks() as f64, cost.change, newtons,
             searched - clock, armed - searched, built - armed + done - solved, ordered - built, cost.assembly, cost.factor, cost.rest, done - clock], deepest * 1e3);
     }
     rest::with_realtime(|m| *m = memory);
