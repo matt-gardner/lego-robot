@@ -1395,6 +1395,14 @@ fn solve_around(
             let d2 = if inv[2] > 0. { -s2 / inv[2] } else { 0. };
             let tangent = (c.impulse - n * old) + *t1 * d1 + *t2 * d2;
             let radius = if c.bias > 0. { 0. } else { c.friction * load };
+            let tangent = if fast_rows::true_slip() && tangent.norm_squared() > radius * radius {
+                // As in fast_rows.rs: one step for both tangents, so that friction ends up against the slip.
+                let held = c.impulse - n * old;
+                let free = slip - n * n.dot(&slip);
+                held - free / (inv[0].max(inv[2]) + t2.dot(&(k * t1)).abs())
+            } else {
+                tangent
+            };
             let next = n * load
                 + if tangent.norm_squared() > radius * radius {
                     tangent.normalize() * radius
