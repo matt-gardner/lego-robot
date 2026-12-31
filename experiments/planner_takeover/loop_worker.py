@@ -159,7 +159,7 @@ def answer_out(args, arm, folder, line, recording, motion, taken, k):
     off = hand[:3] - chosen[:3]
     row.update(off=dict(beside_mm=round(float(np.linalg.norm(off[:2])) * 1e3, 1), high_mm=round(float(off[2]) * 1e3, 1), roll_deg=round(float(np.degrees(last['grasp_joints'][4] - start[4])), 1)), rose_mm=last.get('rose_mm'))
     label, limits = f'{folder.parent.name}-{attempt}-{k}', trial.limits
-    extra = dict(moment='stands', state_repeats=True, attempt=f'{folder.parent.name}/{attempt}', source_state='attempt', made=f"own {line['command']}, wrong piece", same_state=dict(id=label), play_moment=WRONG, play_success=False,
+    extra = dict(moment='other piece', state_repeats=True, attempt=f'{folder.parent.name}/{attempt}', source_state='attempt', made=f"own {line['command']}, wrong piece", same_state=dict(id=label), play_moment=WRONG, play_success=False,
                  policy=dict(set=folder.parent.name, attempt=attempt, decision=int(k), of=len(taken['time_s']), success=False, start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                  side=dict(id=label, place=WRONG, way='out', off=row['off'], source=line['trajectory'], piece=int(target), own=None, wrong=sorted(touched - {target}), rose_mm=row['rose_mm']), flow='arrived', near_switch=False,
                  hemmed=dict(limits=going.level, firm=False, shift_mm=last['shift_mm'], held=None), right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(float(np.degrees(way)), 1)] for site, quat, way in fits])

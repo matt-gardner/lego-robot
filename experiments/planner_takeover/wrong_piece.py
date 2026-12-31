@@ -226,7 +226,7 @@ def one_pile(job):
             off = hand[:3] - chosen[:3]
             row = dict(about, result='works', pixels=pixels, rose_mm=last.get('rose_mm'), off=dict(beside_mm=round(float(np.linalg.norm(off[:2])) * 1e3, 1), high_mm=round(float(off[2]) * 1e3, 1), roll_deg=round(math.degrees(last['grasp_joints'][4] - start[4]), 1)))
             label = f'{name}-wrong{args.seed}-{len(rows)}'
-            extra = dict(state_repeats=True, policy_plan_rad=None, attempt=label, source_state='wrong piece', made='wrong piece: ' + kind, moment='wrong piece', same_state=dict(id=label), flow='arrived', side=dict(id=label, place=kind, way='out' if out else 'stand', off=row['off'], wrong=int(wrong), lift_mm=about['lift_mm'],
+            extra = dict(state_repeats=True, policy_plan_rad=None, attempt=label, source_state='wrong piece', made='wrong piece: ' + kind, moment='other piece', same_state=dict(id=label), flow='arrived', side=dict(id=label, place=kind, way='out' if out else 'stand', off=row['off'], wrong=int(wrong), lift_mm=about['lift_mm'],
                          rose_mm=row['rose_mm'], piece=int(target), source=f'{name}/none', own=None), hemmed=dict(limits=going.level, firm=False, shift_mm=last['shift_mm'], held=None),
                          right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits])
             row['saved'] = keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=elsewhere.MADE_BY),
