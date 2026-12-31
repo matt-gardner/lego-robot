@@ -12,6 +12,8 @@ struct Settings {
     stiffness: f64,
     ease: f64,
     keep: f64,
+    /// Damping of the arm's contacts, N s/m.
+    damp: f64,
     memory: usize,
     sweeps: usize,
     steps: usize,
@@ -20,6 +22,8 @@ struct Settings {
     shrink: f64,
     /// Ticks per line of the log; 0: none.
     log: usize,
+    /// Print the contacts of this body in every tick; 0: of none.
+    watch: usize,
     dump: Option<String>,
     /// Interior point steps instead of Newton's.
     inner: bool,
@@ -36,12 +40,14 @@ fn settings() -> &'static Settings {
         ease: setting("LEGOPHYS_SOFT_EASE", 0.02),
         sweeps: setting("LEGOPHYS_SOFT_SWEEPS", 0.) as usize,
         memory: setting("LEGOPHYS_SOFT_MEMORY", 0.) as usize,
+        damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         steps: setting("LEGOPHYS_SOFT_STEPS", 8.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
         round: setting("LEGOPHYS_SOFT_ROUND", 0.),
         shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
+        watch: setting("LEGOPHYS_SOFT_WATCH", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
         inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
         calm: setting("LEGOPHYS_SOFT_CALM", 20.),
@@ -130,16 +136,44 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     p.free.push(free.into());
     u.push(before.into());
     let speeds: [Six; 6] = std::array::from_fn(|i| arm::coupled::Robot::link_speed(&frames, i, &origin));
-    for touch in touches.iter() {
-        let [a, b] = touch.pair.map(|b| b as usize);
+    // Last impulses by pair. A point that is new takes over what points that are gone have carried between the same two
+    // bodies in about the same direction: friction is bound by the last load, and a brick that slides fast gets new
+    // points in every tick.
+    let mut last: HashMap<[u32; 2], Vec<(u32, V)>> = HashMap::with_capacity(touches.len());
+    for ((pair, id), x) in impulses.drain() {
+        last.entry(pair).or_default().push((id, x));
+    }
+    let mut first = 0;
+    while first < touches.len() {
+        let pair = touches[first].pair;
+        let end = first + touches[first..].iter().take_while(|t| t.pair == pair).count();
+        let mut known = last.remove(&pair).unwrap_or_default();
+        known.sort_unstable_by_key(|k| k.0);
+        let [a, b] = pair.map(|b| b as usize);
         let link = b.checked_sub(n);
         let nodes = [node[a], if link.is_some() { arm } else { node[b] }];
-        let from = p.spots.len();
-        for s in &touch.points[..touch.count as usize] {
-            let impulse = impulses.get(&(touch.pair, s.id)).copied().unwrap_or_else(V::zeros);
-            p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into() });
+        let begin = p.spots.len();
+        let mut fresh = Vec::new();
+        for touch in &touches[first..end] {
+            let from = p.spots.len();
+            for s in &touch.points[..touch.count as usize] {
+                let at = known.iter().position(|k| k.0 == s.id);
+                fresh.push(at.is_none());
+                let impulse = at.map_or_else(V::zeros, |i| known.swap_remove(i).1);
+                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_some() { o.damp * dt / arm::coupled::BRICK_KG } else { 0. }, kept: [0.; 3] });
+            }
+            p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
         }
-        p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
+        for (_, x) in known {
+            let along = |s: &Spot| V::from(s.normal).dot(&x) > 0.7 * x.norm();
+            let spots = &mut p.spots[begin..];
+            let any = spots.iter().zip(&fresh).any(|(s, &f)| f && along(s));
+            let heirs: Vec<usize> = (0..spots.len()).filter(|&i| along(&spots[i]) && (fresh[i] || !any)).collect();
+            for &i in &heirs {
+                (0..3).for_each(|k| spots[i].impulse[k] += x[k] / heirs.len() as f64);
+            }
+        }
+        first = end;
     }
     let built = busy();
     let order = direct::order(arm + 1, p.joined());
@@ -177,7 +211,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
 
     impulses.clear();
     let ids = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id)));
-    impulses.extend(ids.zip(&p.spots).map(|(id, s)| (id, V::from(s.impulse))));
+    impulses.extend(ids.zip(&p.spots).map(|(id, s)| (id, V::from(if o.inner { s.kept } else { s.impulse }))));
     for (k, &b) in members.iter().enumerate() {
         let spin = V::new(u[k][3], u[k][4], u[k][5]);
         let velocity = V::new(u[k][0], u[k][1], u[k][2]) + spin.cross(&com[b]);
@@ -191,6 +225,13 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     robot.take_direct(u[arm].into(), std::iter::empty());
     robot.integrate(dt, bodies, &[], false);
     let deepest = p.spots.iter().fold(0f64, |d, s| d.max(-s.gap));
+    if o.watch > 0 {
+        for (t, c) in touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair.contains(&(o.watch as u32))) {
+            for (s, x) in t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]) {
+                eprintln!("WATCH {} {:?} id {} mu {:.2} gap {:.4} n {:.2?} impulse {:.1?}", (t_now / dt).round(), t.pair, s.id, x.mu, s.gap, x.normal, x.impulse);
+            }
+        }
+    }
     if o.log > 0 {
         let hand: V = touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair[1] as usize >= n).flat_map(|(_, c)| &p.spots[c.spots.clone()]).map(|s| V::from(s.impulse)).sum();
         let newtons = hand.norm() * arm::coupled::BRICK_KG * 1e-3 / dt;
