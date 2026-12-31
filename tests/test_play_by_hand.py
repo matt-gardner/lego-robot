@@ -98,6 +98,22 @@ def test_a_slanted_hand_puts_a_piece_down_flat_where_an_upright_one_does_not_get
     assert abs(there[:, 2].min() - planner.TABLE_Z) < .003 and np.ptp(there[:, 2]) < .012
 
 
+def test_looser_limits_offer_more_grasps_and_only_to_a_shover(table):
+    from so101 import grasp_continuation as grasping, arm_planner as planner
+    from so101.play.table import SHOVES, posed
+
+    arm = posed(table.arm, table.home)
+    scene = planner.Scene(table.parts, np.array(table.state()['bodies']), [])
+    count = lambda: len(grasping.recorded_grasps(arm, scene, 5, arm.site(table.home))[1])
+    before = count()
+    arm.shover = arm.shoving(**SHOVES[-1])
+    assert count() > before
+    arm.shover = None
+    assert count() == before
+    pose = np.array([.2, 0., .02, 1., 0., 0., 0.])
+    assert grasping.failed_before(pose, (), [pose + .001 * (np.arange(7) == 0)]) and not grasping.failed_before(pose, (), [pose + .01 * (np.arange(7) == 0)])
+
+
 def test_a_shoving_arm_reaches_deeper_into_neighbours_and_leaves_the_first_as_it_was(table):
     from scipy.spatial import cKDTree
     from so101 import arm_planner as planner

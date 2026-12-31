@@ -215,6 +215,8 @@ class Camera:
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
     touch, slope, shover = TOUCH, MAX_SIDE_SLOPE, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
+    pitches, twists, width = PITCHES, (0.,), MAX_GRASP_WIDTH  # Of a shover: leans, radians between the jaws' closing way and a piece's sides, both in the order in which they are tried, and widest grasp.
+    avoid = ()  # Grasps, as ``(site, wxyz)`` rows, that failed before.
     slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
 
     def __init__(self, path):
@@ -337,10 +339,14 @@ class Arm:
                 lowest = min(lowest, heights.min() + (MARGIN if kind == 'mesh' else 0.))  # Mesh corners carry the margin.
         return -lowest
 
-    def shoving(self, by):
-        """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside. They may also hold a piece less squarely."""
+    def shoving(self, by, **limits):
+        """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside. They may also hold a piece less squarely.
+
+        ``limits``: other ``pitches``, ``twists`` or ``width``.
+        """
         other = copy.copy(self)
         other.slope = BOLD_SIDE_SLOPE
+        vars(other).update(limits)
         other.touch, other.shapes, other.hands = by, self.collision_shapes(self.robot.doc['description'], by), {}
         return other
 
@@ -493,7 +499,7 @@ def covered(scene, target):
     return count
 
 
-def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE):
+def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE, width=MAX_GRASP_WIDTH):
     """Places along a piece where both pads meet steep sides, nearest its middle first.
 
     ``cloud`` is in the gripper's own upright frame. Only the slice under the
@@ -511,7 +517,7 @@ def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE):
             continue
         side, height = across[near], cloud[near, 2]
         low, high = side.min(), side.max()
-        if high - low > MAX_GRASP_WIDTH:
+        if high - low > width:
             continue
         levels = []
         for z in np.arange(height.max(), height.min() - 1e-9, -.0005):

@@ -25,7 +25,11 @@ WITH_GOAL = ('place', 'push')
 LIMITS = dict(grasp=15., place=30., push=30., view=8.)
 HISTORY = 4  # Observations the model is shown at each decision.
 PLANNING_S, WAY_S = 1800., 600.  # Seconds after which the planner looks for no further way, and that the physics of one may take.
-SHOVES = .006, .008, .01, .012, .015  # Metres by which the planner's fingers may shove neighbours aside where nothing gentler works.
+TWISTS, WIDEST = tuple(math.radians(degrees) for degrees in (0, 15, -15, 30, -30)), .026
+LEANS = tuple(math.radians(degrees) for degrees in (0, -7.5, 7.5, -15, 15, -22.5, 22.5, -30, 30, -37.5, -45, -52.5, -60, 37.5, 45))
+# What the planner allows itself where nothing gentler works, step by step: metres by which its fingers shove neighbours aside, jaws that close at a slant to the piece's sides, wider pieces, finer leans.
+SHOVES = (dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
+MOST_GRASPS = 6  # Failed grasps after which the planner takes no further step.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
 TABLE = 5.  # Metres from the robot to where the engine's table ends.
 FAR_BASE = .9  # Metres that the robot may be moved from its first place.
@@ -476,21 +480,24 @@ class Table:
                 if stopped():
                     raise Stopped
                 tick()
-            trial.demo.recorder.tick, trial.demo.arm.shover, trial.demo.arm.slanted = watched, shover, True
+            arm = trial.demo.arm
+            trial.demo.recorder.tick, arm.shover, arm.avoid, arm.slanted = watched, shover, tuple(avoid), True
             return trial
 
         def ways():
             """First those that hardly touch another piece. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
             nonlocal shover
             worked = False
-            for shove in (None, *SHOVES) if command in ('grasp', 'place') and not pressed else (None,):
-                shover = shove and self.arm.shoving(shove)
-                for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted):
+            for limits in (None, *SHOVES) if command in ('grasp', 'place') and not pressed else (None,):
+                shover = limits and self.arm.shoving(**limits)
+                for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted, tries=2):
                     worked |= report['success']
+                    if 'grasp' in report and not report['success']:
+                        avoid.append(np.array(report['grasp']))
                     yield report, going
-                if worked:
+                if worked or len(avoid) >= MOST_GRASPS:
                     return
-        shover = None
+        shover, avoid = None, []
         return ways()
 
     def follow(self):
