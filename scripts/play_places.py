@@ -31,7 +31,7 @@ from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
 from continue_commands import FARTHEST_ORDER, MOST_SPREADS, at_frames, grips, keep, spreads
-from held_states import Held, one_state, planner_names
+from held_states import Held, one_state, planner_names, yield_to_plays
 from planner_takeover import Moment
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
@@ -417,6 +417,7 @@ def far_places(args, arm, name, rows):
 
 
 def one_job(job):
+    yield_to_plays()
     args, name = job
     path, rows, began = args.out / 'states' / f"{name.replace(':', '-')}.json", [], time.process_time()
     try:
