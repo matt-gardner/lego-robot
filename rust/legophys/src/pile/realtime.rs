@@ -23,6 +23,8 @@ struct Settings {
     dump: Option<String>,
     /// Interior point steps instead of Newton's.
     inner: bool,
+    /// Change of speed (mm/s) in the last tick from which on the solver starts with loose bounds; 0: always.
+    calm: f64,
     path: crate::inner::Path,
 }
 
@@ -35,13 +37,14 @@ fn settings() -> &'static Settings {
         sweeps: setting("LEGOPHYS_SOFT_SWEEPS", 0.) as usize,
         memory: setting("LEGOPHYS_SOFT_MEMORY", 0.) as usize,
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
-        steps: setting("LEGOPHYS_SOFT_STEPS", 60.) as usize,
+        steps: setting("LEGOPHYS_SOFT_STEPS", 8.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
         round: setting("LEGOPHYS_SOFT_ROUND", 0.),
         shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
         inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
+        calm: setting("LEGOPHYS_SOFT_CALM", 20.),
         path: crate::inner::Path {
             begin: setting("LEGOPHYS_SOFT_BEGIN", 1.),
             rub: setting("LEGOPHYS_SOFT_RUB", 10.),
@@ -58,6 +61,8 @@ pub(crate) struct Memory {
     touches: Vec<Touch>,
     /// Last impulse on the second body, by pair and point.
     impulses: HashMap<([u32; 2], u32), V>,
+    /// Largest change of a contact's speed in the last tick, mm/s.
+    changed: f64,
 }
 
 /// Processor time of this thread, microseconds.
@@ -93,7 +98,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let clock = busy();
     let t_now = t;
     let mut memory = rest::with_realtime(std::mem::take);
-    let Memory { finder, touches, impulses } = &mut memory;
+    let Memory { finder, touches, impulses, changed } = &mut memory;
     let frames = robot.frames();
     let links = fast_contacts::Links { shapes: robot.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| robot.link_friction(i)) };
     finder.get_or_insert_with(|| fast_contacts::Finder::new(0.05)).find(geometry, poses, &links, touches);
@@ -155,11 +160,17 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         dump(folder, (t_now / dt).round() as usize, &p, &u);
     }
     let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
+    let start = u.clone();
+    // The less the last tick changed, the nearer to its answer this one starts.
+    let near = if o.calm > 0. { (*changed / o.calm).clamp(1e-3, 1.) } else { 1. };
+    let path = crate::inner::Path { begin: (o.path.begin * near).max(o.path.least), rub: o.path.rub * near, ..o.path };
     let cost = if o.inner {
-        p.inner(&law, &o.path, &mut u, &order, o.steps, o.settled)
+        p.inner(&law, &path, &mut u, &order, o.steps, o.settled)
     } else {
         p.solve(&law, &mut u, &order, o.steps, o.settled)
     };
+    let changes: Vec<[f64; 6]> = u.iter().zip(&start).map(|(a, b)| std::array::from_fn(|k| a[k] - b[k])).collect();
+    *changed = p.point_speeds(&changes).iter().map(|v| v.iter().map(|x| x * x).sum::<f64>()).fold(0., f64::max).sqrt();
     let solved = busy();
 
     impulses.clear();
