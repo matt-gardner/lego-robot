@@ -36,7 +36,7 @@ OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recor
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
 RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little above the table: 2.1 mm at the median, 3.0 mm for 95% of 171.
 RELEASE_STILL = .005  # The same for a hand that has come to rest there: friction keeps it some millimetres above where it is told to be, and to be told again changes nothing.
-SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
+SET_DOWN_S, RESTS = .05, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SLANT_OFF, SLANT_LEAST, SLANT_PER, SINKS = .0165, .006, .4, .008  # Metres that a piece may be off its goal to be steered there on the way down, the height needed for that (so much, and so much more for each metre off), and metres a second that the hand must be sinking.
 ASIDE_S = .25, 18.  # Seconds in which that is put right, and more for each metre off.
@@ -463,7 +463,7 @@ class Place(Going):
         if self.not_steered:
             recorder.phase = 'transport'
             self.play(way)
-            recorder.hold(.3)
+            recorder.hold(.1)
             self.speed = np.zeros(6)
         if np.linalg.norm(demo.in_hand() - before) > .01:
             raise demo_recorder.Failed('piece was dropped')
@@ -678,9 +678,8 @@ class Push(Going):
                     self.play(np.repeat(recorder.request[None], round(LET_UP_QUICK_S / DT), 0))
             elif kind == 'up and down':
                 demo.leave()
-                demo.phase('approach').move([stroke['above']], 1.5)
-                demo.phase('descend').move(stroke['path'][:1], 1.5)
-                recorder.hold(.2)
+                demo.phase('approach').move([stroke['above']], 1.5, run_on=.3)
+                demo.phase('descend').move(stroke['path'][:1], 1.5, run_on=.3)
             else:
                 recorder.phase = 'approach'
                 first_part = stroke.get('first_part', len(way))
@@ -688,7 +687,6 @@ class Push(Going):
                 if first_part < len(way):
                     recorder.phase = 'descend'
                     self.play(way[first_part:])
-                recorder.hold(.2)
         success, report = demo.push(reach, speed, self.trial.first)
         if success and demo.first_idle:  # Coming back for it later does not make that a way to push, whether the hand passed the piece or got stuck on it.
             success, report = False, dict(report, failure='the first stroke did not move the piece')
