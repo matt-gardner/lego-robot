@@ -163,7 +163,7 @@ def one_pile(job):
                 ahead, half = -local[:, 2], math.tan(math.radians(view.model.cam_fovy[view.camera]) / 2)
                 return json.dumps([int(pixels), float(np.mean((ahead > 0) & (np.abs(local[:, 1]) < half * ahead) & (np.abs(local[:, 0]) < half * ahead * 4 / 3)))])
             return json.loads(view.answer(ask))
-        turning.in_view, turning.grasp, turning.OFF_LEAST, fitting = in_view, one_try, 5., turned_near_piece.fitting
+        turning.in_view, turning.grasp, turning.OFF_LEAST, fitting = in_view, one_try, 5., turned_near_piece.fitting_as_asked
         since, pieces = spent('begin', began), 0
         used = {row['piece'] for folder in (*args.used, *([args.out] if told else [])) for path in (folder / 'states').glob(f'{name}-*.json') for row in json.loads(path.read_text())['rows'] if 'saved' in row}
         if told:
