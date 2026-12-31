@@ -56,7 +56,7 @@ for row in map(json.loads, (results / 'rows.jsonl').read_text().splitlines()):
     else:
         use.append((doc['recording_id'], doc['recording_sha256'], folder))
         kinds[kind] += 1
-        sizes['80+' if len(np.load(folder / 'motion.npz')['body_poses_xyz_wxyz'][0]) >= 80 else '40-79'] += 1
+        sizes['80+' if row['pieces'] >= 80 else '40-79' if row['pieces'] >= 40 else 'under 40'] += 1
 use.sort()
 (results / 'use.txt').write_text(''.join(f'{key}\n' for key, *_ in use))
 digest = hashlib.sha256(''.join(f'{key} {sha}\n' for key, sha, _ in use).encode()).hexdigest()

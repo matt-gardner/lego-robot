@@ -43,6 +43,8 @@ from stand_mass import Standing, planner_sha
 KINDS = {'on a wall, open': .2, 'on a wall, shut': .2, 'on a wall, lifted': .2, 'round a piece, shut': .1, 'round a piece, lifted': .15, 'just over the rim': .15}
 SMALL, NEAR, DEEP, LIFTS, OVER, TRIES = .040, .11, (.004, .020), (.005, .040), (.002, .015), 14  # Metres: longest side of a told piece that comes first; W's distance from it; below W's top; how far lifted; over the rim.
 turning = side.turning
+POOL = 6, 15.  # Hands of one family that are enough for a pile; processor's seconds after which no more are looked for.
+BETWEEN = {}
 
 
 def walls(cloud, rng):
@@ -63,12 +65,17 @@ def hand_on(arm, obstacles, point, normal, below, jaw, rng):
     """Joints of a hand at ``point``, ``below`` metres under it, that closes along ``normal`` and touches nothing, or None. The hand point lies near the fixed jaw, so the hand is shifted until the wall is between the jaws."""
     pan = math.atan2(point[1], point[0])
     for heading in rng.permutation([0., math.pi]) + math.atan2(normal[1], normal[0]):
-        for shift in rng.permutation(np.arange(-.030, .031, .004)):
+        for shift in rng.permutation(np.arange(-.030, .031, .004)).round(3):
+            key = round(jaw, 2), float(shift), round(below, 3) > 0
+            if BETWEEN.get(key) is False:  # An upright hand: the same wherever it stands and however it is turned.
+                continue
             q = arm.ik([point[0] + shift * math.cos(heading), point[1] + shift * math.sin(heading), point[2] - below], float((heading + math.pi) % (2 * math.pi) - math.pi), np.r_[pan, arm.home[1:]], 0.)
             if q is None or arm.jams(np.r_[q, jaw]):
                 continue
-            if not between(arm, np.r_[q, jaw], point - [0., 0., below]) and below > 0:
-                continue
+            if key not in BETWEEN:
+                BETWEEN[key] = bool(below <= 0 or between(arm, np.r_[q, jaw], point - [0., 0., below]))
+                if not BETWEEN[key]:
+                    continue
             if not arm.hits(np.r_[q, jaw], obstacles):
                 return np.r_[q, jaw]
     return None
@@ -140,43 +147,55 @@ def one_pile(job):
         limits = np.asarray(arm.world.arm_limits(), float)
         sizes = [float(max(np.ptp(cloud, axis=0))) for cloud in scene.clouds]
         told = sorted((i for i in range(len(scene.clouds)) if in_reach(scene.centre(i)) and not planner.covered(scene, i)), key=lambda i: (sizes[i] > SMALL, rng.random()))
-        known, tried, taken = {}, 0, Counter()
-        for target in [*told[:12], *told[:12]]:
-            if sum('saved' in row for row in rows) == args.each or tried == TRIES or time.process_time() - began > 400:
-                break
-            if taken[target] == 1 and rng.random() < .5:
-                continue
-            if target not in known:
-                known[target] = graspable(arm, scene, target)
-            if known[target] is None:
-                continue
-            kind = str(rng.choice(list(KINDS), p=list(KINDS.values())))
-            centre = scene.centre(target)
-            near = [i for i in range(len(scene.clouds)) if i != target and np.linalg.norm(scene.clouds[i][:, :2] - centre[:2], axis=1).min() < NEAR and in_reach(scene.centre(i))]
-            near = sorted(near, key=lambda i: (np.linalg.norm(scene.clouds[i][:, :2] - centre[:2], axis=1).min() + .03 * rng.random()) - (.05 if kind.startswith(('on', 'just')) and sizes[i] > .05 else 0.))
-            found, lift = None, float(rng.uniform(*LIFTS)) if 'lifted' in kind else 0.
-            for wrong in near[:10]:
-                if kind.startswith('round'):
+        known, tried, taken, pools = {}, 0, Counter(), {}
+
+        def pool(family):
+            """Free hands of this family anywhere in the pile, ``[(W, joints)]``, at most two a piece: found once, as most pieces have none."""
+            hands, since = [], time.process_time()
+            for wrong in sorted((i for i in range(len(scene.clouds)) if in_reach(scene.centre(i))), key=lambda i: (family != 'round' and sizes[i] < .03, rng.random())):
+                if len(hands) >= POOL[0] or time.process_time() - since > POOL[1]:
+                    break
+                if family == 'round':
                     obstacles = grasping.Obstacles(scene, wrong)
                     at, options = grasping.recorded_grasps(arm, scene, wrong, np.r_[scene.centre(wrong), arm.site(arm.home)[3:]])
-                    grasp = next((g for option in options[:20] if (g := grasping.fit(arm, obstacles, option, at)) is not None), None)
-                    if grasp is not None:
-                        q = np.r_[grasp['at'], grasp['opened']]
-                        found = None if arm.hits(q, everything) or arm.jams(q) else (wrong, q)
-                else:
-                    for point, normal in walls(scene.clouds[wrong], rng):
-                        below = -float(rng.uniform(*OVER)) if kind.startswith('just') else float(rng.uniform(*DEEP))
-                        if point[2] - below < planner.TABLE_Z + .008:
-                            continue
-                        q = hand_on(arm, everything, point, normal, below, float(rng.uniform(.12, arm.opened)), rng)
-                        if q is not None:
-                            found = wrong, q
+                    grasp = next((g for option in options[:40] if (g := grasping.fit(arm, obstacles, option, at)) is not None), None)
+                    if grasp is not None and not arm.hits(q := np.r_[grasp['at'], grasp['opened']], everything) and not arm.jams(q):
+                        hands.append((wrong, q))
+                    continue
+                mine = 0
+                for point, normal in walls(scene.clouds[wrong], rng):
+                    below = -float(rng.uniform(*OVER)) if family == 'just' else float(rng.uniform(*DEEP))
+                    if point[2] - below < planner.TABLE_Z + .008:
+                        continue
+                    q = hand_on(arm, everything, point, normal, below, float(rng.uniform(.12, arm.opened)), rng)
+                    if q is not None:
+                        hands.append((wrong, q))
+                        mine += 1
+                        if mine == 2:
                             break
-                if found:
-                    break
-            if not found:
-                rows.append(dict(piece=target, place=kind, result='no such hand'))
+            return hands
+        for _ in range(3 * TRIES):
+            if sum('saved' in row for row in rows) == args.each or tried == TRIES or time.process_time() - began > 400:
+                break
+            kind = str(rng.choice(list(KINDS), p=list(KINDS.values())))
+            family = kind.split()[0]
+            if family not in pools:
+                pools[family] = pool(family)
+            if not pools[family]:
                 continue
+            wrong, q = pools[family][int(rng.integers(len(pools[family])))]
+            hand = arm.site(q)[:3]
+            target = None
+            for i in [i for i in told if i != wrong and taken[i] < 2 and np.linalg.norm(scene.clouds[i][:, :2] - hand[:2], axis=1).min() < NEAR][:8]:
+                if i not in known:
+                    known[i] = graspable(arm, scene, i)
+                if known[i] is not None:
+                    target = i
+                    break
+            if target is None:
+                rows.append(dict(wrong=int(wrong), place=kind, result='no told piece near'))
+                continue
+            found, lift = (wrong, q), float(rng.uniform(*LIFTS)) if 'lifted' in kind else 0.
             tried += 1
             taken[target] += 1
             wrong, q = found
