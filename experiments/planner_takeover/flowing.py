@@ -1,14 +1,16 @@
 """Grasps without waiting: the way flows into closing, and closing into the lift.
 
 Recordings stand 0.6 s at the piece before the jaws move (two rounds of taking out the last error, then a soft start), corrections 0.35 s; a policy that sees a standing hand learns to stand on (31 Dec).
-Here the jaws begin to close ``AHEAD`` s before the hand has arrived, get going within ``START_S``, and the last error of the arm is taken out while they close. ``AFTER_S``: seconds held with the order to close all the way before the lift.
+Here nothing waits for a fixed time: the arm's last error is taken out as it arrives, the jaws begin the moment the hand is within ``NEAR`` of the grasp, and get going within ``START_S``. They don't begin earlier: closing while still going down is
+what the policy's empty closings look like (a2941810, 31 Dec 16:35Z; recordings made before that began ``AHEAD`` s too early). ``after_s``: seconds held with the order to close all the way before the lift.
 """
 import numpy as np
 
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import CLOSED, DT
 
-AHEAD, START_S, STOP_S, CLOSES_S, LEAD_AFTER, LEAD_S, LEAD = .12, .10, .20, .80, .08, .20, .03
+AHEAD, START_S, STOP_S, CLOSES_S, LEAD_S, LEAD = .12, .10, .20, .80, .20, .03  # AHEAD: of the way's end that ``close_along`` plays itself.
+NEAR, GAIN = (.002, np.radians(3.)), .02  # Metres and radians from the grasp at which the jaws begin; share of the arm's error added to its order every tick.
 
 
 def course(seconds, start=START_S, stop=STOP_S):
@@ -24,21 +26,36 @@ class Flow:
     """For a ``Continuation``: put before it among the bases."""
     after_s = 0.
 
+    def arrive(self, end, most=.30):
+        """After the way: the arm's orders lead by what it is still off, more every tick, until the hand is within ``NEAR`` of joints ``end``. No fixed wait: it goes on as soon as it is there."""
+        recorder, there, lead = self.recorder, self.arm.site(end), np.zeros(5)
+        base = recorder.request.copy()
+        for _ in range(round(most / DT)):
+            joints = np.asarray(self.demo.world.joints(), float)
+            now = self.arm.site(joints)
+            if np.linalg.norm(now[:3] - there[:3]) < NEAR[0] and grasping.turn_between(now[3:], there[3:]) < NEAR[1]:
+                break
+            lead = np.clip(lead + GAIN * (end[:5] - joints[:5]), -LEAD, LEAD)
+            recorder.request = np.r_[base[:5] + lead, base[5]]
+            recorder.tick()
+        return lead
+
     def close_along(self, arrive, points):
-        """The arm's orders ``arrive`` (what is left of its way), and at the same time the jaws and the last millimetres down along ``points``; meanwhile the arm's remaining error is taken out."""
+        """The arm's orders ``arrive`` (what is left of its way); once the hand is there, the jaws and the last millimetres down along ``points``, while the rest of the arm's error is taken out."""
         recorder = self.recorder
         points = np.vstack(points)
         length = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
-        end, measured = points[0][:5].copy(), np.zeros(5)
-        base, asks = np.zeros(5), len(arrive) + round(LEAD_AFTER / DT)
+        for order in arrive:
+            recorder.request = order
+            recorder.tick()
+        end = np.r_[points[0][:5], recorder.request[5]]
+        lead = self.arrive(end) if len(arrive) else recorder.request[:5] - points[0][:5]
+        rest = np.clip(points[0][:5] - np.asarray(self.demo.world.joints(), float)[:5], -LEAD, LEAD)
         recorder.phase = 'close'
         for tick, share in enumerate(course(CLOSES_S)):
             now = np.array([np.interp(share * length[-1], length, column) for column in points.T])
-            if tick == asks:
-                measured = np.clip(recorder.request[:5] - np.asarray(self.demo.world.joints())[:5], -LEAD, LEAD)
-            u = min(1., max(0., (tick - asks) * DT / LEAD_S))
-            here = arrive[tick][:5] + now[:5] - end if tick < len(arrive) else now[:5]
-            recorder.request = np.r_[here + base + measured * u * u * (3 - 2 * u), now[5]]
+            u = min(1., tick * DT / LEAD_S)
+            recorder.request = np.r_[now[:5] + lead + rest * u * u * (3 - 2 * u), now[5]]
             recorder.tick()
         recorder.hold(self.after_s)
 
@@ -85,4 +102,4 @@ class FlowingAsBefore(Flowing):
     after_s = .3
 
 
-KINDS = dict(as_before=grasping.Sinking, held3=FlowingAsBefore, held15=FlowingHeld, held0=Flowing)
+KINDS = dict(as_before=grasping.Sinking, held3=FlowingAsBefore, held15=FlowingHeld, held0=Flowing, arrived=Flowing)  # Since 16:45Z of 31 Dec all but the first begin to close on arrival.
