@@ -34,6 +34,10 @@ from from_rest import Judge
 from guard import guard_piles
 from side_rule import EVEN, verdict
 from so101.trajectory_data import load_trajectory
+import audit_early
+from arrival import with_arrival
+
+load_trajectory = audit_early.load_trajectory = with_arrival(load_trajectory)
 
 RULES = 'out of place', 'early', 'moves another', 'through itself', 'behind', 'not up first', 'long way round', 'larger turn', 'waits', 'reserved'
 
