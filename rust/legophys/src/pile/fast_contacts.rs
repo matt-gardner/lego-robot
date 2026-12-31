@@ -156,9 +156,10 @@ pub(crate) struct Finder {
 }
 
 /// How much of a printed part (mm) its thinned hull may leave out (LEGOPHYS_CONTACT_THIN; 0: whole hulls).
+/// At 0.03 the finger's normal on a corner was 2 degrees off, at 0.01 it is exact to 0.1 degrees (bench/contact_truth.py).
 fn most_left_out() -> f32 {
     static T: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_THIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.03))
+    *T.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_THIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.01))
 }
 
 /// A hull with thousands of corners (the arm's printed parts), with only those that shape it by more than that.
@@ -219,6 +220,10 @@ pub(crate) struct Links<'a> {
     pub poses: &'a [Isometry3<f64>],
     pub friction: [f64; 6],
 }
+
+/// Timing report only (LEGOPHYS_DIAG_CONTACT_PARTS): when each thread began, and how long each pair took.
+static STARTS: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
+static JOBS: std::sync::Mutex<Vec<f64>> = std::sync::Mutex::new(Vec::new());
 
 impl Finder {
     /// How many bodies the last search saw.
@@ -327,11 +332,25 @@ impl Finder {
         count.measured = near.len() - anew.len();
         let (bound, leaves) = (self.bound, &self.leaves);
         let clock2 = busy();
-        crate::helpers::each(if anew.len() < 8 { 1 } else { threads() }, anew.len(), || tube::QUICK.with(|q| q.set(true)), |i| {
-            let job = &mut *anew[i].lock().unwrap();
+        // The longest first, so that the threads finish together.
+        let mut turns: Vec<usize> = (0..anew.len()).collect();
+        if threads() > 1 {
+            let size: Vec<usize> = anew.iter_mut().map(|j| { let (a, b) = j.get_mut().unwrap().pair; leaves[a].all.len() * leaves[b].all.len() }).collect();
+            turns.sort_by_key(|&i| std::cmp::Reverse(size[i]));
+        }
+        let started = std::time::Instant::now();
+        let parts = crate::env_flag!("LEGOPHYS_DIAG_CONTACT_PARTS");
+        let begin = || {
+            tube::QUICK.with(|q| q.set(true));
+            if parts { STARTS.lock().unwrap().push(started.elapsed().as_secs_f64()); }
+        };
+        crate::helpers::each(if anew.len() < 8 { 1 } else { threads() }, anew.len(), begin, |i| {
+            let from = parts.then(std::time::Instant::now);
+            let job = &mut *anew[turns[i]].lock().unwrap();
             let clock = watch();
             let b = job.pair.1;
             job.seen.search(geometry, links, job.pair, pieces, leaves, &job.relative, job.reach + bound, bound);
+            if let Some(from) = from { JOBS.lock().unwrap().push(from.elapsed().as_secs_f64()); }
             tally(|| format!("pair {}", if b >= pieces { format!("link {}", b - pieces) } else if job.pair.0 == 0 { "table".into() } else { "pieces".into() }), watch() - clock);
         });
         tube::QUICK.with(|q| q.set(false));
@@ -355,6 +374,19 @@ impl Finder {
         count.measure_s = busy() - clock - count.sweep_s - searching;
         self.count = count;
         self.thin = thin;
+        if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_PARTS") {
+            thread_local! { static SUM: std::cell::Cell<[f64; 6]> = const { std::cell::Cell::new([0.; 6]) }; }
+            let c = &self.count;
+            let sum = SUM.with(|s| { let mut x = s.get(); for (x, y) in x.iter_mut().zip([c.sweep_s, c.search_s, c.measure_s, c.near as f64, c.searched as f64, 1.]) { *x += y; } s.set(if x[5] >= 100. { [0.; 6] } else { x }); x });
+            if sum[5] >= 100. {
+                eprintln!("FINDER per tick, us: sweep {:.0} searches {:.0} pairs and measuring {:.0} | near {:.0} searched {:.0}", sum[0] * 1e4, sum[1] * 1e4, sum[2] * 1e4, sum[3] / 100., sum[4] / 100.);
+                let take = |x: &std::sync::Mutex<Vec<f64>>| { let mut x = std::mem::take(&mut *x.lock().unwrap()); x.sort_by(f64::total_cmp); x.iter().map(|x| x * 1e6).collect::<Vec<_>>() };
+                let (starts, jobs) = (take(&STARTS), take(&JOBS));
+                let at = |x: &[f64], q: f64| x.get(((x.len() as f64 - 1.) * q) as usize).copied().unwrap_or(0.);
+                eprintln!("   threads that came {:.1} per tick, after us: half {:.0} 75% {:.0} 95% {:.0} | jobs us: sum {:.0} per tick, half {:.0} 99% {:.0} longest {:.0}", starts.len() as f64 / 100., at(&starts, 0.5), at(&starts, 0.75), at(&starts, 0.95),
+                    jobs.iter().sum::<f64>() / 100., at(&jobs, 0.5), at(&jobs, 0.99), at(&jobs, 1.));
+            }
+        }
         tally_tick();
         if (self.tick % 10 == 0 || (self.tick > 1 && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_EACH"))) && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_CHECK") {
             check(geometry, poses, whole_links, out);
