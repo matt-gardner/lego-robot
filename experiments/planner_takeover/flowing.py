@@ -10,6 +10,7 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import CLOSED, DT
 
 AHEAD, START_S, STOP_S, CLOSES_S, LEAD_S, LEAD = .12, .10, .20, .80, .20, .03  # AHEAD: of the way's end that ``close_along`` plays itself.
+OTHERS = .003  # Metres that another piece may move before the jaws close: the audit's rule "moves another".
 NEAR, GAIN = (.002, np.radians(3.)), .02  # Metres and radians from the grasp at which the jaws begin; share of the arm's error added to its order every tick.
 
 
@@ -25,6 +26,9 @@ def course(seconds, start=START_S, stop=STOP_S):
 class Flow:
     """For a ``Continuation``: put before it among the bases."""
     after_s = 0.
+
+    def before_closing(self):
+        """Called once the hand is there, before the jaws move. May raise ``Failed``: the next grasp is then tried."""
 
     def arrive(self, end, most=.30):
         """After the way: the arm's orders lead by what it is still off, more every tick, until the hand is within ``NEAR`` of joints ``end``. No fixed wait: it goes on as soon as it is there."""
@@ -51,6 +55,8 @@ class Flow:
         end = np.r_[points[0][:5], recorder.request[5]]
         lead = self.arrive(end) if len(arrive) else recorder.request[:5] - points[0][:5]
         rest = np.clip(points[0][:5] - np.asarray(self.demo.world.joints(), float)[:5], -LEAD, LEAD)
+        if len(arrive):
+            self.before_closing()
         recorder.phase = 'close'
         for tick, share in enumerate(course(CLOSES_S)):
             now = np.array([np.interp(share * length[-1], length, column) for column in points.T])
@@ -88,6 +94,17 @@ class Flow:
         turn = grasping.rotation(self.arm.site(joints)[3:])
         self.demo.plan = dict(heading=float(np.arctan2(turn[1, 0], turn[0, 0])), pitch=0.)
         self.lift(raised)
+
+
+class KeepsOthers(Flow):
+    """Gives a grasp up as soon as the audit's rule "moves another" is broken (next_set_audit.py), so that the next one is tried instead of finishing a motion that is refused afterwards."""
+
+    def before_closing(self):
+        demo = self.demo
+        before, now = np.asarray(self.recorder.observations[self.seen - 1][4], float), np.asarray(demo.world.poses(), float)
+        moved = np.delete(np.linalg.norm(now[:, :3] - before[:, :3], axis=1), demo.target)
+        if moved.max(initial=0.) > OTHERS:
+            raise grasping.demo_recorder.Failed('moves another piece on its way')
 
 
 class Flowing(Flow, grasping.Sinking):

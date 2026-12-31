@@ -54,6 +54,14 @@ class FlowingPlace(flowing.Flow, command_continuation.Place):
     """The same grasp, only one with which the goal can be reached, and on to the goal."""
 
 
+class CarefulPlace(flowing.KeepsOthers, FlowingPlace):
+    pass
+
+
+class CarefulGrasp(flowing.KeepsOthers, flowing.Flowing):
+    pass
+
+
 def apart(site, fits):
     """Metres and degrees from the hand ``site`` to the right grasp nearest to it, by the planner's cost."""
     rows = [(np.linalg.norm(place - site[:3]), grasping.turn_between(turn, site[3:])) for place, turn, _ in fits]
@@ -167,7 +175,7 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
         return dict(row, result='piece not in view')
     moment, slot, tries, going = Moment(trial), Slot(), [], None
     demo_recorder.ATTEMPT_LIMIT, place = (180., True) if line['command'] == 'place' else (90., False)
-    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=FlowingPlace if place else flowing.Flowing):
+    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=CarefulPlace if place else CarefulGrasp):
         tries.append(report)
         if report['success'] or report['kind'] == 'back up' and not AFTER:
             break
