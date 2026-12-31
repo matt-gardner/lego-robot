@@ -78,7 +78,9 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let Memory { finder, touches, impulses } = &mut memory;
     let frames = robot.frames();
     let links = fast_contacts::Links { shapes: robot.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| robot.link_friction(i)) };
-    finder.get_or_insert_with(|| fast_contacts::Finder::new(0.05)).find(geometry, poses, &links, touches);
+    static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    let bound = *BOUND.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_BOUND").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1));
+    finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, touches);
     let searched = busy();
     let (before, _, _) = robot.direct();
     robot.prepare(t, dt, poses, bodies, geometry);

@@ -89,11 +89,15 @@ fn ball_box(centre: &Vector3<f32>, radius: f32, half: &Vector3<f32>) -> f32 {
     (centre.abs() - half).map(|x| x.max(0.)).norm() - radius
 }
 
-/// How far apart two boxes are, at least (separating axes); `to` and `turn` place the second in the first one's axes.
-fn boxes_apart(a: &Vector3<f32>, b: &Vector3<f32>, to: &Vector3<f32>, turn: &Matrix3<f32>) -> f32 {
+/// How far apart two boxes are, at least (separating axes, no more of them once it is more than `enough`); for boxes that
+/// overlap, minus the most that anything inside them can. `to` and `turn` place the second in the first one's axes.
+fn boxes_apart(a: &Vector3<f32>, b: &Vector3<f32>, to: &Vector3<f32>, turn: &Matrix3<f32>, enough: f32) -> f32 {
     let size = turn.abs();
     let mut most = (to.abs() - a - size * b).max();
     most = most.max((turn.tr_mul(to).abs() - b - size.tr_mul(a)).max());
+    if most > enough {
+        return most;
+    }
     for i in 0..3 {
         let (i1, i2) = ((i + 1) % 3, (i + 2) % 3);
         for j in 0..3 {
@@ -204,9 +208,11 @@ impl Finder {
             if old {
                 count.measured += 1;
             } else {
-                let clock = busy();
+                let clock = watch();
                 seen.search(geometry, links, (a, b), pieces, &self.leaves, &relative, reach + self.bound, self.bound);
-                searching += busy() - clock;
+                let spent = watch() - clock;
+                searching += spent;
+                tally(|| format!("pair {}", if b >= pieces { format!("link {}", b - pieces) } else if a == 0 { "table".into() } else { "pieces".into() }), spent);
                 count.searched += 1;
             }
             let from = out.len();
@@ -223,6 +229,7 @@ impl Finder {
         count.search_s = searching;
         count.measure_s = busy() - clock - count.sweep_s - searching;
         self.count = count;
+        tally_tick();
     }
 }
 
@@ -237,10 +244,42 @@ pub(crate) fn busy() -> f64 {
     t.s as f64 + t.ns as f64 * 1e-9
 }
 
+/// `busy` while a report is asked for: the clock is a system call, which would add up over the pairs.
+fn watch() -> f64 {
+    if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_KINDS") || crate::env_flag!("LEGOPHYS_DIAG_CONTACT_PARTS") { busy() } else { 0. }
+}
+
 thread_local! { static PARTS: std::cell::Cell<[f64; 8]> = const { std::cell::Cell::new([0.; 8]) }; }
 /// Timing report only: seconds and calls by what a search did.
 fn part(k: usize, s: f64) {
     PARTS.with(|p| { let mut x = p.get(); x[k] += s; p.set(x); });
+}
+
+thread_local! { static TALLY: std::cell::RefCell<(usize, std::collections::BTreeMap<String, (usize, f64)>)> = const { std::cell::RefCell::new((0, std::collections::BTreeMap::new())) }; }
+/// Timing report only (LEGOPHYS_DIAG_CONTACT_KINDS): calls and time by kind.
+fn tally(kind: impl FnOnce() -> String, s: f64) {
+    if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_KINDS") {
+        TALLY.with(|t| { let mut t = t.borrow_mut(); let e = t.1.entry(kind()).or_default(); e.0 += 1; e.1 += s; });
+    }
+}
+/// Answers that overlapped more than possible, and those of them that the one-shot query did not put right.
+static BAD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LOST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn tally_tick() {
+    if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_KINDS") {
+        TALLY.with(|t| {
+            let mut t = t.borrow_mut();
+            t.0 += 1;
+            if t.0 == 250 {
+                for (k, (n, s)) in std::mem::take(&mut t.1) {
+                    eprintln!("KIND {k:34} {:8.1} per tick {:8.1} us per tick {:7.2} us each", n as f64 / 250., s * 1e6 / 250., s * 1e6 / n as f64);
+                }
+                let x = PARTS.with(|p| p.replace([0.; 8])).map(|x| x / 250.);
+                eprintln!("PARTS us: boxes {:.0} convex {:.0} tubes {:.0} faces {:.0} choosing {:.0} | sub-shape pairs near {:.0} searched {:.0} | impossible overlaps so far {BAD:?}, dropped {LOST:?}", x[0] * 1e6, x[1] * 1e6, x[2] * 1e6, x[3] * 1e6, x[4] * 1e6, x[5], x[6]);
+                t.0 = 0;
+            }
+        });
+    }
 }
 
 fn centre(geometry: &Geometry, i: usize, pieces: usize) -> Point3<f64> {
@@ -279,7 +318,7 @@ impl Seen {
     fn search(&mut self, geometry: &Geometry, links: &Links, (a, b): (usize, usize), pieces: usize, leaves: &[Leaves], relative: &Isometry3<f64>, reach: f64, bound: f64) {
         let rel: Isometry3<f32> = relative.cast();
         let prediction = reach as f32;
-        let c0 = busy();
+        let c0 = watch();
         let (first, second) = (geometry.shape(a), if b < pieces { geometry.shape(b) } else { &links.shapes[b - pieces] });
         let (na, nb) = (geometry.annuli(a), if b < pieces { geometry.annuli(b) } else { &crate::collision::SOLID });
         let (la, lb) = (&leaves[a], &leaves[b]);
@@ -298,6 +337,7 @@ impl Seen {
         let turn = rel.rotation.to_rotation_matrix().into_inner();
         let mut old = std::mem::take(&mut self.leaves);
         let mut anew: Vec<ContactManifold<(), V>> = Vec::new();
+        let mut limits: Vec<((u32, u32), f32)> = Vec::new();
         for &(i, _) in &ours {
             let x = &la.all[i as usize];
             let to_axes = x.axes.tr_mul(&turn);
@@ -306,7 +346,7 @@ impl Seen {
                 let to = x.axes.tr_mul(&(centre - x.centre));
                 let mut d = ball_box(&to, y.radius, &x.half);
                 if d <= prediction {
-                    d = boxes_apart(&x.half, &y.half, &to, &(to_axes * y.axes));
+                    d = boxes_apart(&x.half, &y.half, &to, &(to_axes * y.axes), prediction);
                 }
                 if d > prediction {
                     apart = apart.min(d);
@@ -328,10 +368,11 @@ impl Seen {
                 let mut m = ContactManifold::with_data(i, j, ());
                 m.subshape_pos1 = la.compound.then_some(x.pos);
                 m.subshape_pos2 = lb.compound.then_some(y.pos);
+                limits.push(((i, j), 0.02 - d));
                 anew.push(m);
             }
         }
-        let c1 = busy();
+        let c1 = watch();
         part(0, c1 - c0);
         for m in &mut anew {
             // A tube has its own search.
@@ -340,23 +381,48 @@ impl Seen {
             }
             let (one, two) = (crate::collision::leaf(first, m.subshape1).unwrap(), crate::collision::leaf(second, m.subshape2).unwrap());
             let local = m.subshape_pos1.unwrap_or_default().inv_mul(&(rel * m.subshape_pos2.unwrap_or_default()));
+            let clock = watch();
             crate::guarded::convex(&crate::hull_support::Dispatcher, &local, one.as_ref(), two.as_ref(), prediction, m);
+            let kind = |s: &SharedShape| s.as_convex_polyhedron().map_or_else(|| if s.as_cuboid().is_some() { "box".into() } else { "cyl".to_string() }, |h| format!("hull{}", if h.points().len() > 100 { ">100" } else { "" }));
+            tally(|| format!("convex {} {} {}", kind(one), kind(two), if m.points.is_empty() { "none" } else { "touch" }), watch() - clock);
         }
         drop_gjk_duplicates(&mut anew);
-        let c2 = busy();
+        let c2 = watch();
         part(1, c2 - c1);
         tube::refine(first, second, na, nb, &rel, prediction, &mut anew);
-        let c3 = busy();
+        let c3 = watch();
         part(2, c3 - c2);
         crate::face_normal::correct(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew, &[],
             |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some() || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty());
         crate::face_normal::correct_poly(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew);
         crate::face_clip::refine(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew, &[]);
         crate::seam::fix(first.as_ref(), second.as_ref(), &rel, &mut anew);
-        part(3, busy() - c3);
+        // The box and hull search now and then answers with a far side of a shape, or with a point of neither. No two
+        // sub-shapes can overlap by more than their boxes do; the one-shot query decides instead then.
+        for m in &mut anew {
+            let limit = limits.iter().find(|l| l.0 == (m.subshape1, m.subshape2)).unwrap().1;
+            if m.points.iter().all(|p| p.dist >= -limit) {
+                continue;
+            }
+            m.points.clear();
+            BAD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let (one, two) = (crate::collision::leaf(first, m.subshape1).unwrap(), crate::collision::leaf(second, m.subshape2).unwrap());
+            let (pos1, pos2) = (m.subshape_pos1.unwrap_or_default(), rel * m.subshape_pos2.unwrap_or_default());
+            let tube = na.get(&m.subshape1).is_some() || nb.get(&m.subshape2).is_some();
+            let again = if tube { None } else { crate::guarded::contact(&pos1, one.as_ref(), &pos2, two.as_ref(), prediction) };
+            if let Some(c) = again.filter(|c| c.dist >= -limit) {
+                m.local_n1 = pos1.inverse_transform_vector(&c.normal1);
+                m.local_n2 = pos2.inverse_transform_vector(&c.normal2);
+                let none = rapier3d::parry::shape::PackedFeatureId::UNKNOWN;
+                m.points.push(rapier3d::parry::query::TrackedContact::new(pos1.inverse_transform_point(&c.point1), pos2.inverse_transform_point(&c.point2), none, none, c.dist));
+            } else {
+                LOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        part(3, watch() - c3);
         part(6, anew.len() as f64);
         let friction = |sub: u32| if b < pieces { geometry.pair_friction(a, sub, b) } else { links.friction[b - pieces] };
-        let c4 = busy();
+        let c4 = watch();
         for m in &anew {
             let key = (m.subshape1, m.subshape2);
             let k = self.leaves.iter().rposition(|l| l.key == key).unwrap_or_else(|| {
@@ -378,7 +444,7 @@ impl Seen {
         self.apart = if self.leaves.is_empty() { f64::from(apart) } else { f64::from(apart).min(reach) };
         self.reach = reach;
         self.at = Some(*relative);
-        part(4, busy() - c4);
+        part(4, watch() - c4);
         part(7, self.leaves.len() as f64);
     }
 }
