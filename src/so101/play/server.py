@@ -472,6 +472,7 @@ class Play:
             self._broken(error)
             self.emit('ended', play=play, error=trouble, state=self._short(self.state))
             return
+        state = self.state  # The last frame shown. A page opened later is told this one, and must not find the try still running.
         try:
             if ended is None:
                 state = self.physics('stop')

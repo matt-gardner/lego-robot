@@ -49,7 +49,7 @@ class FakePhysics:
             self.base = args[0]
         if name in ('step', 'follow'):
             self.at += 1
-            return self.state(**(dict(ended=self.ended(True, None)) if self.at == self.frames else {}))
+            return self.state(**(dict(ended=self.ended(True, None), running=False) if self.at == self.frames else {}))
         if name == 'plan':
             if self.plans:
                 return self.plans.pop(0)
@@ -143,6 +143,7 @@ def test_the_planner_shows_the_way_it_found_without_any_model(play):
     assert sum(event['kind'] == 'frame' for event in play.events) == 30 and 'observation' not in play.physics.calls
     row = play.plays()[0]
     assert (row['model'], row['weights']) == ('planner', None)
+    assert not play.everything()['state']['running'] and play.everything()['state']['time'] > 0  # What a page opened now is told.
 
 
 def test_a_planner_without_a_way_says_why_and_can_be_stopped(play):
