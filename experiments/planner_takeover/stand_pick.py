@@ -60,6 +60,16 @@ def look(arm, folder, line, part, skip=0):
     return len(stood) * STEP * DT, (len(known) - len(stood)) * STEP * DT, [(k, name) for k, _, name in chosen]
 
 
+def places_left(results, most):
+    """``left(task)``: how many more corrections a task (pile, piece) may get, by the closed sets of the policy's own tries."""
+    before = Counter()
+    for folder in results.glob('r*-*'):
+        if folder.name.startswith(('rl-', 'rest-')) and (folder / 'CLOSED').exists() and (folder / 'rows.jsonl').exists():
+            use = set((folder / 'use.txt').read_text().split())
+            before.update((row['pile'], row['target']) for row in map(json.loads, (folder / 'rows.jsonl').read_text().splitlines()) if row.get('id') in use)
+    return lambda task: max(0, most - before[task])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('data', type=Path)
@@ -76,7 +86,11 @@ def main():
         pile = line['trajectory'].split('/')[0]
         if line['command'] == 'grasp' and not line['success'] and pile not in barred and not ask_only(pile):
             tasks[pile, line['target']].append(line)
+    left, full = places_left(args.data.parent / 'results', args.most), 0
     for (pile, target), lines in sorted(tasks.items()):
+        if not left((pile, target)):
+            full += 1
+            continue
         part, some = load_pile(args.data / 'piles' / pile).part_bytes[target], []
         for line in lines:
             free, touching, moments = look(arm, args.attempts, line, part, args.skip)
@@ -84,10 +98,10 @@ def main():
             if moments:
                 chosen[line['attempt']] = moments
                 some += [(rank, line['attempt'], rank + 2) for rank in range(len(moments))]
-        rows += sorted(some)[:args.most]
+        rows += sorted(some)  # More than the task has places left for: some give no recording.
     write(args.out, args.attempts, [row[1:] for row in sorted(rows)], chosen)
     (args.out / 'stands.json').write_text(json.dumps(times, indent=0))
-    print(sum(map(len, tasks.values())), 'failed grasps of', len(tasks), 'tasks; stood free 2 s or more', sum(row['free_s'] >= STOOD for row in times.values()), '; touching 2 s or more', sum(row['touching_s'] >= STOOD for row in times.values()))
+    print(sum(map(len, tasks.values())), 'failed grasps of', len(tasks), 'tasks,', full, 'of them full already; of the others stood free 2 s or more', sum(row['free_s'] >= STOOD for row in times.values()), '; touching 2 s or more', sum(row['touching_s'] >= STOOD for row in times.values()))
     print(args.out.name, len(rows), 'moments', dict(Counter(chosen[name][rank - 2][1] for _, name, rank in rows)))
 
 
