@@ -91,6 +91,15 @@ pub struct Pair {
     /// For the arm: the link's speed from the joints' speeds (then nodes[1] is the arm), taken as the second body's.
     pub link: Option<Box<Six>>,
     pub spots: std::ops::Range<usize>,
+    /// Torque per speed of turning (six numbers of a symmetric matrix: xx, yy, zz, xy, xz, yz) that slows rolling.
+    pub drag: Option<S>,
+}
+
+impl Pair {
+    /// Torque against turning at `w`.
+    pub fn dragged(&self, w: &T) -> T {
+        self.drag.map_or([0.; 3], |d| [d[0] * w[0] + d[3] * w[1] + d[4] * w[2], d[3] * w[0] + d[1] * w[1] + d[5] * w[2], d[4] * w[0] + d[5] * w[1] + d[2] * w[2]])
+    }
 }
 
 pub struct Problem {
@@ -201,7 +210,7 @@ pub struct Turn {
 
 /// Add a pair's stiffness and pull to the equations.
 #[inline(always)]
-pub fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic, h: &mut [Six], g: &mut [S], mut push: impl FnMut(usize) -> Push) {
+pub fn gather(pair: &Pair, speed: &S, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic, h: &mut [Six], g: &mut [S], mut push: impl FnMut(usize) -> Push) {
     // Lower half: (0,0), (1,0) and (1,1) blocks of the pair's stiffness, and its pull.
     let (mut a, mut b, mut c, mut pull) = ([[0.; 3]; 3], [[0.; 3]; 3], [[0.; 3]; 3], [0.; 6]);
     for i in pair.spots.clone() {
@@ -245,6 +254,13 @@ pub fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic
                 }
                 c[r][r] += across * far;
             }
+        }
+    }
+    if let Some(d) = &pair.drag {
+        let torque = pair.dragged(&[speed[3], speed[4], speed[5]]);
+        (0..3).for_each(|k| pull[k + 3] -= torque[k]);
+        for (r, k, x) in [(0, 0, d[0]), (1, 1, d[1]), (2, 2, d[2]), (0, 1, d[3]), (1, 0, d[3]), (0, 2, d[4]), (2, 0, d[4]), (1, 2, d[5]), (2, 1, d[5])] {
+            c[r][k] += x;
         }
     }
     let mut k = ZERO;

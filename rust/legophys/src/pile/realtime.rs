@@ -20,6 +20,8 @@ struct Settings {
     firm_damp: f64,
     /// How far (mm) from a point the gripper and the jaw hold a piece against twisting and rolling (`Spot::reach`).
     reach: [f64; 2],
+    /// Whether pieces resist rolling, each as its material says.
+    rolling: bool,
     /// Ticks per line of the log; 0: none.
     log: usize,
     /// Print the contacts of this body in every tick; 0: of none.
@@ -47,6 +49,7 @@ fn settings() -> &'static Settings {
         // The robot's model: MuJoCo's condim 6, 5 mm against twisting. Rolling stays free: all three draw on one friction,
         // and a reach as short as that between pieces (0.01 mm) lets the least rolling use it up, so that a grip slips.
         reach: [setting("LEGOPHYS_SOFT_TWIST", 5.), setting("LEGOPHYS_SOFT_ROLL", 0.)],
+        rolling: setting("LEGOPHYS_SOFT_ROLLING", 1.) > 0.,
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
         watch: setting("LEGOPHYS_SOFT_WATCH", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
@@ -174,6 +177,16 @@ fn inherit(spots: &mut [Spot], fresh: &[bool], gone: impl Iterator<Item = Carrie
 
 /// The first link of the hand; the jaw is the next.
 const GRIPPER: usize = 4;
+/// Rolling (rad/s) below which its resistance falls in proportion: what should stand creeps by no more than this.
+const ROLLS: f64 = 1e-3;
+
+/// What slows two bodies that roll on each other with `spin`: a torque of `most` across the normal. It is a limit of its
+/// own: as a part of the contact's friction the least rolling would use that up.
+fn rolling_drag(most: f64, n: &V, spin: &V) -> Option<[f64; 6]> {
+    let k = most / (spin - n * n.dot(spin)).norm().max(ROLLS);
+    (most > 0.).then(|| [k * (1. - n.x * n.x), k * (1. - n.y * n.y), k * (1. - n.z * n.z), -k * n.x * n.y, -k * n.x * n.z, -k * n.y * n.z])
+}
+
 /// Overlap (mm) from which on two contacts of a pair that push against each other count as stuck.
 const STUCK: f64 = 0.05;
 
@@ -341,10 +354,18 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
                 let [impulse, couple] = at.map_or_else(|| [V::zeros(); 2], |i| known.swap_remove(i).1);
                 p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach, couple: couple.into(), kept_couple: [0.; 3] });
             }
-            p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
+            p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len(), drag: None });
         }
         inherit(&mut p.spots[begin..], &fresh, known.into_iter().map(|k| k.1));
         forget_stuck(&mut p.spots[begin..]);
+        let resistance = if link.is_none() && o.rolling { geometry.rolling_resistance(a).max(geometry.rolling_resistance(b)) } else { 0. };
+        if resistance > 0. {
+            let spin = bodies[b].spin - bodies[a].spin;
+            for c in p.pairs.iter_mut().rev().take(end - first) {
+                let spots = &p.spots[c.spots.clone()];
+                c.drag = spots.first().and_then(|s| rolling_drag(resistance * spots.iter().map(|s| crate::soft::dot(&s.impulse, &s.normal).max(0.)).sum::<f64>(), &V::from(s.normal), &spin));
+            }
+        }
         first = end;
     }
     let mut keys: Vec<([u32; 2], u32)> = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).collect();
@@ -355,7 +376,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
         let first = k == 0 || (own[k - 1].0, own[k - 1].1) != (*i, *j);
         if first {
             let link: Six = std::array::from_fn(|r| std::array::from_fn(|c| speeds[*j][r][c] - speeds[*i][r][c]));
-            p.pairs.push(Couple { nodes: [FIXED, arm], link: Some(Box::new(link)), spots: p.spots.len()..p.spots.len() });
+            p.pairs.push(Couple { nodes: [FIXED, arm], link: Some(Box::new(link)), spots: p.spots.len()..p.spots.len(), drag: None });
         }
         p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.firm_damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3], reach: [0.; 2], couple: [0.; 3], kept_couple: [0.; 3] });
         let here = p.pairs.last_mut().unwrap();
@@ -521,7 +542,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
     if o.watch > 0 {
         for (t, c) in touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair.contains(&(o.watch as u32))) {
             for (s, x) in t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]) {
-                eprintln!("WATCH {} {:?} id {} mu {:.2} gap {:.4} at {:.2?} n {:.2?} impulse {:.1?}", (t_now / dt).round(), t.pair, s.id, x.mu, s.gap, x.at, x.normal, x.impulse);
+                eprintln!("WATCH {} {:?} id {} mu {:.2} gap {:.4} at {:.5?} n {:.5?} impulse {:.4?}", (t_now / dt).round(), t.pair, s.id, x.mu, s.gap, x.at, x.normal, x.impulse);
             }
         }
     }
@@ -614,6 +635,20 @@ mod tests {
                 assert!((a - b).abs() < 0.02 * (1. + a.abs()), "turned by {turned}: {other:?} instead of {straight:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_rolling_body_is_slowed_by_load_times_resistance_and_no_more() {
+        // A load of 4 at 0.01 mm takes 0.04 of the turning impulse in a tick, across the normal only.
+        let (n, spin) = (V::z(), V::new(3., 4., 7.));
+        let drag = super::rolling_drag(0.04, &n, &spin);
+        let pair = Couple { nodes: [FIXED, 0], link: None, spots: 0..0, drag };
+        let torque = pair.dragged(&spin.into());
+        assert!((torque[0] - 0.04 * 0.6).abs() < 1e-12 && (torque[1] - 0.04 * 0.8).abs() < 1e-12 && torque[2] == 0., "{torque:?}");
+        // What stands is held against all but a creep, and no load gives nothing.
+        let torque = Couple { nodes: [FIXED, 0], link: None, spots: 0..0, drag: super::rolling_drag(0.04, &n, &V::zeros()) }.dragged(&[1e-3, 0., 0.]);
+        assert!((torque[0] - 0.04).abs() < 1e-12, "{torque:?}");
+        assert!(super::rolling_drag(0., &n, &spin).is_none());
     }
 
     #[test]

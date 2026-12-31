@@ -24,6 +24,8 @@ use std::time::Instant;
 const LEAST_MU: f64 = 1e-3;
 /// Steps before the slips begin to follow.
 const FAR_OFF: usize = 3;
+/// Speed (mm/s) by which a contact that holds may still yield because the cone's sides are rounded.
+const ROUNDING: f64 = 0.01;
 
 #[inline(always)]
 fn dot<const D: usize>(a: &[f64; D], b: &[f64; D]) -> f64 {
@@ -289,10 +291,12 @@ impl<const D: usize> Point<D> {
     }
 
     fn end(&self, s: &mut Spot) {
-        // Remembered is the load of the spring at the speed that came out. The solver's own is lower or higher by what its
-        // slip is off, and a contact that remembered that would sink by as much in every tick.
+        // Remembered is the load of the spring at the speed that came out. The solver's own is off by what its slip is off,
+        // and by what it has not settled, and a contact that remembered that would sink by as much in every tick. Only a
+        // load that comes from the rounding of the cone's side stays: it may be all that carries a light piece.
         let along = dot(&self.n, &self.v);
-        let load = (self.push - self.firm * along).max(0.);
+        let spring = (self.push - self.firm * along).max(0.);
+        let load = spring.max(self.p.min(spring + self.firm * ROUNDING));
         // What damping gives is not remembered: it would add up instead of calming anything.
         let load = (load + s.damp * along).clamp(0., 2. * load);
         s.kept = from_fn(|k| load * self.n[k] + self.f[k]);
@@ -363,8 +367,8 @@ impl Problem {
             h[order.at(i, i).0] = self.mass[i];
         }
         for (k, pair) in self.pairs.iter().enumerate() {
-            let from = pair.spots.start;
-            of_pair!(all, k, points => gather(pair, |i| points[i - from].at, u.len() - 1, order, h, g, |i| points[i - from].pushed()));
+            let (from, speed) = (pair.spots.start, if pair.drag.is_some() { self.between(pair, u) } else { [0.; 6] });
+            of_pair!(all, k, points => gather(pair, &speed, |i| points[i - from].at, u.len() - 1, order, h, g, |i| points[i - from].pushed()));
         }
     }
 
@@ -394,6 +398,11 @@ impl Problem {
             }
             for (k, pair) in self.pairs.iter().enumerate() {
                 let r = self.between(pair, &du);
+                if pair.drag.is_some() {
+                    let slowed = pair.dragged(&lower(&r));
+                    a += dot(&slowed, &lower(&self.between(pair, u)));
+                    b += dot(&slowed, &lower(&r));
+                }
                 of_pair!(all, k, points => for (c, i) in points.iter().zip(pair.spots.clone()) {
                     from[i] = join(&upper(&c.v), &lower(&c.v));
                     let x = c.felt(&r);
@@ -548,7 +557,7 @@ mod tests {
     /// Solve for a body, with the arm at rest beside it.
     fn solved(free: S, inertia: Six, spots: Vec<Spot>, path: Path) -> (Problem, S, Cost) {
         let mut u = vec![free, [0.; 6]];
-        let pairs = vec![crate::soft::Pair { nodes: [crate::newton::FIXED, 0], link: None, spots: 0..spots.len() }];
+        let pairs = vec![crate::soft::Pair { nodes: [crate::newton::FIXED, 0], link: None, spots: 0..spots.len(), drag: None }];
         let mut p = Problem { mass: vec![inertia, body(100., 100.)], free: u.clone(), pairs, spots };
         let order = Symbolic::new(2, &p.joined());
         let cost = p.solve(&LAW, &path, &mut u, &order);
@@ -610,11 +619,16 @@ mod tests {
         let mut s = spot([0.; 3], [0., 0., 1.], 0.);
         c.end(&mut s);
         assert!((s.kept[2] - 4.).abs() < 1e-9, "{:?}", s.kept);
+        // A load so small that it is only the rounding of the cone's side stays: it may be all that carries a light piece.
+        let mut c = point(0., [0.; 3], [0.; 3]);
+        (c.p, c.s) = (0.02, 0.007);
+        c.end(&mut s);
+        assert!((s.kept[2] - 0.02).abs() < 1e-9, "{:?}", s.kept);
         // Nor does a point that parts remember any.
         let mut c = point(-1., [0.; 3], [0.; 3]);
         settle(&mut c);
         c.end(&mut s);
-        assert_eq!(s.kept[2], 0.);
+        assert!(s.kept[2] < 1e-6, "{:?}", s.kept);
     }
 
     #[test]
