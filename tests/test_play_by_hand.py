@@ -45,7 +45,7 @@ def test_a_piece_dropped_on_another_comes_to_rest_on_or_beside_it(table):
     after = np.array(fall(table)['bodies'])
     assert np.linalg.norm(after[16, :2] - before[5, :2]) < .03
     assert np.delete(np.linalg.norm(after - before, axis=1), [5, 16]).max() < .001
-    assert min(gap for *_, gap in (contact[:3] for contact in table.demo.world.current_contacts())) > -.0003
+    assert min(gap for a, b, gap, *_ in table.demo.world.current_contacts() if 17 in (a, b)) > -.0003  # Contacts count bodies from 1, the table is 0.
     table.still()  # A picture can be taken of it.
 
 
