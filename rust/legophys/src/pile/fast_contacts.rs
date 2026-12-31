@@ -14,7 +14,7 @@ use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 
 /// Contacts are reported from this gap on (mm), plus what the two can close within the tick, up to `FAR` (20 mm: 10 m/s).
 /// Whatever is not reported before it touches is found inside the other piece a tick later.
-const MARGIN: f64 = 0.2;
+pub(super) const MARGIN: f64 = 0.2;
 const FAR: f64 = 20.;
 /// Normals that differ by less than this (cosine) share a contact plane.
 const PLANE: f64 = 0.98;

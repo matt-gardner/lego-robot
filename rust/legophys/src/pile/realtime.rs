@@ -217,7 +217,35 @@ fn mass(b: &Body, com: &V) -> Six {
 /// Impulses up to this count as none in reports (0.08 mN over a tick).
 const TRACE: f64 = 0.06;
 
+fn links_of<'a>(robot: Option<&'a arm::coupled::Robot>, frames: &'a [Isometry3<f64>; 6]) -> fast_contacts::Links<'a> {
+    match robot {
+        Some(r) => fast_contacts::Links { shapes: r.link_shapes(), poses: frames, friction: std::array::from_fn(|i| r.link_friction(i)) },
+        None => fast_contacts::Links { shapes: &[], poses: &[], friction: [0.; 6] },
+    }
+}
+
+/// How far (mm) a piece may end inside another for want of a contact before the tick is done again.
+const THROUGH: f64 = 0.05;
+
+/// What a tick that is done again takes over from its first go: how far each body went (mm), which are searched for that
+/// far now; the joints' speeds before, for the arm is prepared only once; and which pieces sleep.
+struct Again {
+    ways: Vec<f64>,
+    before: arm::dynamics::Q,
+    asleep: Vec<bool>,
+}
+
 pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64) -> f32 {
+    // A piece that is struck may go farther within the tick than its contacts were searched for: it would end inside
+    // whatever is there. Then the tick is done again from its start with those contacts too.
+    match go(geometry, poses, bodies, dt, gravity, robot.as_deref_mut(), t, None) {
+        Ok(deepest) => deepest,
+        Err(again) => go(geometry, poses, bodies, dt, gravity, robot, t, Some(again)).unwrap_or_else(|_| unreachable!("a tick is done again once")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64, again: Option<Again>) -> Result<f32, Again> {
     let o = settings();
     let n = poses.len();
     let clock = busy();
@@ -230,10 +258,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let mut memory = rest::with_realtime(std::mem::take);
     let Memory { finder, touches, impulses, changed, pull, rest } = &mut memory;
     let frames = robot.as_ref().map_or([Isometry3::identity(); 6], |r| r.frames());
-    let links = match &robot {
-        Some(r) => fast_contacts::Links { shapes: r.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| r.link_friction(i)) },
-        None => fast_contacts::Links { shapes: &[], poses: &[], friction: [0.; 6] },
-    };
+    let links = links_of(robot.as_deref(), &frames);
     static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     let bound = *BOUND.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_BOUND").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1));
     let finder_before = finder.as_ref().map_or(0, |f| f.bodies());
@@ -241,9 +266,13 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         // The arm's links are numbered after the pieces: with other pieces the old numbers mean nothing.
         impulses.clear();
     }
-    finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, None, touches);
+    finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, again.as_ref().map(|a| &a.ways[..]), touches);
     let searched = busy();
-    let asleep = if o.sleep { asleep(rest, poses, bodies, touches) } else { vec![false; n] };
+    let asleep = match &again {
+        Some(a) => a.asleep.clone(),
+        None if o.sleep => asleep(rest, poses, bodies, touches),
+        None => vec![false; n],
+    };
     let idle = |t: &Touch| (t.pair[1] as usize) < n && t.pair.iter().any(|&b| asleep[b as usize]);
     let still: Vec<Touch> = touches.iter().filter(|t| idle(t)).cloned().collect();
     touches.retain(|t| !idle(t));
@@ -253,8 +282,12 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     // Without an arm its place in the equations is taken by joints that nothing moves.
     let (mut before, mut free, mut joints) = (arm::dynamics::Q::zeros(), arm::dynamics::Q::zeros(), rapier3d::na::Matrix6::identity());
     if let Some(robot) = &mut robot {
-        before = robot.direct().0;
-        robot.prepare(t, dt, poses, bodies, geometry);
+        if let Some(a) = &again {
+            before = a.before;
+        } else {
+            before = robot.direct().0;
+            robot.prepare(t, dt, poses, bodies, geometry);
+        }
         let (speeds, inverse, _) = robot.direct();
         (free, joints) = (speeds, inverse.try_inverse().expect("the arm's mass matrix"));
     }
@@ -283,8 +316,9 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     // bodies in about the same direction: friction is bound by the last load, and a brick that slides fast gets new
     // points in every tick.
     let mut last: HashMap<[u32; 2], Vec<(u32, Carried)>> = HashMap::with_capacity(touches.len());
-    let carried: Vec<(([u32; 2], u32), Carried)> = still.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).filter_map(|k| impulses.remove(&k).map(|x| (k, x))).collect();
-    for ((pair, id), x) in impulses.drain() {
+    let carried: Vec<(([u32; 2], u32), Carried)> = still.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).filter_map(|k| impulses.get(&k).map(|x| (k, *x))).collect();
+    // Copied, not taken: should the tick be done again, it needs them once more.
+    for (&(pair, id), &x) in impulses.iter() {
         last.entry(pair).or_default().push((id, x));
     }
     let mut first = 0;
@@ -374,6 +408,42 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
     let started = o.dump.as_ref().map(|_| dump(&p, &u));
     let cost = p.solve(&law, &path, &mut u, &order);
+    if again.is_none() {
+        let mut ways = vec![0.; n];
+        for (k, &b) in members.iter().enumerate() {
+            let spin = V::new(u[k][3], u[k][4], u[k][5]);
+            let (now, turn) = ((V::new(u[k][0], u[k][1], u[k][2]) + spin.cross(&com[b])).norm() * dt, spin.norm() * dt);
+            let (was, turned) = (bodies[b].velocity.norm() * dt, bodies[b].spin.norm() * dt);
+            // Looked for: as far as it went in the last tick, and a margin. No piece reaches farther than 120 mm.
+            if now - was + 120. * (turn - turned).max(0.) > fast_contacts::MARGIN {
+                let half = f64::from(geometry.shape(b).compute_local_aabb().half_extents().norm());
+                if now - was + half * (turn - turned) > fast_contacts::MARGIN {
+                    ways[b] = now + half * turn;
+                }
+            }
+        }
+        if ways.iter().any(|&w| w > 0.) {
+            // It matters only if such a piece would go through something that its contacts did not have.
+            let mut more = Vec::new();
+            finder.as_mut().expect("just used").find(geometry, poses, &links_of(robot.as_deref(), &frames), Some(&ways), &mut more);
+            let speed = |b: usize, at: &V| {
+                let s = if b >= n { crate::soft::times(&speeds[b - n], &u[arm]) } else if node[b] == FIXED { [0.; 6] } else { u[node[b]] };
+                V::new(s[0], s[1], s[2]) + V::new(s[3], s[4], s[5]).cross(at)
+            };
+            let through = more.iter().filter(|t| t.pair.iter().any(|&b| ways.get(b as usize).is_some_and(|&w| w > 0.))).any(|t| {
+                let [a, b] = t.pair.map(|b| b as usize);
+                let known: Vec<u32> = touches.iter().filter(|o| o.pair == t.pair).flat_map(|o| o.points[..o.count as usize].iter().map(|s| s.id)).collect();
+                t.points[..t.count as usize].iter().filter(|s| !known.contains(&s.id)).any(|s| {
+                    let at = com[a] + s.arms[0];
+                    s.gap + t.normal.dot(&(speed(b, &at) - speed(a, &at))) * dt < -THROUGH
+                })
+            });
+            if through {
+                rest::with_realtime(|m| *m = memory);
+                return Err(Again { ways, before, asleep });
+            }
+        }
+    }
     for (i, v) in u[arm].iter().enumerate().filter(|_| limit > 0.) {
         if pull[i] != 0. {
             if v * pull[i] > 0. { pull[i] = 0.; }
@@ -463,7 +533,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             searched - clock, armed - searched, built - armed + done - solved, ordered - built, cost.assembly, cost.factor, cost.rest, done - clock], deepest * 1e3);
     }
     rest::with_realtime(|m| *m = memory);
-    deepest as f32
+    Ok(deepest as f32)
 }
 
 /// Write every 25th problem for experiments with solvers: sizes, then a line per node, pair and spot.
