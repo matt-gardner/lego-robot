@@ -196,6 +196,7 @@ def main():
     parser.add_argument('--processes', type=int, default=3)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=10 ** 6)
+    parser.add_argument('--panel', action='store_true', help='guard piles only, for measuring; never for training')
     args = parser.parse_args()
     vars(args).update(attempts=[], taught_piles=None, near=True, from_mm=(4., 40.), three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=False, used=None, further_pieces=0, moments=1,
                       corrections=args.out / 'all')

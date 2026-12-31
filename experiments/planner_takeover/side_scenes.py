@@ -244,6 +244,9 @@ def check(job):
 def jobs(args):
     rng, names, hashes = np.random.default_rng(args.seed), *reserved_piles(args.data)
     names = names | guard_piles(args.data) | set(args.not_piles.read_text().split())
+    if getattr(args, 'panel', False):  # Only for measuring: piles that nothing is ever taught from, and none else.
+        assert 'EVALUATION-ONLY' in str(args.out.resolve()), 'a panel on guard piles needs EVALUATION-ONLY in its folder name'
+        names = {path.name for path in (args.data / 'piles').glob('pile_*')} - guard_piles(args.data) | reserved_piles(args.data)[0]
     pieces = {}
 
     def fits(pile):
@@ -278,6 +281,7 @@ def main():
     parser.add_argument('--processes', type=int, default=4)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=10 ** 6)
+    parser.add_argument('--panel', action='store_true', help='guard piles only, for measuring; never for training')
     args = parser.parse_args()
     vars(args).update(near=True, from_mm=(4., 40.), three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=False, used=None, further_pieces=0, moments=1, corrections=args.out / 'all')
     for name in ('states', 'all/trajectories'):
