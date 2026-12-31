@@ -77,7 +77,8 @@ def look(arm, line, recording, motion, taken):
 
     def right(tick):
         if tick not in known:
-            known[tick] = fitting(arm, planner.Scene(recording.pile.part_bytes, body(tick), recording.static_boxes), target, arm.site(joints[tick]), joints[tick])
+            asked = arm, planner.Scene(recording.pile.part_bytes, body(tick), recording.static_boxes), target, arm.site(joints[tick]), joints[tick]
+            known[tick] = fitting(*asked, finer=False) or fitting(*asked)  # To choose moments the usual ones do; the finer are ten times as many.
         return known[tick]
     rows = line['outcome']['touches']['rows']
     clear = lambda tick: not any(piece != target for _, piece, *_ in last_touch(rows, tick)) and not (last_touch(rows, tick) and held_up(arm, told, joints, tick))  # Later ones can only be answered by going up and over.

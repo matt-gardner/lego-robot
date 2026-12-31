@@ -42,10 +42,10 @@ def between(a, b):
     return min(apart, math.pi - apart)
 
 
-def fitting(arm, scene, target, hand, joints):
+def fitting(arm, scene, target, hand, joints, finer=True):
     """``[(site, quaternion, way)]`` of every grasp that fits, at most one place in each 4 mm for one attitude."""
     obstacles, found, seen = continuation.Obstacles(scene, target), [], set()
-    for option in continuation.nearest_grasps(arm, scene, target, hand, joints):
+    for option in continuation.nearest_grasps(arm, scene, target, hand, joints, finer):
         key = (round(option[4], 3), round(option[5], 3), *np.round(option[1] / .004).astype(int))
         if key in seen:
             continue
