@@ -128,6 +128,8 @@ struct Point {
     part: f64,
     bend: f64,
     room: f64,
+    /// The impulse that the speeds have in them: the forecast of the last step, before the bounds.
+    given: T,
 }
 
 /// How the products shrink: at first, per step, at last (relative to w `begin` squared, and to the bound squared).
@@ -166,7 +168,7 @@ impl Problem {
             let f = if size > 0.9 * bound { held.map(|h| h * 0.9 * bound / size) } else { held };
             let room = bound * bound - dot(&f, &f);
             let l = if bound > 0. { path.rub * bound * bound / room } else { 0. };
-            Point { at: s.at, n: s.normal, firm, push, held, bound, v, p, s: p - x, f, l, aim: (0., [0.; 3]), share: 0., part: 0., bend: 0., room }
+            Point { at: s.at, n: s.normal, firm, push, held, bound, v, p, s: p - x, f, l, aim: (0., [0.; 3]), share: 0., part: 0., bend: 0., room, given: [0.; 3] }
         }).collect();
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
@@ -222,6 +224,7 @@ impl Problem {
                     let dv = [r[0] + t[0], r[1] + t[1], r[2] + t[2]];
                     largest = largest.max(dot(&dv, &dv));
                     let along = dot(&c.n, &dv);
+                    c.given = std::array::from_fn(|k| (c.aim.0 - c.firm * c.share * along) * c.n[k]);
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     // The load follows its forecast where that leaves slack; the slack always fits the speed, or load
                     // and slack could both vanish before they agree with it, and the point would be stuck.
@@ -233,6 +236,7 @@ impl Problem {
                         let across: T = std::array::from_fn(|k| dv[k] - along * c.n[k]);
                         let turn = c.bend * dot(&c.f, &across);
                         let f: T = std::array::from_fn(|k| c.aim.1[k] - w * (c.part * across[k] - turn * c.f[k]));
+                        (0..3).for_each(|k| c.given[k] += f[k]);
                         let edge = c.bound * (1. - path.hold * rub.min(1.));
                         let size = dot(&f, &f).sqrt();
                         c.f = if size > edge { f.map(|x| x * edge / size) } else { f };
@@ -254,7 +258,7 @@ impl Problem {
             // What damping gives is not remembered: it would add up instead of calming anything.
             let load = (c.p + s.damp * dot(&c.n, &c.v)).clamp(0., 2. * c.p);
             s.kept = std::array::from_fn(|k| load * c.n[k] + c.f[k]);
-            s.impulse = std::array::from_fn(|k| c.p * c.n[k] + c.f[k]);
+            s.impulse = c.given;
         }
         cost.rest = clock.elapsed().as_secs_f64() * 1e6 - cost.assembly - cost.factor;
         cost

@@ -61,6 +61,8 @@ pub(crate) const STATIC_PART_ID_BASE: usize = STATIC_ID_BASE + 500_000;
 const STATIC_PARTS_TRAILER: &[u8] = b"LPSTATPRT\x01";
 /// Ticks for which the arm still counts as pressing (direct.rs), one byte; only written if not 0.
 const PRESSING_TRAILER: &[u8] = b"LPPRESSNG\x01";
+/// Contacts and impulses that the real-time step remembers (realtime.rs); only written if it has run.
+const REALTIME_TRAILER: &[u8] = b"LPREALTIM\x01";
 
 #[pyclass(module = "legophys._native")]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -143,6 +145,10 @@ impl World {
         if self.rest.pressing > 0 {
             framed.extend_from_slice(PRESSING_TRAILER);
             framed.push(self.rest.pressing.min(255) as u8);
+        }
+        if let Some(saved) = self.rest.realtime.save() {
+            framed.extend_from_slice(REALTIME_TRAILER);
+            framed.extend(bincode::serialize(&saved).map_err(|e| PyValueError::new_err(e.to_string()))?);
         }
         Ok(framed)
     }
@@ -1530,6 +1536,12 @@ impl World {
         if let Some((&ticks, after)) = rest.strip_prefix(PRESSING_TRAILER).and_then(|t| t.split_first()) {
             memory.pressing = ticks.into();
             rest = after;
+        }
+        if let Some(t) = rest.strip_prefix(REALTIME_TRAILER) {
+            let mut c = std::io::Cursor::new(t);
+            let saved = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
+            memory.realtime = super::realtime::Memory::load(saved);
+            rest = &t[c.position() as usize..];
         }
         if !rest.is_empty() {
             return Err(PyValueError::new_err("trailing bytes after snapshot"));

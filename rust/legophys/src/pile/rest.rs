@@ -85,7 +85,7 @@ pub(crate) struct Memory {
     /// carry it, in a trailer of its own.
     #[cfg_attr(feature = "python", serde(skip))]
     pub pressing: u32,
-    /// Of the real-time step: its contact finder and last impulses. Not in snapshots yet: a restored world starts cold.
+    /// Of the real-time step: its contact finder and last impulses. Snapshots carry it in a trailer of its own.
     #[cfg_attr(feature = "python", serde(skip))]
     pub realtime: super::realtime::Memory,
 }
