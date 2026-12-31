@@ -53,12 +53,22 @@ def run(file, engine, label, settings):
         for thing in arm.robot.doc['description']['fixed']:
             if thing['kind'] == 'plane': thing['size'][:2] = [table, table]
     demo = demo_recorder.Demonstration(arm, scene, 'push', target, p)
+    # When the two jaws first press the piece from opposing sides, in which phase, and with what forces (N).
+    recorder, pinches, ticks, measure = demo.recorder, [], [0], demo.recorder._measure
+    def watched():
+        before = recorder.pinched; measure(); ticks[0] += 1
+        if recorder.pinched > before and len(pinches) < 3:
+            force = {4: np.zeros(3), 5: np.zeros(3)}
+            for kind, link, _, impulse in recorder._contacts()[0]:
+                if kind == 'arm' and link in force: force[link] = force[link] + np.asarray(impulse) / .002
+            pinches.append([ticks[0], str(recorder.phase), *(np.round(force[k], 3).tolist() for k in (4, 5))])
+    recorder._measure = watched
     try: good, report = demo.run()
     except demo_recorder.Failed as error: good, report = False, dict(failure=str(error))
     except Exception as error: good, report = False, dict(failure=f'{type(error).__name__}: {error}'[:200], broke=True)
     start, now = np.asarray(demo.recorder.start, float)[:, :3], np.asarray(demo.world.poses(), float)[:, :3]
     gone = (now[:, 2] < start[:, 2].min() - .003) | (np.linalg.norm(now - start, axis=1) > .4) | ~np.isfinite(now).all(1)
-    row = dict(pile=name, target=target, pieces=len(scene.poses), success=bool(good), strokes=demo.strokes, lost=int(gone.sum()),
+    row = dict(pile=name, target=target, pieces=len(scene.poses), table=table, pinch_from=pinches, success=bool(good), strokes=demo.strokes, lost=int(gone.sum()),
                goal_mm=float(np.linalg.norm(np.asarray(demo.centre())[:2] - p['goal']) * 1e3), arm_depth_mm=demo.world.arm_depth() * 1e3,
                report={k: v for k, v in report.items() if isinstance(v, (int, float, str, bool))})
     with open(file.parent / f'{label}.jsonl', 'a') as f: f.write(json.dumps(row, default=float) + '\n')
