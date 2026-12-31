@@ -27,6 +27,7 @@ from urllib.parse import urlsplit, parse_qs
 from so101.training_data_browser import TrainingDataBrowser
 from so101.lego_data_browser import LegoDataBrowser
 from so101.bucket_dashboard import BucketDashboard
+from so101.loop_dashboard import loop_page
 from so101.rl_cycles_dashboard import rl_page
 from so101.sft_training_dashboard import sft_training
 
@@ -608,6 +609,7 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/status.js": ("status.js", "text/javascript; charset=utf-8"),
         "/status.css": ("status.css", "text/css; charset=utf-8"),
         "/plan.js": ("plan.js", "text/javascript; charset=utf-8"),
+        "/loop.js": ("loop.js", "text/javascript; charset=utf-8"),
         "/plan.css": ("plan.css", "text/css; charset=utf-8"),
     }
 
@@ -735,6 +737,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                         self.respond(500, {"error": f"Cannot read the training plan: {error}"})
                 else:
                     self.respond(404, {"error": "No training plan has been published yet"})
+            elif path == "/api/loop":
+                self.respond(200, loop_page(root))
             elif path == "/api/review":
                 index = review / "index.json"
                 geometry = review / "geometry" / "manifest.json"
