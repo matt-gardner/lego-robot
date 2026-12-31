@@ -66,7 +66,7 @@ free cores should set `LEGOPHYS_CONTACT_THREADS=4`. Those that are set appear in
 | `LEGOPHYS_CONE_SHRINK`, `_HOLD` | 0.1, 0.05 | Shrinking of that distance per step; how near a contact may come to its cone's side |
 | `LEGOPHYS_CONE_SHARE` | 0.5 | Part of the way that a slip goes per step. At 0.25, together with `CONTACT_NEAR_FIRST`, 17 of 18 tiles tipped |
 | `LEGOPHYS_CONE_LOOSE`, `_MISSED` | 30, 5 | When a solve that has not settled is done again the sure way, mm/s |
-| `LEGOPHYS_CONE_NEAT` | 0.002 | Force (N) that a contact cannot give, such as a pull, from which on a solve is finished the sure way. Costs a fifth to a quarter of the time in a dragged pile; without it contacts pulled with up to 0.6 N for a tick |
+| `LEGOPHYS_CONE_NEAT` | 0.002 | Force (N) that a contact cannot give, such as a pull, from which on a solve is finished the sure way; a hundredth of it at the hand. Costs a fifth to a quarter of the time in a dragged pile; without it contacts pulled with up to 0.6 N for a tick |
 | `LEGOPHYS_CONE_ROUNDS`, `_AGREED` | 4, 3 | Most solves with fixed slips, and by how much (mm/s) these may be off |
 
 Reports for looking into a tick, all off by default: `LEGOPHYS_SOFT_LOG=N` (a line every N ticks: steps, points, times),

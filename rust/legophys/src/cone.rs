@@ -26,6 +26,8 @@ const LEAST_MU: f64 = 1e-3;
 const FAR_OFF: usize = 3;
 /// Speed (mm/s) by which a contact that holds may still yield because the cone's sides are rounded.
 const ROUNDING: f64 = 0.01;
+/// How many times stricter contacts of the hand are than others about impulses that no contact can give.
+const HAND: f64 = 100.;
 
 #[inline(always)]
 fn dot<const D: usize>(a: &[f64; D], b: &[f64; D]) -> f64 {
@@ -290,7 +292,13 @@ impl<const D: usize> Point<D> {
     fn foresaw(&self) -> (f64, f64) {
         let (p, f) = self.split(&self.given);
         let off: [f64; D] = from_fn(|k| f[k] - self.aim.1[k]);
-        ((dot(&f, &f).sqrt() - self.mu * p).max(-p), (dot(&off, &off) + (p - self.aim.0).powi(2)).sqrt() / self.soft)
+        (self.excess(p, &f), (dot(&off, &off) + (p - self.aim.0).powi(2)).sqrt() / self.soft)
+    }
+
+    /// By how much an impulse pulls, or its friction exceeds what its load allows. Contacts of the hand (those with a
+    /// reach) count `HAND` times: a pull there looks like a second jaw that presses from behind.
+    fn excess(&self, p: f64, f: &[f64; D]) -> f64 {
+        (dot(f, f).sqrt() - self.mu * p).max(-p) * if D == 6 { HAND } else { 1. }
     }
 
     /// Take on the change `r` of the bodies' speeds. Returns the squares of the change of speed at the point and of how far
@@ -306,7 +314,7 @@ impl<const D: usize> Point<D> {
         self.advance(p, &f, hold);
         let left: [f64; D] = from_fn(|k| f[k] - self.f[k]);
         let missed = dot(&left, &left) + (p - self.p) * (p - self.p);
-        (dot(&dv, &dv), missed / (self.soft * self.soft), (dot(&f, &f).sqrt() - self.mu * p).max(-p))
+        (dot(&dv, &dv), missed / (self.soft * self.soft), self.excess(p, &f))
     }
 
     fn end(&self, s: &mut Spot) {
