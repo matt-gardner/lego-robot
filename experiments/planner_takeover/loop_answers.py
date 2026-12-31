@@ -99,6 +99,8 @@ def look(arm, line, recording, motion, taken):
         return chosen, seen
     near = [k for k, tick in enumerate(ticks) if 0 < tick < min(until, len(joints)) and told[tick - 1, 5] >= grasping.SHUT and at(tick)[1] < NEAR and clear(tick)]
     place, empties = line['command'] == 'place', 0
+    look.near, look.right = near, lambda k: right(ticks[k])  # For who needs other moments, should these get no answer.
+    look.free = [k for k, tick in enumerate(ticks) if 0 < tick < min(until, len(joints)) and told[tick - 1, 5] >= grasping.SHUT and clear(tick)]
     if line['success'] and not place:
         return [(near[0], 'at the piece, succeeded', right(ticks[near[0]]))] if near else [], seen
     for k in near if not place else ():

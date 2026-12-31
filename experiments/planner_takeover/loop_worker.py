@@ -5,7 +5,8 @@ usage: loop_worker.py run LOOP WORK --not-piles FILE ... [--processes 4] [--seed
        loop_worker.py sheet LOOP WORK [--last 30]                               folders of the newest answers, for sheets_of.py
 
 plays    LOOP/plays/attempts.jsonl, newest first; only failed grasps and places, of allowed piles, at most OLD_S old. What is older is skipped and counted.
-         Moments of loop_answers.py: stands wrong, closes empty, aims wrong, after an empty closing; at most two a play. Where there are more, every second play (by a hash of its name) has one of its closings replaced by the moment after it
+         Moments of loop_answers.py: stands wrong, closes empty, aims wrong, after an empty closing; at most two a play. Where there are more, every second play (by a hash of its name) has one of its closings replaced by the moment after it.
+         A play whose moments give no lesson is asked at others, at most TRIES in all: any at the piece with nothing touched, those just before first; then any on the way there
 mass     while no play waits: stand_mass.py, one pile a job, three pieces; then the next seed. Piles that come in later are found by themselves
 audit    in the same process, right after each answer: rules of next_set_audit.py; the grasp of a place is measured against the plan it carried out (lesson_list.py). Then ``corrections.refusal`` against the pinned view of the ordinary recordings
 answers  LOOP/answered/trajectories by rename, then the line in LOOP/answered.jsonl. At most MOST_A_TASK for a piece of a pile over both lists; mass counts a robot's place (a seed) as its own task
@@ -32,21 +33,28 @@ import loop_answers
 import next_set_audit
 import own_attempts
 import place_error
+import play_answers
 import stand_mass
 import turned_blind
 from arrival import arrived
 from guard import guard_piles
 from other_targets import evaluation_piles, reserved_piles
+from planner_takeover import Moment, at_decision, keep_correction
 from rl_starts import ask_only
+from so101 import arm_planner as planner
 from so101 import corrections
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
+from so101.episodes import Slot
+from so101.policy_trial import PolicyTrial
 from so101.sft_view import SftView, upcoming_piles
 from so101.trajectory_data import load_trajectory
 
 DATA = loop_answers.DATA
 OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 900, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
 MASS = dict(pieces=3, each=1, fewest=40)
+TRIES, BUDGET_S, SPACED = 7, 150., .3  # Moments of one play asked about at most; processor's seconds after which no other moment is begun; seconds between two of them.
+WRONG, HELD_S = 'wrong piece in the jaws', .3
 CHANGED, KEPT = (side, side.turning, demo_recorder, grasping, stand_mass), []  # Modules whose names some jobs replace.
 
 
@@ -89,7 +97,75 @@ def audited(folder):
             named.append('never closes')
         return dict(folder=str(folder), named=named, frames=dict(seen=sight.get('seen150'), start=sight['start'], closes=sight['closes']), turn_deg=round(row['start_turn'], 1), side_mm=round(row['start_side'], 1))
     except Exception as error:
-        return dict(folder=str(folder), named=[f'not measured: {type(error).__name__}'], trace=traceback.format_exc()[-600:])
+        return dict(folder=str(folder), named=[f'not measured: {type(error).__name__}'], frames=None, trace=traceback.format_exc()[-600:])
+
+
+def audited_out(folder):
+    """The same for an answer that first lets go of another piece: such a way goes up and over by its nature, so it is measured by the limits of lesson_list.py."""
+    audit = audited(folder)
+    if audit['frames'] is None:
+        return audit
+    entry, arm = json.loads((Path(folder) / 'trajectory.json').read_text())['correction'], place_error.ARM
+    named = [rule for rule in audit['named'] if rule in ('through itself', 'behind', 'reserved', 'never closes')]
+    if off_its_plan(Path(folder)):
+        named.append('off its own plan')
+    with np.load(Path(folder) / 'motion.npz') as file:
+        phases, joints, told = file['tick_phase'], file['tick_joint_positions_rad'].astype(float), file['requested_joint_targets_rad'].astype(float)
+    start = entry['decision_tick']
+    close = start + int(np.flatnonzero(arrived(phases, told)[start:] == 'close')[0])
+    if np.degrees(np.abs(np.diff(told[start:close:10, 4])).sum() - abs(entry['tries'][-1]['grasp_joints'][4] - joints[start, 4])) > 60:
+        named.append('turns back')
+    shift = entry['hemmed']['shift_mm']
+    if shift['largest'][0] > 20 or shift['moved'] > 8:
+        named.append('moves the others')
+    return dict(audit, named=named)
+
+
+def wrong_moment(line, taken, until):
+    """The first decision at which both jaws have pressed on another piece for ``HELD_S``, or None."""
+    rows, since = line['outcome']['touches']['rows'], None
+    ticks = [round(float(s) / demo_recorder.DT) for s in taken['time_s']]
+    for number, (tick, touched) in enumerate(rows):
+        sides = {}
+        for part, piece, *_ in touched:
+            sides.setdefault(piece, set()).add(part)
+        holds = any(piece != line['target'] and len(parts) > 1 for piece, parts in sides.items())
+        since = (tick if since is None else since) if holds else None
+        end = rows[number + 1][0] if number + 1 < len(rows) else until
+        if holds and (k := next((k for k, at in enumerate(ticks) if max(tick, since + HELD_S / demo_recorder.DT) <= at < min(end, until)), None)) is not None:
+            return k
+    return None
+
+
+def answer_out(args, arm, folder, line, recording, motion, taken, k):
+    """The hand has shut on another piece: let go, rise clear, grasp the told one. As wrong_piece.py makes them, here from the play's own state."""
+    tick, target, attempt, place = round(float(taken['time_s'][k]) / demo_recorder.DT), line['target'], line['attempt'], line['command'] == 'place'
+
+    def replay():
+        return PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=demo_recorder.ENGINE_SHA256, settings=demo_recorder.ENGINE_SETTINGS))
+    trial = at_decision(folder, attempt, arm, tick, motion, replay)
+    recorder, start = trial.demo.recorder, motion['tick_joint_positions_rad'][tick].astype(float)
+    touched = {int(body) - 1 for _, body, *_ in recorder.world.current_arm_contacts()}
+    row, hand = dict(decision=k, moment=WRONG, touches=sorted(touched)), arm.site(start)
+    if not touched - {target}:
+        return dict(row, result='touches no other piece')
+    scene = planner.Scene(trial.demo.scene.parts, np.asarray(trial.demo.world.poses(), float), trial.demo.scene.walls)
+    demo_recorder.ATTEMPT_LIMIT = 180.
+    tries, going = play_answers.answers(arm, Moment(trial), Slot(), hand, place, 3, True)
+    last = tries[-1] if tries else dict(success=False, why='nothing tried')
+    if not last['success']:
+        return dict(row, result='planner fails: ' + str(last.get('why'))[:60])
+    fits, chosen = play_answers.right_at(arm, scene, target, hand, start, going.level), np.asarray(last['grasp'], float)
+    off = hand[:3] - chosen[:3]
+    row.update(off=dict(beside_mm=round(float(np.linalg.norm(off[:2])) * 1e3, 1), high_mm=round(float(off[2]) * 1e3, 1), roll_deg=round(float(np.degrees(last['grasp_joints'][4] - start[4])), 1)), rose_mm=last.get('rose_mm'))
+    label, limits = f'{folder.parent.name}-{attempt}-{k}', trial.limits
+    extra = dict(moment='stands', state_repeats=True, attempt=f'{folder.parent.name}/{attempt}', source_state='attempt', made=f"own {line['command']}, wrong piece", same_state=dict(id=label), play_moment=WRONG, play_success=False,
+                 policy=dict(set=folder.parent.name, attempt=attempt, decision=int(k), of=len(taken['time_s']), success=False, start=line.get('kind'), furthest=line['outcome'].get('furthest')),
+                 side=dict(id=label, place=WRONG, way='out', off=row['off'], source=line['trajectory'], piece=int(target), own=None, wrong=sorted(touched - {target}), rose_mm=row['rose_mm']), flow='arrived', near_switch=False,
+                 hemmed=dict(limits=going.level, firm=False, shift_mm=last['shift_mm'], held=None), right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(float(np.degrees(way)), 1)] for site, quat, way in fits])
+    saved = keep_correction(types.SimpleNamespace(data=DATA / 'data', corrections=args.work / 'made'), dict(name=label, recording=line['trajectory'], late=line['late'], weights=line['weights'], motion=str(folder / 'motion' / f'{attempt}.npz')), recording,
+                            dict(decision=int(k), tick=tick, tries=tries, kind=last['kind']), going, np.clip(taken['plan_rad'][k].astype(float), limits[:, 0], limits[:, 1]), line['outcome']['late_start']['tick'], None if place else target, extra)
+    return dict(row, result='works', kind=last['kind'], saved=saved)
 
 
 def moments(arm, line, recording, motion, taken):
@@ -113,15 +189,35 @@ def play(args, line):
     folder, rows = args.loop / 'plays', []
     arm, recording, motion, taken = loop_answers.opened(folder, line)
     chosen, seen = moments(arm, line, recording, motion, taken)
-    for k, name, fits, after in chosen:
+    near, free, right = loop_answers.look.near, loop_answers.look.free, loop_answers.look.right
+    began, good, time_of = time.process_time(), 0, lambda k: float(taken['time_s'][k])
+
+    def attempt(k, name, fits, after):
         loop_answers.AFTER = after
         try:
-            row = loop_answers.answer(types.SimpleNamespace(out=args.work / 'made'), arm, folder, line, recording, motion, taken, k, name, fits)
+            row = answer_out(args, arm, folder, line, recording, motion, taken, k) if name == WRONG else loop_answers.answer(types.SimpleNamespace(out=args.work / 'made'), arm, folder, line, recording, motion, taken, k, name, fits)
         except Exception as error:
             row = dict(decision=k, moment=name, result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc()[-600:])
         if row.get('saved'):
-            row['audit'] = audited(row['saved'])
+            row['audit'] = (audited_out if name == WRONG else audited)(row['saved'])
         rows.append(row)
+        return bool(row.get('saved') and not row['audit']['named'])
+    wrong = wrong_moment(line, taken, own_attempts.lift_tick(motion, recording.pile.part_bytes[line['target']], line['target']) or len(motion['tick_joint_positions_rad']))
+    if wrong is not None:  # The gravest mistake first, then one of the others.
+        good += attempt(wrong, WRONG, None, False)
+    for row in chosen:
+        if good < MOST and (wrong is None or row is not chosen[-1] or len(chosen) == 1):
+            good += attempt(*row)
+    tried = [k for k, *_ in chosen]
+    for some, name in ((near, 'at the piece'), (free, 'on the way')):  # No lesson yet: other moments of the same play, first those just before the ones that got no answer, then the last ones.
+        middle = time_of(tried[0]) if tried else time_of(some[-1]) if some else 0.
+        for k in sorted(some, key=lambda k: (time_of(k) > middle, abs(time_of(k) - middle))):
+            if good or len(rows) >= TRIES or time.process_time() - began > BUDGET_S:
+                break
+            if all(abs(time_of(k) - time_of(other)) >= SPACED for other in tried):
+                tried.append(k)
+                fits = right(k)
+                good += bool(fits) and attempt(k, name, fits, False)
     return rows, seen
 
 
