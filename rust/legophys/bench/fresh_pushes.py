@@ -48,6 +48,8 @@ def run(file, engine, label, settings):
     from so101 import arm_planner as planner, demo_recorder
     demo_recorder.engine = lambda *a, **k: legophys
     name, target, scene, p = pickle.loads(file.read_bytes())
+    if jitter := int(os.environ.get('JITTER', 0)):  # The same push again with every piece moved by about 2 um: the table's size changes nothing any more.
+        scene.poses[:, :2] += np.random.default_rng(jitter).normal(0, 2e-6, (len(scene.poses), 2))
     arm = planner.Arm(str(next((DATA / 'robot').glob('robot-6d84*.json'))))
     if table := float(os.environ.get('TABLE', 0)):  # Half its width in m; the play page has 5, recordings 0.6.
         for thing in arm.robot.doc['description']['fixed']:
@@ -68,7 +70,7 @@ def run(file, engine, label, settings):
     except Exception as error: good, report = False, dict(failure=f'{type(error).__name__}: {error}'[:200], broke=True)
     start, now = np.asarray(demo.recorder.start, float)[:, :3], np.asarray(demo.world.poses(), float)[:, :3]
     gone = (now[:, 2] < start[:, 2].min() - .003) | (np.linalg.norm(now - start, axis=1) > .4) | ~np.isfinite(now).all(1)
-    row = dict(pile=name, target=target, pieces=len(scene.poses), table=table, pinch_from=pinches, success=bool(good), strokes=demo.strokes, lost=int(gone.sum()),
+    row = dict(pile=name, target=target, pieces=len(scene.poses), table=table, jitter=jitter, pinch_from=pinches, success=bool(good), strokes=demo.strokes, lost=int(gone.sum()),
                goal_mm=float(np.linalg.norm(np.asarray(demo.centre())[:2] - p['goal']) * 1e3), arm_depth_mm=demo.world.arm_depth() * 1e3,
                report={k: v for k, v in report.items() if isinstance(v, (int, float, str, bool))})
     with open(file.parent / f'{label}.jsonl', 'a') as f: f.write(json.dumps(row, default=float) + '\n')

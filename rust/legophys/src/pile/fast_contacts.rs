@@ -702,14 +702,13 @@ fn on_face(face: &SharedShape, shape: &SharedShape, local: &Isometry3<f32>, cent
 
 /// At most four points per plane and eight in all: the deepest, then always the one that widens the support most; last
 /// tick's points come first while they are still among the found ones.
-fn choose(near_first: f64, mut found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next: &mut u32) -> Vec<Known> {
-    let gap = |k: &Known| k.normal.dot(&(relative * k.on[1] - k.on[0]));
-    found.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
+fn choose(near_first: f64, found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next: &mut u32) -> Vec<Known> {
+    let mut found: Vec<(f64, Known)> = found.into_iter().map(|k| (k.normal.dot(&(relative * k.on[1] - k.on[0])), k)).collect();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut used = vec![false; kept.len()];
-    for f in &mut found {
-        let near = |k: &Known| (k.on[0] - f.on[0]).norm();
-        let best = (0..kept.len()).filter(|&i| !used[i] && kept[i].normal.dot(&f.normal) > PLANE && near(&kept[i]) < SAME).min_by(|&i, &j| near(&kept[i]).total_cmp(&near(&kept[j])));
-        if let Some(i) = best {
+    for (_, f) in &mut found {
+        let best = (0..kept.len()).filter(|&i| !used[i]).map(|i| (i, (kept[i].on[0] - f.on[0]).norm())).filter(|&(i, near)| near < SAME && kept[i].normal.dot(&f.normal) > PLANE).min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, _)) = best {
             used[i] = true;
             f.id = kept[i].id;
         }
@@ -717,30 +716,36 @@ fn choose(near_first: f64, mut found: Vec<Known>, relative: &Isometry3<f64>, kep
     let mut out: Vec<Known> = Vec::new();
     let mut plane = 0;
     while !found.is_empty() && out.len() < PER_PAIR {
-        let lead = found[0].normal;
-        let (mut here, rest): (Vec<Known>, Vec<Known>) = found.into_iter().partition(|k| k.normal.dot(&lead) > PLANE);
+        let lead = found[0].1.normal;
+        let (mut here, rest): (Vec<_>, Vec<_>) = found.into_iter().partition(|(_, k)| k.normal.dot(&lead) > PLANE);
         found = rest;
         let from = out.len();
-        let deepest = gap(&here[0]);
+        let deepest = here[0].0;
+        // How far (squared) each is from the nearest that was chosen.
+        let mut spread = vec![f64::INFINITY; here.len()];
         while !here.is_empty() && out.len() < PER_PAIR && out.len() - from < PER_PLANE {
-            let spread = |k: &Known| out[from..].iter().map(|o| (o.on[0] - k.on[0]).norm_squared()).fold(f64::INFINITY, f64::min);
-            // A point much further away than the deepest carries nothing yet. Known points get a head start.
-            let worth = |k: &Known| {
-                let far = if out.len() == from { 1. } else { spread(k) };
-                // Those that can touch before the next search come first, however wide the others stand: the thin ends of a
-                // pin that lies on its collar hang 0.15 mm above the table and must not take the places of the collar's corners.
-                let first = if far >= 0.01 && gap(k) - deepest <= near_first { 1e6 } else { 1. };
-                first * far * if k.id != u32::MAX { 2. } else { 1. } / (1. + (gap(k) - gap(&here[0])).max(0.) * 20.)
-            };
-            let i = if out.len() == from { 0 } else { (0..here.len()).max_by(|&i, &j| worth(&here[i]).total_cmp(&worth(&here[j]))).unwrap() };
-            // Two points in the same place are one.
-            if out.len() > from && spread(&here[i]) < 0.01 {
-                break;
+            let mut i = 0;
+            if out.len() > from {
+                // A point much further away than the deepest carries nothing yet. Known points get a head start.
+                let worth = |(gap, k): &(f64, Known), far: f64| {
+                    // Those that can touch before the next search come first, however wide the others stand: the thin ends of a
+                    // pin that lies on its collar hang 0.15 mm above the table and must not take the places of the collar's corners.
+                    let first = if far >= 0.01 && gap - deepest <= near_first { 1e6 } else { 1. };
+                    first * far * if k.id != u32::MAX { 2. } else { 1. } / (1. + (gap - here[0].0).max(0.) * 20.)
+                };
+                i = here.iter().zip(&spread).map(|(k, &far)| worth(k, far)).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0;
+                // Two points in the same place are one.
+                if spread[i] < 0.01 {
+                    break;
+                }
             }
-            let mut k = here.remove(i);
+            let (g, mut k) = here.remove(i);
+            spread.remove(i);
+            for (far, (_, other)) in spread.iter_mut().zip(&here) {
+                *far = far.min((k.on[0] - other.on[0]).norm_squared());
+            }
             k.plane = plane;
             // The plane has one normal: the second point follows it at the same gap.
-            let g = gap(&k);
             k.normal = lead;
             k.on[1] = relative.inverse_transform_point(&(k.on[0] + lead * g));
             if k.id == u32::MAX {
