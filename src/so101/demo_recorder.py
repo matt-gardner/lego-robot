@@ -185,6 +185,7 @@ class Recorder:
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
         self.request = np.asarray(world.joints(), float)
+        self.rest_of_motion = deque()  # What the motion before still lacks to its end, tick by tick, while the next one is under way already.
         self.requested, self.applied, self.tick_phase, self.step_seconds, self.spent = [], [], [], [], 0.
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
@@ -259,15 +260,16 @@ class Recorder:
             self.support.append(sum(impulse[2] for kind, _, impulse, _ in self._contacts()[0] if kind == 'static'))
 
     def tick(self):
-        gravity, stiffness = self.world.arm_gravity_torque(self.request.tolist())
-        applied = self.request.copy()
+        order = self.request + self.rest_of_motion.popleft() if self.rest_of_motion else self.request
+        gravity, stiffness = self.world.arm_gravity_torque(order.tolist())
+        applied = order.copy()
         applied[:5] += np.asarray(gravity[:5]) / stiffness  # Servos sag without this lead.
         self.world.control(applied.tolist())
         started = time.perf_counter()
         self.world.step(1)
         self.step_seconds.append(time.perf_counter() - started)
         self.spent += self.step_seconds[-1]
-        self.requested.append(self.request.copy())
+        self.requested.append(order.copy())
         self.applied.append(applied)
         self.tick_phase.append(self.phase)
         self.q.append(self.world.joints())
@@ -288,8 +290,11 @@ class Recorder:
         for _ in range(round(seconds / DT)):
             self.tick()
 
-    def move(self, waypoints, seconds, stop=None):
-        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it."""
+    def move(self, waypoints, seconds, stop=None, run_on=0.):
+        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it.
+
+        The last ``run_on`` seconds of it are left to be carried out during the next motion, so that the hand does not stand still between the two.
+        """
         points = np.vstack([self.request, *waypoints])
         legs = np.linalg.norm(np.diff(points, axis=0), axis=1)
         length = np.r_[0., np.cumsum(legs)]
@@ -300,7 +305,11 @@ class Recorder:
         for i in range(1, count + 1):
             u = i / count
             along = length[-1] * u ** 3 * (10 - 15 * u + 6 * u * u)
-            self.request = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            at = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            if i > count - round(run_on / DT) and not stop:
+                self.rest_of_motion.append(at - points[-1])
+                continue
+            self.request = at
             self.tick()
             if stop and stop():
                 return True
@@ -549,12 +558,11 @@ class Demonstration:
 
         def to_begin(seconds=1.5):
             if shift is None:
-                self.phase('approach').move([stroke['above']], seconds)
-                self.phase('descend').move(stroke['path'][:1], 1.5)
-                recorder.hold(.2)
+                self.phase('approach').move([stroke['above']], seconds, run_on=.3)
+                self.phase('descend').move(stroke['path'][:1], 1.5, run_on=.3)
             else:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
-                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
+                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED), run_on=.2)
         for attempt in range(PUSH_STROKES):
             if reach and not attempt:
                 planned = self.centre()
@@ -577,8 +585,7 @@ class Demonstration:
             self.ends.append(self.slide(stroke, 0. if attempt else speed))
             if not attempt:  # Before the hand is taken back, which may drag the piece along.
                 self.first_idle = bool(np.linalg.norm(self.centre()[:2] - before[:2]) < .003)
-            recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2)  # Its target runs ahead of the hand; without this it would creep on.
-            recorder.hold(.2)
+            recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2, run_on=.1)  # Its target runs ahead of the hand; without this it would creep on.
             self.strokes = attempt + 1
             error, moved = np.linalg.norm(goal - self.centre()[:2]), np.linalg.norm(self.centre()[:2] - before[:2])
             idle = idle + 1 if moved < .001 else 0
@@ -622,7 +629,7 @@ class Demonstration:
         heading = 2 * math.atan2(here[6], here[3])
         q = next((q for dz in (.05, .04, .03, .02) if (q := self.arm.ik(here[:3] + [0, 0, dz], heading, self.recorder.request)) is not None), None)
         if q is not None:
-            self.phase('retract').move([np.r_[q, CLOSED]], 1.2)
+            self.phase('retract').move([np.r_[q, CLOSED]], 1.2, run_on=.3)
 
     def slide(self, stroke, speed=0.):
         """Push along ``stroke`` toward its aim, steering by where the piece really is. Returns why it ended. ``speed`` is the hand's at the start."""
