@@ -44,8 +44,9 @@ fn settings() -> &'static Settings {
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
-        // The robot's model: MuJoCo's condim 6, 5 mm against twisting; against rolling as between any two pieces.
-        reach: if setting("LEGOPHYS_SOFT_TWIST", 5.) > 0. { [setting("LEGOPHYS_SOFT_TWIST", 5.), setting("LEGOPHYS_SOFT_ROLL", crate::rolling::NOMINAL_M * 1e3)] } else { [0.; 2] },
+        // The robot's model: MuJoCo's condim 6, 5 mm against twisting. Rolling stays free: all three draw on one friction,
+        // and a reach as short as that between pieces (0.01 mm) lets the least rolling use it up, so that a grip slips.
+        reach: [setting("LEGOPHYS_SOFT_TWIST", 5.), setting("LEGOPHYS_SOFT_ROLL", 0.)],
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
         watch: setting("LEGOPHYS_SOFT_WATCH", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
