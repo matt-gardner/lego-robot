@@ -323,7 +323,7 @@ def test_a_stroke_that_would_press_the_hand_against_the_shoulder_ends_and_anothe
     def watched():
         tick()
         if recorder.phase == 'push' and not len(recorder.requested) % 10:
-            folded.append(arm.jams(recorder.request))
+            folded.append(arm.jams(recorder.q[-1]))
     recorder.tick = watched
     success, report = demo.run()
     assert report['ends'][0] == 'blocked by the arm itself' and not any(folded)

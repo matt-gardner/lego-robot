@@ -557,10 +557,10 @@ class Demonstration:
         def to_begin(seconds=1.5):
             if shift is None:
                 self.phase('approach').move([stroke['above']], seconds, run_on=.3)
-                self.phase('descend').move(stroke['path'][:1], 1.5, run_on=.3)
+                self.phase('descend').move(stroke['path'][:1], 1.5, run_on=.05)  # Longer, and it would begin the stroke too high and slip over the piece.
             else:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
-                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED), run_on=.2)
+                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED), run_on=.1)
         for attempt in range(PUSH_STROKES):
             if reach and not attempt:
                 planned = self.centre()
