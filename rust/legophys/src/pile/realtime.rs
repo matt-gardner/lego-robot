@@ -13,6 +13,7 @@ struct Settings {
     stiffness: f64,
     ease: f64,
     hair: f64,
+    keep: f64,
     /// Damping of the arm's contacts with pieces, N s/m, and of those with nothing light between: with the table and
     /// with itself.
     damp: f64,
@@ -38,6 +39,7 @@ fn settings() -> &'static Settings {
         stiffness: setting("LEGOPHYS_SOFT_K", 3e4),
         ease: setting("LEGOPHYS_SOFT_EASE", 0.02),
         hair: setting("LEGOPHYS_SOFT_HAIR", 0.01),
+        keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
@@ -317,7 +319,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         eprintln!("DEEP tick {} pair {:?} gap {:.2} id {} normal {:.2?} arms {:.1?} {:.1?} centres apart {apart:.1} speeds {:.0?}", (t_now / dt).round(), t.pair, deep.0, t.points[i].id, t.normal.as_slice(),
             t.points[i].arms[0].as_slice(), t.points[i].arms[1].as_slice(), t.pair.map(|b| if (b as usize) < n { bodies[b as usize].velocity.norm() } else { 0. }));
     }
-    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, hair: o.hair, step: dt };
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, hair: o.hair, step: dt, keep: o.keep };
     let start = u.clone();
     // The less there is to do, the nearer to its answer this one starts: the less the last tick changed, and the less of
     // the speed at which points close exceeds what their gaps allow.
@@ -416,7 +418,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     if o.watch > 0 {
         for (t, c) in touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair.contains(&(o.watch as u32))) {
             for (s, x) in t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]) {
-                eprintln!("WATCH {} {:?} id {} mu {:.2} gap {:.4} n {:.2?} impulse {:.1?}", (t_now / dt).round(), t.pair, s.id, x.mu, s.gap, x.normal, x.impulse);
+                eprintln!("WATCH {} {:?} id {} mu {:.2} gap {:.4} at {:.2?} n {:.2?} impulse {:.1?}", (t_now / dt).round(), t.pair, s.id, x.mu, s.gap, x.at, x.normal, x.impulse);
             }
         }
     }

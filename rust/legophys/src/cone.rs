@@ -14,7 +14,7 @@ use std::time::Instant;
 
 /// Friction coefficients below this count as this: the cone must have an inside.
 const LEAST_MU: f64 = 1e-3;
-/// Overlap (mm) from which on a contact's remembered load fades.
+/// Overlap (mm) from which on a contact's remembered load is limited.
 const DEEP: f64 = 0.3;
 
 #[derive(Clone, Copy, Default)]
@@ -180,9 +180,10 @@ impl Problem {
             // A load that is remembered yields to a hair's gap as slowly as it grows from overlap: at the full pace the
             // load of a piece on few points jumps between them in every step, and it never comes to rest.
             let pace = if s.gap > 0. && !(along > 0. && s.gap < law.hair) { law.step } else { law.step + law.ease };
-            // Where bodies stand deep in each other, contacts may push against one another without end: there the spring
-            // alone has to do, and what is remembered fades.
-            let kept = along.max(0.) * (1. - (-s.gap - DEEP).max(0.) / DEEP).max(0.5);
+            // Where bodies stand deep in each other, contacts may push against one another without end: there what is
+            // remembered may be no more than some times what the spring alone gives.
+            let most = if -s.gap > DEEP { 3. * w * -s.gap / law.step } else { f64::INFINITY };
+            let kept = law.keep * along.max(0.).min(most);
             let push = kept - if s.gap > 0. { closing } else { w } * s.gap / pace;
             let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
             let mut c = Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() };

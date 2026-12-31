@@ -22,6 +22,8 @@ pub struct Law {
     /// Gap (mm) below which a load that is remembered yields as slowly.
     pub hair: f64,
     pub step: f64,
+    /// Part of the last load that is remembered.
+    pub keep: f64,
 }
 
 /// How the solver goes about it.
