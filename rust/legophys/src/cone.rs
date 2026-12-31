@@ -289,8 +289,12 @@ impl<const D: usize> Point<D> {
     }
 
     fn end(&self, s: &mut Spot) {
+        // Remembered is the load of the spring at the speed that came out. The solver's own is lower or higher by what its
+        // slip is off, and a contact that remembered that would sink by as much in every tick.
+        let along = dot(&self.n, &self.v);
+        let load = (self.push - self.firm * along).max(0.);
         // What damping gives is not remembered: it would add up instead of calming anything.
-        let load = (self.p + s.damp * dot(&self.n, &self.v)).clamp(0., 2. * self.p);
+        let load = (load + s.damp * along).clamp(0., 2. * load);
         s.kept = from_fn(|k| load * self.n[k] + self.f[k]);
         s.impulse = upper(&self.given);
         (s.kept_couple, s.couple) = (s.reached(&lower(&self.f)), s.reached(&lower(&self.given)));
@@ -593,6 +597,24 @@ mod tests {
         let mut c = point(4., [0.; 3], [-10., 0., 0.]);
         settle(&mut c);
         assert!((c.p - 4.).abs() < 1e-6 && (c.f[0] - 2.).abs() < 1e-6, "{} {:?}", c.p, c.f);
+    }
+
+    #[test]
+    fn a_wrong_slip_is_not_remembered_in_the_load() {
+        // A point that holds still, solved with the slip of a fast slide: its load comes out too low.
+        let mut c = point(4., [0.; 3], [0.; 3]);
+        c.slip = 1.;
+        c.project();
+        (c.p, c.f) = c.aim;
+        assert!(c.p < 3., "{}", c.p);
+        let mut s = spot([0.; 3], [0., 0., 1.], 0.);
+        c.end(&mut s);
+        assert!((s.kept[2] - 4.).abs() < 1e-9, "{:?}", s.kept);
+        // Nor does a point that parts remember any.
+        let mut c = point(-1., [0.; 3], [0.; 3]);
+        settle(&mut c);
+        c.end(&mut s);
+        assert_eq!(s.kept[2], 0.);
     }
 
     #[test]
