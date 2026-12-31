@@ -9,6 +9,7 @@ OUT/states/PILE-TARGET-RULES.json has every try with its time, and how far the o
 import argparse
 import json
 import multiprocessing
+import os
 from pathlib import Path
 import time
 import traceback
@@ -30,14 +31,15 @@ TRY_S, WHOLE_S, USE = 240., 600., 'measured only, not taught'
 SHOVES = .002, .006, .008, .010, .012, .015
 LADDER = json.loads(Path(__file__).with_name('hemmed_ladder.json').read_text())
 MOVED = .005  # Metres.
+KEEP_FAILED = os.environ.get('KEEP_FAILED') == '1'  # Failed motions too, in OUT/failed, to be looked at.
 MOST = 5  # Tries by the ladder: of 48 pieces, 9 got a fifth or sixth and one of these worked.
 
 
 def tries_of(rules, begin, toward):
     """``(report, continuation)`` of everything tried, until one works, nothing is left or the time is up."""
     began = time.process_time()
-    if rules == 'new':
-        levels, each, again = [(json.dumps(level), {key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}) for level in LADDER], 2, False
+    if rules in ('new', 'firm'):
+        levels, each, again = [(json.dumps(level), dict({key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}, **dict(firm=True) if rules == 'firm' and level['by'] > planner.TOUCH else {})) for level in LADDER], 2, False
     else:
         levels, each, again = [(f'{by * 1e3:.0f} mm', dict(by=by)) for by in SHOVES[:1 if rules == 'old' else None]], 4, True
     look, skip = grasping.Continuation(begin(), toward), []
@@ -46,7 +48,7 @@ def tries_of(rules, begin, toward):
     for name, limits in levels:
         skip = [] if again else skip
         for _ in range(each):
-            if time.process_time() - began > WHOLE_S or rules == 'new' and len(skip) == MOST:
+            if time.process_time() - began > WHOLE_S or rules in ('new', 'firm') and len(skip) == MOST:
                 return
             thought = time.process_time()
             try:
@@ -107,6 +109,37 @@ def shifts(going):
     return np.sort(end[others])[::-1] * 1e3, np.sort(way[others])[::-1] * 1e3
 
 
+def what_happened(going):
+    """How a try went from the moment the jaws began to close: how far the piece rose and the hand with it, when the piece left the hand, and which other pieces lean on it from above."""
+    demo, arm, rows = going.demo, going.arm, going.recorder.observations[going.seen - 1:]
+    from_close = next((i for i, row in enumerate(rows) if row[1] == 'close'), None)
+    if from_close is None:
+        return dict(phase=rows[-1][1])
+    rows, target = rows[from_close:], demo.target
+    middle = planner.box_centre(demo.cloud)
+    hands, pieces, turns = [], [], []
+    for _, phase, q, _, bodies in rows:
+        hand, pose = arm.site(np.asarray(q, float)), np.asarray(bodies[target], float)
+        hands.append(hand)
+        pieces.append(planner.rotation(hand[3:]).T @ (pose[:3] + planner.rotation(pose[3:]) @ middle - hand[:3]))
+        turns.append(pose)
+    phases = [row[1] for row in rows]
+    lift = phases.index('lift') if 'lift' in phases else len(rows) - 1
+    left = next((i for i in range(lift, len(rows)) if np.linalg.norm(pieces[i] - pieces[lift]) > .005), None)
+    height = np.array([pose[2] for pose in turns]) - turns[0][2]
+    scene = planner.Scene(demo.scene.parts, np.asarray(rows[0][4], float), demo.scene.walls)
+    own, load = planner.cKDTree(scene.clouds[target]), []
+    for i, cloud in enumerate(scene.clouds):
+        if i != target:
+            gap, nearest = own.query(cloud, distance_upper_bound=.0025)
+            near = np.isfinite(gap)
+            if near.any() and (cloud[near, 2] > scene.clouds[target][nearest[near], 2] + .0005).mean() > .5:
+                load.append(i)
+    side = float(np.linalg.norm(pieces[lift] - pieces[0]))
+    return dict(phase=phases[-1], shifts_while_closing_mm=round(side * 1e3, 1), jaw_at_lift_deg=round(float(np.degrees(rows[lift][2][5])), 1), piece_rose_mm=round(float(height.max()) * 1e3, 1),
+                hand_rose_when_lost_mm=None if left is None else round(float(hands[left][2] - hands[lift][2]) * 1e3, 1), lying_on_it=load, centre_from_jaws_mm=[round(float(v) * 1e3, 1) for v in pieces[lift]])
+
+
 def held_longer(going, seconds=2.):
     """Hold on after the check has passed: how far the piece slides (mm) and turns (degrees) in the hand meanwhile, and whether both jaws still press on it. The motion that is kept ends before."""
     demo, recorder, arm = going.demo, going.recorder, going.arm
@@ -153,6 +186,11 @@ def study(job):
         for report, going in tries_of(rules, lambda: slot.begin(moment), hand):
             if going is not None:
                 end, way = shifts(going)
+                report['happened'] = what_happened(going)
+                if KEEP_FAILED and not report['success']:
+                    report['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'failed'), dict(name=f"{name}-{len(found['tries'])}", recording=f'{pile}/{folder.name}', late=new_starts.LATE, weights=None), trajectory,
+                                                          dict(decision=0, tick=tick, tries=[report], kind='as recorded'), going, at_frames(going.recorder.requested, tick - 1, 50), start.late['tick'], target,
+                                                          dict(state_repeats=True, policy_plan_rad=None, attempt=name, source_state='recording', use='failed, only to be looked at')))
                 report['shift_mm'] = dict(largest=end[:5].round(1).tolist(), median=round(float(np.median(end)), 2), moved=int((end > MOVED * 1e3).sum()), on_the_way=round(float(way[0]), 1))
             found['tries'].append(report)
             print(name, report['level'][:60], report['why'] or 'works', report.get('run_s'), report.get('shift_mm', {}).get('largest'), flush=True)

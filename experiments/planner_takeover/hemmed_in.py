@@ -40,12 +40,36 @@ LIMITS = {
 }
 
 
+def firmness(cloud, option):
+    """How likely a grasp is to lift the piece, as a sum to compare (hemmed_grip.py: fitted on 63 grasps that lifted and 43 that squeezed the piece out; of two on other piles it is right about 77% of the time).
+
+    More of the pads' height on the piece is better, steep sides and a far-off middle are worse.
+    """
+    _, site, turn, *_ = option
+    local = (cloud - site) @ turn
+    middle = planner.box_centre(local)
+    between = local[(np.abs(local[:, 1]) <= .006) & (local[:, 2] > -planner.PAD_BELOW - .0005) & (local[:, 2] < planner.PAD_ABOVE + .0005)]
+    pad = float(np.ptp(between[:, 2])) if len(between) else 0.
+    steep = 45.
+    if pad > .002:
+        levels = [(z, level.min(), level.max()) for z in np.arange(between[:, 2].min(), between[:, 2].max(), .001) if len(level := between[np.abs(between[:, 2] - z) <= .0011][:, 0]) >= 2]
+        if len(levels) > 2:
+            z, left, right = np.array(levels).T
+            steep = max(abs(math.degrees(math.atan(np.polyfit(z, edge, 1)[0]))) for edge in (left, right))
+    return 1.75 * min(pad, .0105) / .0105 - 1.59 * steep / 45 - 1.53 * min(abs(middle[1]), .05) / .05
+
+
+def firmest_first(arm, scene, target, toward, usual=grasping.recorded_grasps):
+    seed, options = usual(arm, scene, target, toward)
+    return seed, sorted(options, key=lambda option: -firmness(scene.clouds[target], option))
+
+
 @contextlib.contextmanager
-def loosened(going, by, camera=False, soft=None, pitches=None, twists=None, openings=None, slope=None, width=None, contact=None):
-    """The planner with these limits for as long as the block lasts."""
+def loosened(going, by, camera=False, soft=None, pitches=None, twists=None, openings=None, slope=None, width=None, contact=None, firm=False):
+    """The planner with these limits for as long as the block lasts. ``firm``: the firmest grasp first instead of the one nearest the piece's middle."""
     arm = going.arm
     changes = [(grasping, 'SOFT', soft), (planner, 'PITCHES', pitches), (grasping, 'TWISTS', twists), (planner, 'OPENINGS', None if openings is None else np.array(openings)), (planner, 'MAX_GRASP_WIDTH', width),
-               (planner, 'MIN_PAD_CONTACT', contact)]
+               (planner, 'MIN_PAD_CONTACT', contact), (grasping, 'recorded_grasps', firmest_first if firm else None)]
     before = [(where, name, getattr(where, name)) for where, name, value in changes if value is not None]
     for where, name, value in changes:
         if value is not None:
