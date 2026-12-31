@@ -185,12 +185,12 @@ def fits(look):
 def study(job):
     args, number = job
     began, path, rng = time.process_time(), args.out / 'states' / f'{number:05d}.json', np.random.default_rng([args.seed, number])
-    big = bool(number % 2)
+    big = bool(number % 2) if number < args.more_big_from else bool(number % 4)  # From there on three of four, as they work out less often.
     row = dict(number=number, tries=[], refused=[])
     try:
         arm = new_starts.begin(args.data)
         names = args.big if big else args.small
-        name = names[(number // 2) % len(names)]
+        name = names[(number if big and number >= args.more_big_from else number // 2) % len(names)]  # No pile twice.
         pile, kind = load_pile(args.data / 'piles' / name), str(rng.choice(list(STARTS), p=list(STARTS.values())))
         radius = drawn_radius(rng)
         if args.command == 'place':
@@ -306,6 +306,7 @@ def main():
     parser.add_argument('--command', choices=('grasp', 'place'), default='grasp', help='places need another OUT and seed than the grasps')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=1200)
+    parser.add_argument('--more-big-from', type=int, default=10 ** 6, help='from this number on three of four piles have 40 pieces or more')
     args = parser.parse_args()
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     names, hashes = reserved_piles(args.data)
