@@ -36,7 +36,8 @@ from so101.policy_trial import SETTLE_S, PolicyTrial
 import turned_near_piece
 
 turning = side.turning
-BESIDE, HIGH, TURN, MOSTLY, RIGHT = .030, .030, 90., (20., 60.), .2  # Metres, metres, degrees; share that stands right. A quarter of the turns are from the whole range, the rest from ``MOSTLY``: the policy's own hands need 37 degrees (median).
+BESIDE, HIGH, RIGHT = .025, .025, .06  # Metres, metres; share that stands right.
+TURNS = (.09, 0., 10.), (.29, 10., 30.), (.43, 30., 60.), (.19, 60., 90.)  # Shares of the others' turns, in degrees: asked for are 15, 30, 40 and 15% of all, and large ones fail more often.
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
@@ -151,6 +152,7 @@ def one_pile(job):
                 rows.append(dict(piece=target, result='no grasp fits'))
                 continue
             pieces += 1
+            room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min()) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
             for number in range(args.each):
                 right, since = bool(rng.random() < RIGHT), time.process_time()
                 found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits)
@@ -183,7 +185,7 @@ def one_pile(job):
                     rows.append(dict(about, wanted=wanted, result='another grasp is as near'))
                     since = spent('nearest', since)
                     continue
-                off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1))
+                off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1), neighbour_mm=round(room * 1e3, 1))
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
                 doc = dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/none', piece=target, own=None)
