@@ -16,6 +16,7 @@ WORK/status.json has all counts, WORK/looked/ATTEMPT.json what was seen in a pla
 """
 import argparse
 from collections import Counter
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -33,6 +34,7 @@ import types
 import side_scenes as side  # First: sets thread counts before numpy.
 import numpy as np
 
+import finer_search
 import loop_answers
 import matt_plays
 import next_set_audit
@@ -216,19 +218,28 @@ def ask(args, line, row):
         if name == WRONG:
             row = answer_out(args, arm, folder, line, recording, motion, taken, k)
         else:
-            if fits is None:
+            usual, search = bool(fits), contextlib.nullcontext()
+            if not fits:
                 tick = round(float(taken['time_s'][k]) / demo_recorder.DT)
                 frame = min(len(motion['time_s']) - 1, int(np.searchsorted(motion['time_s'], tick * demo_recorder.DT - 1e-6)))
                 joints = motion['tick_joint_positions_rad'][tick].astype(float)
-                fits = loop_answers.fitting(arm, planner.Scene(recording.pile.part_bytes, motion['body_poses_xyz_wxyz'][frame].astype(float), recording.static_boxes), line['target'], arm.site(joints), joints)
-            if fits:
-                loop_answers.AFTER = after
-                row = loop_answers.answer(types.SimpleNamespace(out=args.work / 'made'), arm, folder, line, recording, motion, taken, k, name, fits)
-            else:
-                row = dict(decision=k, moment=name, result='no grasp fits')
+                scene = planner.Scene(recording.pile.part_bytes, motion['body_poses_xyz_wxyz'][frame].astype(float), recording.static_boxes)
+                fits = loop_answers.fitting(arm, scene, line['target'], arm.site(joints), joints)
+                usual = bool(fits)
+                if not usual:
+                    search = finer_search.finer()
+                    signal.setitimer(signal.ITIMER_PROF, 2 * MOMENT_S)  # Many more options to look at.
+            with search:
+                if not usual:
+                    fits = loop_answers.fitting(arm, scene, line['target'], arm.site(joints), joints)
+                if fits:
+                    loop_answers.AFTER = after
+                    row = dict(loop_answers.answer(types.SimpleNamespace(out=args.work / 'made'), arm, folder, line, recording, motion, taken, k, name, fits), finer=not usual)
+                else:
+                    row = dict(decision=k, moment=name, result='no grasp fits')
         signal.setitimer(signal.ITIMER_PROF, 0)
     except TooLong:
-        row = dict(decision=k, moment=name, result=f'over {MOMENT_S} s')
+        row = dict(decision=k, moment=name, result='out of time')
     except Exception as error:
         row = dict(decision=k, moment=name, result=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc()[-600:])
     finally:
