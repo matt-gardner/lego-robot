@@ -747,7 +747,7 @@ def walled_in(scene, spot):
     return True
 
 
-def places_free(scene, target, purpose, rng, count, apart_from=None):
+def places_free(scene, target, purpose, rng, count, apart_from=None, radii=(.15, .26)):
     """Up to ``count`` goals for ``purpose``, place or push, on the table within reach, by the recorder's rules and in random order.
 
     A place goal is one that ``planner.plan_place`` could choose: ``CLOSE_SHARE`` of them right beside other pieces, the rest
@@ -762,7 +762,7 @@ def places_free(scene, target, purpose, rng, count, apart_from=None):
         beside = not outside and rng.random() < planner.CLOSE_SHARE
         for tries in range(400):
             if purpose == 'place':
-                a, r = rng.uniform(-math.pi / 2, math.pi / 2), rng.uniform(.15, .26)
+                a, r = rng.uniform(-math.pi / 2, math.pi / 2), rng.uniform(*radii)
                 goal = r * np.array([math.cos(a), math.sin(a)])
                 gap = tree.query(goal)[0]
                 fits = reach + .005 < gap <= reach + planner.CLOSE if beside and tries < 200 else gap > max(.03, reach + planner.CLOSE)
