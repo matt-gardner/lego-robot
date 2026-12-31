@@ -252,11 +252,12 @@ def main():
     parser.add_argument('--touches', action='store_true', help='also tell what the arm touched and when, see so101.touches; the motion stays the same')
     parser.add_argument('--states', action='store_true', help='keep the state at every decision of failed attempts whose motion is kept, in EXCHANGE/states, see so101.moments; the motion stays the same')
     parser.add_argument('--cache', type=Path, help='keep prepared starts here, on the disk of the temporary folder, for the next server')
+    parser.add_argument('--wheels', type=Path, help='folder with the engine build; default DATA/engine')
     args = parser.parse_args()
     if list(args.exchange.glob('*')):
         raise SystemExit(f'{args.exchange} is not empty')
     demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = args.time_limit
-    engine = demo_recorder.engine(wheels=args.data / 'engine')
+    engine = demo_recorder.engine(wheels=args.wheels or args.data / 'engine')
     arm, context = planner.Arm(str(args.data / 'robot' / ROBOT)), multiprocessing.get_context('fork')
     arm.reaches([np.r_[arm.home[:5], arm.opened]])  # Whatever the engine sets up on first use; forks share it.
     shares = [list(range(args.slots))[i::args.processes] for i in range(min(args.processes, args.slots))]
