@@ -108,8 +108,8 @@ def main():
     parser.add_argument('--processes', type=int, default=6)
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
-    piles, names = args.piles.read_text().split(), reserved_piles(args.data)[0]
-    assert all(ask_only(name) and name not in names for name in piles), 'a pile that training may use, or a reserved one'
+    piles, (names, hashes) = args.piles.read_text().split(), reserved_piles(args.data)
+    assert all(ask_only(name) and name not in names and load_pile(args.data / 'piles' / name).sha256 not in hashes for name in piles), 'a pile that training may use, or a reserved one'
     for name in ('states', 'data/trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', 'engine', 'catalog', 'collection-logs', 'sft', '.rust-pile-flat-index.json'):
