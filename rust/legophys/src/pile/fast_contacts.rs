@@ -141,15 +141,18 @@ pub(crate) struct Finder {
     pub count: Count,
 }
 
-/// How much of a printed part (mm) its thinned hull may leave out.
-const THIN: f32 = 0.03;
+/// How much of a printed part (mm) its thinned hull may leave out (LEGOPHYS_CONTACT_THIN; 0: whole hulls).
+fn most_left_out() -> f32 {
+    static T: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_THIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.03))
+}
 
-/// A hull with thousands of corners (the arm's printed parts), with only those that shape it by more than `THIN`.
+/// A hull with thousands of corners (the arm's printed parts), with only those that shape it by more than that.
 fn thinned(shape: &SharedShape) -> SharedShape {
     if let Some(c) = shape.as_compound() {
         return SharedShape::compound(c.shapes().iter().map(|(p, s)| (*p, thinned(s))).collect());
     }
-    let Some(hull) = shape.as_convex_polyhedron().filter(|h| h.points().len() > 100) else { return shape.clone() };
+    let Some(hull) = shape.as_convex_polyhedron().filter(|h| h.points().len() > 100 && most_left_out() > 0.) else { return shape.clone() };
     thread_local! { static DONE: std::cell::RefCell<Vec<(Vec<Point3<f32>>, SharedShape)>> = const { std::cell::RefCell::new(Vec::new()) }; }
     let points = hull.points();
     if let Some(done) = DONE.with(|d| d.borrow().iter().find(|d| d.0 == points).map(|d| d.1.clone())) {
@@ -173,7 +176,7 @@ fn thinned(shape: &SharedShape) -> SharedShape {
             (*f.normal, f.normal.dot(&p.coords))
         }).collect();
         // The point furthest outside each face joins.
-        let mut furthest = vec![(THIN, usize::MAX); faces.len()];
+        let mut furthest = vec![(most_left_out(), usize::MAX); faces.len()];
         for (i, p) in points.iter().enumerate().filter(|x| !taken[x.0]) {
             let (f, out) = faces.iter().map(|(n, d)| n.dot(&p.coords) - d).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
             if out > furthest[f].0 {
