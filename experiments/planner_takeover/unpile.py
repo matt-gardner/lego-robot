@@ -111,9 +111,11 @@ def unpile(arm, scene, rounds, rng):
         flat = planner.Scene([scene.parts[i] for i in rest], scene.poses[rest], [])
         new = sorted(set(grasps) | {i for k, i in enumerate(rest) if planner.covered(flat, k) == 0})
         if len(rest) - len(new) < LEAST:
+            print('round', number, 'not made: too few pieces would stay in the pile', flush=True)
             return
         scene = lay_aside(arm, scene, moved, new, rng)
         if scene is None:
+            print('round', number, 'not made: no room, not at rest or a piece rolled away', flush=True)
             return
         moved = sorted(moved + new)
         grasps = all_grasps.graspable(arm, scene, [i for i in range(len(scene.poses)) if i not in moved])
@@ -149,6 +151,9 @@ def main():
     arm = planner.Arm(str(args.data / 'robot' / ROBOT))
     args.out.mkdir(parents=True, exist_ok=True)
     for name in args.piles:
+        mark = args.out / 'done' / f'{name}-s{args.seed}'
+        if mark.exists():
+            continue
         pile, rng = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, zlib.crc32(name.encode())])
         parts, own = pile.part_bytes, np.asarray(pile.poses, float)
         for place, (scene, placement) in enumerate(all_grasps.robot_places(arm, parts, own, [], rng, args.places)):
@@ -168,10 +173,13 @@ def main():
                 info = dict(pile_id=name, pile_sha256=pile.sha256, place=place, round=number, seed=args.seed, static_boxes=[], moved=moved, about=about, placement=placement,
                             still_mm=round(still * 1e3, 3), engine_sha256=demo_recorder.engine.active[0], grasps={i: [told(*one) for one in found] for i, found in grasps.items()})
                 path = args.out / f'{name}-s{args.seed}-p{place}-r{number}.npz'
-                part = path.with_suffix('.part.npz')
-                np.savez_compressed(part, poses=there.poses, pile_poses=pile_poses, info=json.dumps(info))
+                part = path.with_suffix('.part')  # So that a reader of *.npz never meets half a file.
+                with part.open('wb') as file:
+                    np.savez_compressed(file, poses=there.poses, pile_poses=pile_poses, info=json.dumps(info))
                 part.rename(path)
                 print(path.name, 'laid aside', len(moved), 'of', len(own), '| with a grasp', len(grasps), '| moves in half a second', info['still_mm'], 'mm', flush=True)
+        mark.parent.mkdir(exist_ok=True)
+        mark.touch()  # Started again, it goes on with the next pile.
 
 
 if __name__ == '__main__':
