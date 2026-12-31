@@ -154,7 +154,8 @@ A tube is an exact ring (`tube.rs`): what fits its bore goes in. A `cylinder` is
 
 ```sh
 maturin build --locked --release --features python -m rust/legophys/Cargo.toml --out /tmp/wheels
-cargo test --release --locked --features python --lib --manifest-path rust/legophys/Cargo.toml   # needs libpython 3.12 to link
+# Needs libpython 3.12 to link. The two settings only make it compile faster; results are the same.
+CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 cargo test --release --locked --features python --lib --manifest-path rust/legophys/Cargo.toml
 ```
 
 `pile/scenes.rs` holds the scenes with a known answer: slopes at the friction angle, tipping, a drop, a wall, rolling. Three older
