@@ -27,8 +27,10 @@ pub struct Law {
 /// How the solver goes about it.
 #[derive(Clone, Copy, Debug)]
 pub struct Path {
-    /// Speeds, mm/s: how far from the exact law of contact it starts, and how near it ends.
+    /// Speeds, mm/s: how far from the exact law of contact it starts, where it starts when little is to be done (should
+    /// that not do, it starts again from `begin`), and how near it ends.
     pub begin: f64,
+    pub near: f64,
     pub least: f64,
     /// Factor by which the product of load and gap speed shrinks per step.
     pub shrink: f64,
@@ -40,9 +42,11 @@ pub struct Path {
     /// Ends once no step changes a contact's speed by more than this, mm/s.
     pub settled: f64,
     /// How many times `steps` a solve may take while a step still changes a speed by more than `loose`, mm/s: such speeds
-    /// would throw pieces about.
+    /// would throw pieces about. The same while the speeds contain impulses, as speed in a contact's spring, that miss
+    /// the contacts' cones by more than `missed`.
     pub patience: usize,
     pub loose: f64,
+    pub missed: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +86,7 @@ pub struct Cost {
     pub steps: usize,
     /// Largest change of a contact's speed in the last step, mm/s.
     pub change: f64,
+    pub missed: f64,
     /// Microseconds.
     pub assembly: f64,
     pub factor: f64,

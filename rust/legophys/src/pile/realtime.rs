@@ -48,6 +48,7 @@ fn settings() -> &'static Settings {
         calm: setting("LEGOPHYS_SOFT_CALM", 20.),
         path: Path {
             begin: setting("LEGOPHYS_CONE_BEGIN", 10.),
+            near: 0.,
             least: setting("LEGOPHYS_CONE_LEAST", 0.003),
             shrink: setting("LEGOPHYS_CONE_SHRINK", 0.1),
             share: setting("LEGOPHYS_CONE_SHARE", 0.5),
@@ -56,6 +57,7 @@ fn settings() -> &'static Settings {
             settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
             patience: 4,
             loose: setting("LEGOPHYS_CONE_LOOSE", 30.),
+            missed: setting("LEGOPHYS_CONE_MISSED", 5.),
         },
     })
 }
@@ -317,9 +319,11 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
     let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, hair: o.hair, step: dt };
     let start = u.clone();
-    // The less the last tick changed, the nearer to its answer this one starts.
-    let near = if o.calm > 0. { (*changed / o.calm).clamp(1e-3, 1.) } else { 1. };
-    let path = Path { begin: (o.path.begin * near).max(o.path.least), ..o.path };
+    // The less there is to do, the nearer to its answer this one starts: the less the last tick changed, and the less of
+    // the speed at which points close exceeds what their gaps allow.
+    let closing = p.point_speeds(&u).iter().zip(&p.spots).map(|(v, s)| -crate::soft::dot(v, &s.normal) - s.gap.max(0.) / dt).fold(0., f64::max);
+    let near = if o.calm > 0. { (changed.max(closing) / o.calm).clamp(1e-3, 1.) } else { 1. };
+    let path = Path { near: (o.path.begin * near).max(o.path.least), ..o.path };
     // Dry friction of the joints within the solve: a joint is held (a drag so strong that it creeps by nothing that
     // matters) until that takes more than its friction, then its friction is a fixed pull against the motion. Which of
     // the two follows from the last tick.
@@ -420,7 +424,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         let hand: V = touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair[1] as usize >= n).flat_map(|(_, c)| &p.spots[c.spots.clone()]).map(|s| V::from(s.impulse)).sum();
         let newtons = hand.norm() * arm::coupled::BRICK_KG * 1e-3 / dt;
         let done = busy();
-        log(o.log, [cost.steps as f64, 0., p.spots.len() as f64, p.pairs.len() as f64, order.blocks() as f64, cost.change, newtons,
+        log(o.log, [cost.steps as f64, cost.missed, p.spots.len() as f64, p.pairs.len() as f64, order.blocks() as f64, cost.change, newtons,
             searched - clock, armed - searched, built - armed + done - solved, ordered - built, cost.assembly, cost.factor, cost.rest, done - clock], deepest * 1e3);
     }
     rest::with_realtime(|m| *m = memory);
@@ -458,7 +462,7 @@ fn log(every: usize, now: [f64; 15], deepest: f64) {
         *most = most.max(now[0]);
         if *ticks == every {
             let m = sums.map(|x| x / every as f64);
-            eprintln!("SOFT steps {:.1} (most {most:.0}) searches {:.1} points {:.0} planes {:.0} blocks {:.0} last change {:.3} mm/s hand {:.1} N | us: search {:.0} arm {:.0} build {:.0} order {:.0} assembly {:.0} factor {:.0} rest {:.0} whole {:.0} | deepest {worst:.0} um",
+            eprintln!("SOFT steps {:.1} (most {most:.0}) missed {:.1} points {:.0} planes {:.0} blocks {:.0} last change {:.3} mm/s hand {:.1} N | us: search {:.0} arm {:.0} build {:.0} order {:.0} assembly {:.0} factor {:.0} rest {:.0} whole {:.0} | deepest {worst:.0} um",
                 m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8], m[9], m[10], m[11], m[12], m[13], m[14]);
             *ticks = 0;
             *sums = [0.; 15];
