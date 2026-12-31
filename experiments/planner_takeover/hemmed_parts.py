@@ -128,8 +128,12 @@ def listed(name):
     banned = set(Path(__file__).with_name('banned-any-size.txt').read_text().split())
     docs = {doc['recording_id']: doc for doc in (json.loads(path.read_text()) for path in data.glob('trajectories/*/*/trajectory.json'))}
     why, tasks = {}, Counter()
+    by_eye = results / 'taken-out-by-eye.txt'  # From take_out.py.
+    eyed = {line.split(' ')[0] for line in by_eye.read_text().splitlines()} if by_eye.exists() else set()
     for key, doc in sorted(docs.items()):
         named, task = left_out(doc, rows.get(key), sight.get(key), banned), (doc['pile_id'], doc['command']['target_index'])
+        if key in eyed:
+            named.append('taken out by eye')
         if not named and tasks[task] == 4:
             named.append('over 4 of this piece')
         if named:
