@@ -55,6 +55,11 @@ def fitting(arm, scene, target, hand, joints, finer=True):
     return found
 
 
+def fitting_as_asked(arm, scene, target, hand, joints):
+    """The usual grasps that fit, or the finer ones where there is none: the planner takes them in this order too, so an answer is measured against the same ones."""
+    return fitting(arm, scene, target, hand, joints, finer=False) or fitting(arm, scene, target, hand, joints)
+
+
 def study(job):
     args, attempt = job
     try:

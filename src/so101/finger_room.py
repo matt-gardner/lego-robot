@@ -82,7 +82,7 @@ class Fingers:
         return np.bitwise_or.reduce(cells.ravel()[places], axis=1, initial=0).astype(np.int64)
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=2)  # It keeps the arm with all that it remembers, some 150 MB.
 def fingers_of(arm):
     return Fingers(arm)
 
@@ -122,7 +122,7 @@ def numbered(found):
     options = []
     for number, row in enumerate(found):
         option = Option(row)
-        option.options, option.number = options, number
+        option.options, option.number = found, number  # Not the new list: each would hold all others in a circle, and a gigabyte of them pile up before Python clears such circles away.
         options.append(option)
     return options
 

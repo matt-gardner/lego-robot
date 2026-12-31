@@ -42,7 +42,7 @@ from so101.episodes import Slot
 from so101.policy_trial import PolicyTrial
 from so101.trajectory_data import load_trajectory
 from stand_mass import switches
-from turned_near_piece import fitting
+from turned_near_piece import fitting_as_asked as fitting
 
 turning = side.turning
 NEAR, STAYS, FITS, AIMS, APART, ONE_IN, MOST, EMPTIES = .04, (.004, 6.), (.006, 12.), (.010, 15.), 1., 5, 4, 3
@@ -77,8 +77,7 @@ def look(arm, line, recording, motion, taken):
 
     def right(tick):
         if tick not in known:
-            asked = arm, planner.Scene(recording.pile.part_bytes, body(tick), recording.static_boxes), target, arm.site(joints[tick]), joints[tick]
-            known[tick] = fitting(*asked, finer=False) or fitting(*asked)  # To choose moments the usual ones do; the finer are ten times as many.
+            known[tick] = fitting(arm, planner.Scene(recording.pile.part_bytes, body(tick), recording.static_boxes), target, arm.site(joints[tick]), joints[tick])
         return known[tick]
     rows = line['outcome']['touches']['rows']
     clear = lambda tick: not any(piece != target for _, piece, *_ in last_touch(rows, tick)) and not (last_touch(rows, tick) and held_up(arm, told, joints, tick))  # Later ones can only be answered by going up and over.
@@ -192,9 +191,15 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     return dict(row, result='works', kind=last['kind'], saved=saved)
 
 
+ARMS = []
+
+
 def opened(folder, line):
     """``(arm, recording, motion, decisions)`` of one play."""
-    arm = new_starts.begin(DATA / 'data')
+    if not ARMS:  # One for a process: it remembers what it was asked about hands and joints.
+        ARMS.append(new_starts.begin(DATA / 'data'))
+    arm, = ARMS
+    arm.slanted = False
     recording = load_trajectory(DATA / line.get('recordings', 'data') / 'trajectories' / line['trajectory'], piles=DATA / 'data/piles', robots=DATA / 'data/robot')
     if line['command'] == 'place':  # With its goal, as recorded.
         arm.slanted = True
