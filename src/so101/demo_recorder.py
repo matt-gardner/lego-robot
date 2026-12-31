@@ -172,11 +172,11 @@ def build_world(robot, parts, poses, walls, saved=False):
 
 class Recorder:
     """Drives the arm with smooth joint motions and logs every control tick."""
+    rest_of_motion = ()  # What the motion before still lacks to its end, tick by tick, while the next one is under way already. States kept by older code have none.
 
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
         self.request = np.asarray(world.joints(), float)
-        self.rest_of_motion = deque()  # What the motion before still lacks to its end, tick by tick, while the next one is under way already.
         self.requested, self.applied, self.tick_phase, self.step_seconds, self.spent = [], [], [], [], 0.
         self.q, self.dq = [world.joints()], [world.joint_velocities()]
         self.observations = []
@@ -293,6 +293,7 @@ class Recorder:
             steepest = (np.abs(np.diff(points, axis=0))[:, :5].max(1) / np.maximum(legs, 1e-9)).max()
             seconds = max(seconds, 1.875 * length[-1] * steepest / JOINT_SPEED)
         count = round(seconds / DT)
+        self.rest_of_motion = deque(self.rest_of_motion)
         for i in range(1, count + 1):
             u = i / count
             along = length[-1] * u ** 3 * (10 - 15 * u + 6 * u * u)
