@@ -28,7 +28,7 @@ def twin_of(arm, folder):
     turn, twin = end - start, (inside or others)[0] - start
     site, quat = np.asarray(last['grasp'][:3], float), np.asarray(last['grasp'][3:7], float)
     fits = any(np.linalg.norm(np.asarray(row[:3]) - site) < SAME_PLACE and np.degrees(grasping.turn_between(np.asarray(row[3:7], float), quat)) > HALF_TURN for row in entry.get('right_grasps') or ())
-    blocked = 'joint limit' if not inside else None if fits else 'does not fit'
+    blocked = 'joint limit' if not inside or abs(twin) > 180 else None if fits else 'does not fit'  # Over 180: only the long way round is within the limits.
     facts = dict(turn_deg=round(turn, 1), twin_turn_deg=round(twin, 1), side='short' if abs(turn) <= abs(twin) else 'long', twin_blocked=blocked)
     why = None
     if blocked is None:
