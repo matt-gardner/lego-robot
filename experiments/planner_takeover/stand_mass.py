@@ -97,6 +97,8 @@ def one_pile(job):
     try:
         arm = new_starts.begin(args.data)
         folders = [folder for folder in sorted((args.data / 'trajectories' / name).glob('traj_*')) if json.loads((folder / 'trajectory.json').read_bytes())['command']['phrase'] in ('grasp', 'place', 'push')]
+        if not folders:
+            raise planner.NoPlan('no recording to begin from')
         folder = folders[int(rng.integers(len(folders)))]
         recording = load_trajectory(folder)
         scene = planner.Scene(recording.pile.part_bytes, recording['body_poses_xyz_wxyz'][0].astype(float), recording.static_boxes)
@@ -155,7 +157,7 @@ def one_pile(job):
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
                 doc = dict(dict(placement=None), **dict(recording.doc, command=dict(phrase='grasp', target_index=target, goal_xy=None)))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/{folder.name}', piece=target, own=None)
-                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/{folder.name}', late=None, what='W', turned=None, side=mark, target=target, weights=elsewhere.MADE_BY), label,
+                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/{folder.name}', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), flow=FLOW), target=target, weights=elsewhere.MADE_BY), label,
                                      dict(about, wanted=wanted, off=off))
                 since = spent('answer', since)
                 rows.append(row)
