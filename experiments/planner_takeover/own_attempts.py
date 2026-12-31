@@ -438,6 +438,12 @@ def hemmed_goings(begin, **state):
     if not report['success']:
         for report, going in hemmed_try.ladder(begin, going.toward, displaced_hands.ComesDown):
             report = command_continuation.Going.judged(going, report)
+            end, _ = hemmed_try.shifts(going)
+            report['shift_mm'] = dict(largest=end[:5].round(1).tolist(), median=round(float(np.median(end)), 2), moved=int((end > hemmed_try.MOVED * 1e3).sum()))
+            if report['success']:
+                gone, report['held'] = hemmed_try.lets_go(going)
+                if gone:
+                    report.update(success=False, why='lets go of it within two seconds')
             print('ladder', report['hemmed'][:60], report['why'] or 'works', flush=True)
             yield report, going
 

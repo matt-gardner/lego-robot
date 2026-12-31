@@ -126,6 +126,16 @@ def held_longer(going, seconds=2.):
     return dict(slides_mm=round(float(np.linalg.norm(b - a)) * 1e3, 2), turns_deg=round(float(angle), 2), sinks_mm=round((high - float(demo.pose[2])) * 1e3, 2), pressed=bool(grasping.both_jaws_press(recorder)))
 
 
+def lets_go(going):
+    """Whether the piece slides in the hand or falls within two seconds more. The recorder's rows are cut back afterwards, so the motion stays as it was; the scene does not."""
+    recorder = going.recorder
+    before = {name: len(value) for name, value in vars(recorder).items() if isinstance(value, list)}
+    after = held_longer(going)
+    for name, count in before.items():
+        del vars(recorder)[name][count:]
+    return 'error' in after or not after['pressed'] or after['slides_mm'] > 2., after
+
+
 def study(job):
     args, piece, rules = job
     pile, target = piece['pile'], int(piece['target'])
