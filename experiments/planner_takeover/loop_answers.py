@@ -4,7 +4,7 @@ usage: loop_answers.py ATTEMPTS OUT --not-piles FILE ... [--processes 6] [--watc
 
 From every failed grasp at most two decisions before the piece is lifted, a second or more apart (a2941810, 31 Dec):
 stands wrong    the first at which the hand stands open at the piece and plans to stay (4 mm, 6 degrees), but fits no right grasp
-closes empty    the last open one before the first closing that would meet nothing, or another piece
+closes empty    the last open one before the first closing that would meet nothing, or another piece; where the hand touches another piece by then, the last one before that
 aims wrong      if there is neither: the first at the piece whose plan ends more than 10 mm or 15 degrees from every right grasp
 From one in five of those that succeeded (by a hash of its name) the first decision at the piece, whatever it is: "at the piece, succeeded".
 "At the piece": hand point within 40 mm of the piece's surface, jaws open. "Fits": 6 mm and 12 degrees. Right grasps: every one that the planner's fingers and arm fit, half-turn twins too; kept as ``correction.right_grasps``.
@@ -31,6 +31,7 @@ import new_starts
 from other_targets import judged, reserved_piles
 from own_attempts import held_up, lift_tick
 from planner_takeover import Moment, at_decision, at_frames, keep_correction
+from practice_pick import last as last_touch
 from rl_starts import ask_only
 from so101 import arm_planner as planner
 from so101 import demo_recorder
@@ -72,7 +73,9 @@ def look(arm, line, recording, motion, taken):
         if tick not in known:
             known[tick] = fitting(arm, planner.Scene(recording.pile.part_bytes, body(tick), recording.static_boxes), target, arm.site(joints[tick]), joints[tick])
         return known[tick]
-    near = [k for k, tick in enumerate(ticks) if 0 < tick < min(until, len(joints)) and told[tick - 1, 5] >= grasping.SHUT and at(tick)[1] < NEAR]
+    rows = line['outcome']['touches']['rows']
+    clear = lambda tick: not any(piece != target for _, piece, *_ in last_touch(rows, tick)) and not (last_touch(rows, tick) and held_up(arm, told, joints, tick))  # Later ones can only be answered by going up and over.
+    near = [k for k, tick in enumerate(ticks) if 0 < tick < min(until, len(joints)) and told[tick - 1, 5] >= grasping.SHUT and at(tick)[1] < NEAR and clear(tick)]
     if line['success']:
         return [(near[0], 'at the piece, succeeded', right(ticks[near[0]]))] if near else [], seen
     for k in near:
