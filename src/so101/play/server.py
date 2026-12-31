@@ -11,6 +11,7 @@ import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
+import os
 import multiprocessing
 from pathlib import Path
 import random
