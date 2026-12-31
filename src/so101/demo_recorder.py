@@ -634,7 +634,7 @@ class Demonstration:
         jaws, z, start = face(here), arm.site(stroke['path'][0])[2], self.centre()[:2]
         way = facing = math.atan2(*(aim - start)[::-1])
         gone, met, trail, rise, high = 0., False, [], 0., max(0., here[2] - z)
-        met_at, climbing, clear = None, 0, False
+        met_at, reached, climbing, clear = None, False, 0, False
         while True:
             high = max(0., high - SINK_SPEED * STEER_DT)  # A hand that starts too high comes down at once, or it would pass over a flat piece.
             centre, there = self.centre()[:2], arm.site(self.world.joints())
@@ -650,7 +650,9 @@ class Demonstration:
             if left @ ahead <= .001 or np.linalg.norm(left) <= .0015:
                 return 'arrived'
             if met:
-                if met_at is None:
+                reached = reached or bool(recorder.touching)
+                # While other pieces lie between the hand and the piece, the hand closes up on it and is not past it. It is stuck or slides off if that leads nowhere.
+                if met_at is None or not reached and any(body > 0 for _, body, *_ in self.world.current_arm_contacts()):
                     met_at = hand, centre
                 lead = float(((hand - met_at[0]) - (centre - met_at[1])) @ ahead)  # How much farther the hand has gone than the piece since they met.
                 climbing = climbing + 1 if there[2] - (z + high + rise) > CLIMBED else 0
