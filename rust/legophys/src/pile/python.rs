@@ -13,6 +13,8 @@ mod arm_catalog_append;
 #[cfg(test)]
 mod static_parts;
 #[cfg(test)]
+mod overlap_query;
+#[cfg(test)]
 mod arm_pile_unify;
 #[cfg(test)]
 mod snapshot_legacy;
@@ -929,6 +931,9 @@ impl World {
     }
     /// Same cold query with explicit algorithm identity; all depths are proxies.
     fn current_contacts_with_methods(&self) -> Vec<(usize, usize, f64, &'static str)> {
+        if let Some(found) = self.step_overlaps(false) {
+            return found.into_iter().map(|(a, b, gap)| (a, b, gap, "step-search")).collect();
+        }
         let shape = |i: usize| {
             if i == 0 {
                 &self.table
@@ -1027,6 +1032,9 @@ impl World {
         hits
     }
     fn current_arm_contacts(&self) -> Vec<(usize, usize, f64)> {
+        if let Some(found) = self.step_overlaps(true) {
+            return found;
+        }
         self.robot.as_ref().map_or_else(Vec::new, |r| {
             r.current_contacts(
                 &self.poses,
@@ -1587,6 +1595,29 @@ fn local_pose(xyz_m: [f64; 3], wxyz: [f64; 4]) -> Isometry3<f64> {
 }
 
 impl World {
+    /// Overlaps as the step's own search finds them at these poses: of bodies with each other, or of links (first) with
+    /// bodies; signed gaps in metres. None where the step is not made for the world, or static parts need their own ids.
+    fn step_overlaps(&self, of_arm: bool) -> Option<Vec<(usize, usize, f64)>> {
+        if self.parts.is_empty() || self.has_statics() {
+            return None;
+        }
+        let static_friction = self.static_frictions();
+        let geometry = Geometry {
+            table: &self.table,
+            shape: &self.shape,
+            annuli: &self.annuli,
+            center: Point3::origin(),
+            inertia: M::zeros(),
+            parts: &self.parts,
+            static_friction: &static_friction,
+            table_annuli: &self.table_annuli,
+            static_parts: self.static_leaves.as_ref(),
+        };
+        let (n, robot) = (self.poses.len(), self.robot.as_ref().filter(|_| of_arm));
+        Some(crate::pile::realtime::overlaps(&geometry, &self.poses, robot).into_iter().filter(|([_, b], _)| (*b >= n) == of_arm)
+            .map(|([a, b], depth)| if of_arm { (b - n, a, -depth * 0.001) } else { (a, b, -depth * 0.001) }).collect())
+    }
+
     fn step_inner(&mut self, count: usize) -> f32 {
         let (center, inertia) = if self.parts.is_empty() {
             let mass = tube::mass_with_annuli(&self.shape, &self.annuli);
