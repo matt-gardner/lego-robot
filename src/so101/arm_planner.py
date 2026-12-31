@@ -7,6 +7,7 @@ simulated pile. ``plan`` returns joint waypoints for one command or raises
 import copy
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -17,6 +18,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 TABLE_Z = -0.003
+KNOWN = 200_000  # Answers that an arm remembers of each kind, some 60 MB.
 CLOSED = -0.17453
 OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring pieces.
 OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
@@ -44,6 +46,8 @@ PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
 PUSH_PART = .04  # A first stroke that cannot reach the goal must get this far.
 JAW_FACE = np.array([-.005, 0., 0.])  # Middle of the closed jaws' broad side, seen from the grasp site.
 JAW_ROOM = .016  # Between the piece's outline and the grasp site while the jaws circle it.
+ROOM_OVER, ROOM_BESIDE = .008, .005  # Metres that a hand keeps above and beside pieces on its way to the next stroke. Policies follow a way to within some millimetres; closer, they drag the piece along.
+LETS_GO, COMES_DOWN = .004, .012  # Metres, level, from the ends of such a way within which it may be nearer.
 SAME_HEIGHT = .008  # A hand that rode up on the piece farther than this must rise to get off it.
 STEER_GAIN, STEER_MOST, STEER_UNTIL = 130., math.radians(60), .012  # Radians for each metre beside the jaws, at most; and metres from the goal.
 PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
@@ -113,6 +117,29 @@ def surface_points(raw, spacing=0.002):
             along = turn[:, 2] if abs(normal @ turn[:, 2]) > .3 else normal  # Shorten the tube, or trim its side.
             beyond = np.maximum(0., points[-1] @ normal - plane['offset_m'])
             points[-1] = points[-1] - np.outer(beyond / (normal @ along), along)
+    points = np.vstack(points)
+    points.flags.writeable = False
+    return points
+
+
+@lru_cache(maxsize=512)
+def dense_points(raw, spacing=.003):
+    """``surface_points`` and more, so that no face of a convex hull has a hole wider than ``spacing``. Of a large plate ``surface_points`` has only the rim and a few points in between."""
+    points = [surface_points(raw)]
+    for shape in json.loads(raw)['shapes']:
+        if shape['kind'] != 'convex_hull':
+            continue
+        corners = np.asarray(shape['vertices_m'], float).reshape(-1, 3)
+        try:
+            faces = corners[ConvexHull(corners).simplices]
+        except QhullError:
+            continue
+        for a, b, c in faces:
+            parts = math.ceil(max(np.linalg.norm(b - a), np.linalg.norm(c - a), np.linalg.norm(c - b)) / spacing)
+            u, v = (grid.ravel() / parts for grid in np.meshgrid(np.arange(parts + 1), np.arange(parts + 1)))
+            inside = u + v <= 1 + 1e-9
+            local = a + np.outer(u[inside], b - a) + np.outer(v[inside], c - a)
+            points.append(np.asarray(shape['pose']['xyz'], float) + local @ rotation(shape['pose']['quat']).T)
     points = np.vstack(points)
     points.flags.writeable = False
     return points
@@ -195,12 +222,39 @@ def thinned(tree, step=24, least=5000):
     return cKDTree(np.asarray(tree.data)[::step]) if tree.n >= least else None
 
 
+@lru_cache(maxsize=32)
+def contents(tree):
+    """What tells a tree from others with other points. The planner makes the same trees anew for each of its tries."""
+    return hashlib.sha256(np.ascontiguousarray(tree.data).tobytes()).digest()
+
+
+def any_within(tree, points, reach):
+    """Whether any of ``points`` is nearer than ``reach`` to one in ``tree``. Far quicker than to measure how near each is."""
+    return bool(np.isfinite(tree.query(points, distance_upper_bound=reach)[0]).any())
+
+
+def remembered(known, key, find):
+    """``find()``, asked once for each ``key``."""
+    if key not in known:
+        if len(known) >= KNOWN:
+            known.clear()
+        known[key] = find()
+    return known[key]
+
+
 def ball_of(hull):
     """Middle and radius of a ball that holds a ``Delaunay`` hull, made once."""
     if not hasattr(hull, 'ball'):
         middle = (hull.points.min(0) + hull.points.max(0)) / 2
         hull.ball = middle, float(np.linalg.norm(hull.points - middle, axis=1).max()) + 1e-4
     return hull.ball
+
+
+def box_of(hull):
+    """Lowest and highest corner of a box that holds a ``Delaunay`` hull, made once. Whether a point is in the box is far quicker to tell than whether it is in the hull."""
+    if not hasattr(hull, 'box'):
+        hull.box = hull.points.min(0) - 1e-6, hull.points.max(0) + 1e-6
+    return hull.box
 
 
 class Arm:
@@ -217,6 +271,7 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+        self.known, self.solved, self.dropped = {}, {}, {}  # Answers of ``hand_hits``, ``ik`` and ``finger_drop``: a command that is tried again from the same state asks the same.
         boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
@@ -245,6 +300,11 @@ class Arm:
 
     def ik(self, position, heading, seed, pitch=0.):
         """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""
+        key = np.r_[np.asarray(position, float), float(heading), np.asarray(seed, float), float(pitch)].tobytes()
+        found = remembered(self.solved, key, lambda: self._ik(position, heading, seed, pitch))
+        return None if found is None else found.copy()
+
+    def _ik(self, position, heading, seed, pitch):
         solve = lambda seed, **extra: self.robot.ik(self.world, 'grasp', list(map(float, position)), float(heading), seed=list(map(float, seed)), **extra)
         q, _, _, ok = solve(seed)
         for _ in range(2 if pitch else 0):  # The arm's plane depends on the pan angle, so refine it once.
@@ -303,7 +363,8 @@ class Arm:
             back = rotation(pose[3:]).T
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
-        return self._hits(links, FINGERS, tree, touch)
+        # Remembered for each finger, as only one of them moves with the jaw.
+        return any(remembered(self.known, (link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()), lambda: self._hits(links, (link,), tree, touch)) for link in FINGERS)
 
     def contact(self, site, turn, piece):
         """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
@@ -316,6 +377,9 @@ class Arm:
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        return remembered(self.dropped, (float(jaw), turn.tobytes()), lambda: self._finger_drop(turn, jaw))
+
+    def _finger_drop(self, turn, jaw):
         self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
         lowest = 0.
         for link, kind, position, shape_turn, shapes, _ in self.shapes:
@@ -331,7 +395,7 @@ class Arm:
     def shoving(self, by):
         """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside. They may also hold a piece less squarely."""
         other = copy.copy(self)
-        other.slope = BOLD_SIDE_SLOPE
+        other.slope, other.known = BOLD_SIDE_SLOPE, {}
         other.touch, other.shapes, other.hands = by, self.collision_shapes(self.robot.doc['description'], by), {}
         return other
 
@@ -360,7 +424,9 @@ class Arm:
             if kind == 'box':
                 inside = (np.abs(local) <= data + margin).all(1)
             elif kind == 'mesh':
-                inside = data.find_simplex(local) >= 0
+                low, high = box_of(data)
+                local = local[((local >= low) & (local <= high)).all(1)]
+                inside = data.find_simplex(local) >= 0 if len(local) else np.zeros(0, bool)
             else:
                 local[:, 2] -= np.clip(local[:, 2], -data[1], data[1])
                 inside = np.linalg.norm(local, axis=1) <= data[0] + margin
@@ -462,6 +528,20 @@ def target_order(clouds, command, rng):
     return [int(i) for i in np.argsort(rng.exponential(size=len(clouds)) / weight)]
 
 
+def lies_on(scene, other, target, reach=.003):
+    """Whether ``other`` lies on ``target``: its middle is over it, and it is above its surface wherever the two overlap. One that only leans on it or reaches over its edge does not.
+
+    Compared point by point, as the target may be tilted.
+    """
+    mine, its = (dense_points(scene.parts[i]) @ rotation(scene.poses[i][3:]).T + scene.poses[i][:3] for i in (target, other))
+    tree = cKDTree(mine[:, :2])
+    if tree.query(box_centre(its)[:2])[0] > reach:
+        return False
+    near = tree.query_ball_point(its[:, :2], reach)
+    above = np.array([z - mine[n, 2].max() for n, z in zip(near, its[:, 2]) if n])
+    return len(above) > 0 and bool(above.max() > .001 and (above > -.001).mean() > .8)
+
+
 def covered(scene, target):
     """How many other pieces have material directly above the target. Recorded, never a reason to refuse."""
     cloud = scene.clouds[target]
@@ -471,10 +551,14 @@ def covered(scene, target):
     for i, other in enumerate(scene.clouds):
         if i != target:
             here = other[((other[:, :2] >= low - .0021) & (other[:, :2] <= high + .0021)).all(1)]  # No other point has one of the target's within 2 mm.
+            above = False
             if len(here):
                 gap, nearest = over.query(here[:, :2], distance_upper_bound=.002)
                 near = np.isfinite(gap)
-                count += bool((here[near, 2] > cloud[nearest[near], 2] + .001).any() and here[near, 2].max() > cloud[:, 2].max() - .001)
+                above = bool((here[near, 2] > cloud[nearest[near], 2] + .001).any() and here[near, 2].max() > cloud[:, 2].max() - .001)
+            middle = box_centre(other)[:2]
+            # The points of a large plate are too sparse to notice a small piece in its middle.
+            count += above or bool((middle > low).all() and (middle < high).all() and other[:, 2].max() > cloud[:, 2].min() + .001 and lies_on(scene, i, target))
     return count
 
 
@@ -604,7 +688,7 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0., sl
         angle = math.atan2(end[1], end[0])
     lowest = there[:, 2].min()
     r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
-    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1) / .005))
+    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1, abs(extra) * .1) / .005))
     across, down = [], []
     for u in np.arange(1, count + 1) / count:  # An arc about the base stays inside the reach band.
         a, r = first + (angle - first) * u, r0 + (r1 - r0) * u
@@ -663,6 +747,12 @@ def table_points(centre, half=.04, spacing=.003):
     return np.c_[centre[0] + x.ravel(), centre[1] + y.ravel(), np.full(x.size, TABLE_Z - 2 * TOUCH)]
 
 
+def stroke_height(cloud, tip=.007):
+    """Height of the grasp site at which a piece with these surface points is pushed."""
+    bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
+    return max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
+
+
 def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None, quarters=(1, 0, -1, 2)):
     """Closed-jaw stroke that slides a piece from ``centre`` to ``goal``.
 
@@ -674,8 +764,7 @@ def push_stroke(arm, cloud, centre, goal, seed, gap=.006, tip=.007, pieces=None,
     length = np.linalg.norm(travel)
     direction = travel / length
     back = ((cloud[:, :2] - centre[:2]) @ -direction).max()
-    bottom, height = cloud[:, 2].min(), np.ptp(cloud[:, 2])
-    z = max(bottom + max(.0015, .35 * height), TABLE_Z + .0015) + tip
+    z = stroke_height(cloud, tip)
     own = cKDTree(cloud)
     for quarter in quarters:
         heading = math.atan2(direction[1], direction[0]) + quarter * math.pi / 2
@@ -730,6 +819,37 @@ def turned_by(angle, start):
     return (angle - start + math.pi) % (2 * math.pi) - math.pi
 
 
+class Room:
+    """Pieces with the room that a hand keeps from them on its way to the next stroke: ``ROOM_OVER`` above them, ``ROOM_BESIDE`` to every side.
+
+    Next to a piece just pushed, and where the next stroke begins, a hand must be nearer. So this holds from where it has gone ``LETS_GO`` sideways without
+    getting farther from what it stood at, until it is within ``COMES_DOWN`` of the end, seen from above.
+    """
+
+    def __init__(self, points):
+        near = [points + [0., 0., up] for up in np.arange(.002, ROOM_OVER + 1e-9, .002)]
+        near += [points + [ROOM_BESIDE * math.cos(a), ROOM_BESIDE * math.sin(a), 0.] for a in np.arange(8) * math.pi / 4]
+        self.points, self.tree = cKDTree(points), cKDTree(np.vstack([points, *near]))
+
+    def kept(self, arm, way):
+        """Whether the hand keeps the room through the joints ``way``, whose first and last are its ends. Looks every 2 mm or closer, whatever the distance between them."""
+        middle = lambda q: (site := arm.site(q))[:3] + rotation(site[3:]) @ JAW_FACE
+        way = [np.asarray(q, float) for q in way]
+        dense = [way[0]]
+        for before, after in zip(way, way[1:]):
+            steps = max(1, int(np.ceil(np.linalg.norm(middle(after) - middle(before)) / .002)))
+            dense += [before + (after - before) * step / steps for step in range(1, steps + 1)]
+        way, hands = dense, np.array([middle(q) for q in dense])
+        gaps, gone = self.points.query(hands)[0], np.linalg.norm(hands[:, :2] - hands[0, :2], axis=1)
+        left = np.linalg.norm(hands[:, :2] - hands[-1, :2], axis=1)
+        leaving = True
+        for q, gap, far, near in zip(way, gaps, gone, left):
+            leaving = leaving and (far < LETS_GO or gap - gaps[0] > .8 * far and far < ROOM_OVER + ROOM_BESIDE)
+            if not leaving and near > COMES_DOWN and arm.hits(q, self.tree):
+                return False
+        return True
+
+
 def around(arm, q, stroke, cloud, centre, others):
     """Joints that bring the closed jaws from ``q`` round the piece to the start of ``stroke`` without leaving the table.
 
@@ -754,7 +874,8 @@ def around(arm, q, stroke, cloud, centre, others):
             return None
         joints.append(np.r_[found, CLOSED])
     clear = (arm.passes_itself([q, *joints]) and arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
-             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces)))
+             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces))
+             and Room(np.vstack([others, cloud]) if len(others) else cloud).kept(arm, [q, *joints]))
     return joints if clear else None
 
 

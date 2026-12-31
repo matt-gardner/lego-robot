@@ -55,6 +55,10 @@ LEASH = .03  # Farthest that the jaws' target runs ahead of them. Joint friction
 SCRAPE_LEASH = .01  # While the hand scrapes along the table.
 STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; radians a second for the way and for the hand.
 SLID_OFF = .012  # With its middle this far beside the jaws' middle, a piece no longer rests on their broad side of 20 mm.
+SINK_SPEED = .04  # Metres a second at which a hand too high for its stroke comes down while it sets off.
+SLID_PAST = .012  # Metres that the hand may go farther than the piece it pushes. A piece that turns lets it go some way.
+FALLEN = .003  # Metres that a piece may lie lower than when its first stroke was planned, before that is planned again.
+CLIMBED = .0035  # Metres above its order at which the hand is riding up on the piece. In strokes that arrive it is 0.5 mm in the middle and 1.6 mm for 90 %.
 STUCK_WAY = .03  # The piece must follow the jaws by a fifth of this.
 CARRIED_MM = 25  # A piece may shift this far in the hand while lifted. Good grasps shifted up to 15 mm, lost pieces 60 or more.
 SETTLE_LIMIT, ATTEMPT_LIMIT = 900., 3600.  # Physics seconds. Slow bursts usually pass, so these only stop the worst scenes.
@@ -177,6 +181,7 @@ def build_world(robot, parts, poses, walls, saved=False):
 
 class Recorder:
     """Drives the arm with smooth joint motions and logs every control tick."""
+    rest_of_motion = ()  # What the motion before still lacks to its end, tick by tick, while the next one is under way already. States kept by older code have none.
 
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
@@ -255,15 +260,16 @@ class Recorder:
             self.support.append(sum(impulse[2] for kind, _, impulse, _ in self._contacts()[0] if kind == 'static'))
 
     def tick(self):
-        gravity, stiffness = self.world.arm_gravity_torque(self.request.tolist())
-        applied = self.request.copy()
+        order = self.request + self.rest_of_motion.popleft() if self.rest_of_motion else self.request
+        gravity, stiffness = self.world.arm_gravity_torque(order.tolist())
+        applied = order.copy()
         applied[:5] += np.asarray(gravity[:5]) / stiffness  # Servos sag without this lead.
         self.world.control(applied.tolist())
         started = time.perf_counter()
         self.world.step(1)
         self.step_seconds.append(time.perf_counter() - started)
         self.spent += self.step_seconds[-1]
-        self.requested.append(self.request.copy())
+        self.requested.append(order.copy())
         self.applied.append(applied)
         self.tick_phase.append(self.phase)
         self.q.append(self.world.joints())
@@ -284,8 +290,11 @@ class Recorder:
         for _ in range(round(seconds / DT)):
             self.tick()
 
-    def move(self, waypoints, seconds, stop=None):
-        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it."""
+    def move(self, waypoints, seconds, stop=None, run_on=0.):
+        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it.
+
+        The last ``run_on`` seconds of it are left to be carried out during the next motion, so that the hand does not stand still between the two.
+        """
         points = np.vstack([self.request, *waypoints])
         legs = np.linalg.norm(np.diff(points, axis=0), axis=1)
         length = np.r_[0., np.cumsum(legs)]
@@ -293,10 +302,15 @@ class Recorder:
             steepest = (np.abs(np.diff(points, axis=0))[:, :5].max(1) / np.maximum(legs, 1e-9)).max()
             seconds = max(seconds, 1.875 * length[-1] * steepest / JOINT_SPEED)
         count = round(seconds / DT)
+        self.rest_of_motion = deque(self.rest_of_motion)
         for i in range(1, count + 1):
             u = i / count
             along = length[-1] * u ** 3 * (10 - 15 * u + 6 * u * u)
-            self.request = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            at = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            if i > count - round(run_on / DT) and not stop:
+                self.rest_of_motion.append(at - points[-1])
+                continue
+            self.request = at
             self.tick()
             if stop and stop():
                 return True
@@ -318,6 +332,7 @@ class Recorder:
 
 
 class Demonstration:
+    lean = 0.  # Of a place: how far the hand leans as it lets go.
     strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
     lifts, ends = 0, ()  # Of a push: times the hand rose between strokes, and why each stroke ended.
     lean = 0.  # Of a place: how far the hand leans as it lets go.
@@ -422,15 +437,15 @@ class Demonstration:
 
     def pick(self):
         plan = self.plan
-        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
+        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5, run_on=.3)
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
         lead = self.recorder.request[:5] - plan['at']
         near = min(plan['opened'], plan['meets'] + .05)  # Come down over the last few millimetres of closing.
         self.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
-        self.recorder.hold(.3)
+        self.recorder.hold(.15)  # The jaws' force must build up before they carry anything.
         self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
-        self.recorder.hold(.3)
+        self.recorder.hold(.1)
         if self.pose[2] - self.start[2] < .01:
             raise Failed('piece was not picked up')
 
@@ -479,13 +494,12 @@ class Demonstration:
             raise Failed('goal is out of reach with the piece as held')
         across, down, heading = path
         held = self.in_hand()
-        self.phase('transport').move(across, max(2., len(across) * .005 / .05))
-        recorder.hold(.3)
+        self.phase('transport').move(across, max(2., len(across) * .005 / .05), run_on=.3)
         if np.linalg.norm(self.in_hand() - held) > .01:
             raise Failed('piece was dropped')
         return self.set_down(lambda stop: recorder.move(down, 2., stop=stop), heading)
 
-    def set_down(self, lower, heading, wait=.3):
+    def set_down(self, lower, heading, wait=.05):
         """Bring the held piece down onto the table with ``lower(stop)``, let go of it after ``wait`` seconds, and go home. The hand is turned to ``heading``."""
         arm, recorder = self.arm, self.recorder
         on_table = lambda: self.points()[:, 2].min() - TABLE_Z < NEAR_TABLE and any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
@@ -498,7 +512,6 @@ class Demonstration:
         left = min(1., (arm.opened - recorder.request[5]) / (arm.opened - CLOSED - .05))
         if left > .02:
             recorder.move([np.r_[recorder.request[:5], arm.opened]], .8 * left)
-            recorder.hold(.2)
         if recorder.touching and (left := min(1., (arm.fully_open - recorder.request[5]) / (arm.fully_open - arm.opened))) > .02:
             recorder.move([np.r_[recorder.request[:5], arm.fully_open]], .4 * left)
         away = -np.array([math.cos(heading), math.sin(heading)])  # Backs the fixed jaw off the piece.
@@ -512,7 +525,7 @@ class Demonstration:
         q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request, self.lean)) is not None), None)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
-        self.phase('retract').move([np.r_[q, opening]], 1.2)
+        self.phase('retract').move([np.r_[q, opening]], 1.2, run_on=.3)
         recorder.move([np.r_[arm.home[:5], opening]], 2.)
         first = self.pose
         self.phase('rest').hold(1.)
@@ -540,21 +553,38 @@ class Demonstration:
         recorder, goal = self.recorder, np.asarray(self.plan['goal'])
         first = self.centre() if first is None else first
         stroke, shift, idle = self.plan, None, 0
-        self.ends, self.lifts = [], 0
-        for attempt in range(PUSH_STROKES):
-            if reach and not attempt:
-                reach()
-            elif shift is None:
-                self.phase('approach').move([stroke['above']], 1.5 if attempt else 2.5)
-                self.phase('descend').move(stroke['path'][:1], 1.5)
-                recorder.hold(.2)
+        self.ends, self.lifts, self.strokes, self.first_idle = [], 0, 0, False
+
+        def to_begin(seconds=1.5):
+            if shift is None:
+                self.phase('approach').move([stroke['above']], seconds, run_on=.3)
+                self.phase('descend').move(stroke['path'][:1], 1.5, run_on=.05)  # Longer, and it would begin the stroke too high and slip over the piece.
             else:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
-                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
+                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED), run_on=.1)
+        for attempt in range(PUSH_STROKES):
+            if reach and not attempt:
+                planned = self.centre()
+                reach()
+                centre = self.centre()
+                lower = self.arm.site(stroke['path'][0])[2] - planner.stroke_height(self.points()) > FALLEN  # It leaned on the hand or on another piece and fell when the hand came; the stroke would pass over it.
+                if np.linalg.norm(goal - centre[:2]) > .008 and (lower or np.linalg.norm(centre[:2] - planned[:2]) > SLID_OFF):  # Or it was dragged along, and lies no longer before the jaws.
+                    anew, way = self.again(goal)
+                    if anew is not None:
+                        stroke, shift = anew, way
+                        if shift is None:
+                            self.leave()
+                        to_begin()
+            else:
+                to_begin(1.5 if attempt else 2.5)
             before = self.centre()
+            if not attempt and np.linalg.norm(goal - before[:2]) <= .008:  # The way there brought it to its goal already.
+                self.ends.append('at its goal')
+                break
             self.ends.append(self.slide(stroke, 0. if attempt else speed))
-            recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2)  # Its target runs ahead of the hand; without this it would creep on.
-            recorder.hold(.2)
+            if not attempt:  # Before the hand is taken back, which may drag the piece along.
+                self.first_idle = bool(np.linalg.norm(self.centre()[:2] - before[:2]) < .003)
+            recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2, run_on=.1)  # Its target runs ahead of the hand; without this it would creep on.
             self.strokes = attempt + 1
             error, moved = np.linalg.norm(goal - self.centre()[:2]), np.linalg.norm(self.centre()[:2] - before[:2])
             idle = idle + 1 if moved < .001 else 0
@@ -597,7 +627,7 @@ class Demonstration:
         heading = 2 * math.atan2(here[6], here[3])
         q = next((q for dz in (.05, .04, .03, .02) if (q := self.arm.ik(here[:3] + [0, 0, dz], heading, self.recorder.request)) is not None), None)
         if q is not None:
-            self.phase('retract').move([np.r_[q, CLOSED]], 1.2)
+            self.phase('retract').move([np.r_[q, CLOSED]], 1.2, run_on=.3)
 
     def slide(self, stroke, speed=0.):
         """Push along ``stroke`` toward its aim, steering by where the piece really is. Returns why it ended. ``speed`` is the hand's at the start."""
@@ -606,8 +636,10 @@ class Demonstration:
         here, heading = arm.site(recorder.request), stroke['heading']
         jaws, z, start = face(here), arm.site(stroke['path'][0])[2], self.centre()[:2]
         way = facing = math.atan2(*(aim - start)[::-1])
-        gone, met, trail, rise = 0., False, [], max(0., here[2] - z)
+        gone, met, trail, rise, high = 0., False, [], 0., max(0., here[2] - z)
+        met_at, climbing = None, 0
         while True:
+            high = max(0., high - SINK_SPEED * STEER_DT)  # A hand that starts too high comes down at once, or it would pass over a flat piece.
             centre, there = self.centre()[:2], arm.site(self.world.joints())
             hand = face(there)
             # Under way the hand sinks by a millimetre or two. Once it scrapes along the table, pulling harder only jams it: let it rise first.
@@ -615,12 +647,18 @@ class Demonstration:
             low = z - there[2]
             rise = min(rise + .0002, .004) if scraping else float(np.clip(rise + .05 * low, 0., .004)) if low > -.0015 else rise
             left, ahead = aim - centre, np.array([math.cos(way), math.sin(way)])
-            met = met or bool(recorder.touching)
+            met = met or bool(recorder.touching) or np.linalg.norm(centre - start) > .001  # The engine lists only overlapping bodies as contacts, and a pushed piece may keep a hair of clearance.
             if np.degrees(np.abs(recorder.request - np.asarray(self.world.joints()))[:5].max()) > .75 * BEHIND_DEG:
                 return 'held up'
             if left @ ahead <= .001 or np.linalg.norm(left) <= .0015:
                 return 'arrived'
             if met:
+                if met_at is None:
+                    met_at = hand, centre
+                lead = float(((hand - met_at[0]) - (centre - met_at[1])) @ ahead)  # How much farther the hand has gone than the piece since they met.
+                climbing = climbing + 1 if there[2] - (z + high + rise) > CLIMBED else 0
+                if lead > SLID_PAST or climbing > .1 / STEER_DT:
+                    return 'slid past'
                 trail.append((gone, centre))
                 back = next((at for way_then, at in reversed(trail) if gone - way_then >= STUCK_WAY), None)
                 if back is not None and np.linalg.norm(centre - back) < .2 * STUCK_WAY:
@@ -640,7 +678,7 @@ class Demonstration:
             gone += speed * STEER_DT
             turn = heading + facing - math.atan2(*(aim - start)[::-1])
             site = jaws - (rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)]) @ planner.JAW_FACE)[:2]
-            q = arm.ik([*site, z + rise], turn, recorder.request)
+            q = arm.ik([*site, z + high + rise], turn, recorder.request)
             if q is None:
                 return 'out of reach'
             first, last, count = recorder.request, np.r_[q, CLOSED], round(STEER_DT / DT)
