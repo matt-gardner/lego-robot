@@ -140,7 +140,7 @@ def one_pile(job):
         turning.in_view, turning.grasp, turning.OFF_LEAST, fitting = in_view, one_try, 5., turned_near_piece.fitting
         since, pieces = spent('begin', began), 0
         for target in map(int, rng.permutation(len(scene.clouds))):
-            if pieces == args.pieces:
+            if len({row['piece'] for row in rows if 'saved' in row}) == args.pieces or pieces == 4 * args.pieces:
                 break
             since = time.process_time()
             if not in_reach(scene.centre(target)) or planner.covered(scene, target):
