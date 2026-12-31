@@ -133,10 +133,67 @@ pub(crate) struct Finder {
     seen: std::collections::HashMap<(u32, u32), Seen>,
     last: Vec<Isometry3<f64>>,
     leaves: Vec<Leaves>,
+    /// The arm's links, thinned.
+    thin: Vec<SharedShape>,
     tick: u32,
     /// Largest relative motion (mm) before a pair is searched again.
     pub bound: f64,
     pub count: Count,
+}
+
+/// How much of a printed part (mm) its thinned hull may leave out.
+const THIN: f32 = 0.03;
+
+/// A hull with thousands of corners (the arm's printed parts), with only those that shape it by more than `THIN`.
+fn thinned(shape: &SharedShape) -> SharedShape {
+    if let Some(c) = shape.as_compound() {
+        return SharedShape::compound(c.shapes().iter().map(|(p, s)| (*p, thinned(s))).collect());
+    }
+    let Some(hull) = shape.as_convex_polyhedron().filter(|h| h.points().len() > 100) else { return shape.clone() };
+    thread_local! { static DONE: std::cell::RefCell<Vec<(Vec<Point3<f32>>, SharedShape)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+    let points = hull.points();
+    if let Some(done) = DONE.with(|d| d.borrow().iter().find(|d| d.0 == points).map(|d| d.1.clone())) {
+        return done;
+    }
+    let mut taken = vec![false; points.len()];
+    for x in -1..=1 {
+        for y in -1..=1 {
+            for z in -1..=1 {
+                let far = |i: &usize| points[*i].coords.dot(&Vector3::new(x as f32, y as f32, z as f32));
+                taken[(0..points.len()).max_by(|a, b| far(a).total_cmp(&far(b))).unwrap()] = true;
+            }
+        }
+    }
+    let thin = loop {
+        let some: Vec<Point3<f32>> = points.iter().zip(&taken).filter(|x| *x.1).map(|x| *x.0).collect();
+        let Some(new) = crate::face_normal::convex_hull(&some) else { break shape.clone() };
+        let h = new.as_convex_polyhedron().unwrap();
+        let faces: Vec<(Vector3<f32>, f32)> = h.faces().iter().map(|f| {
+            let p = h.points()[h.vertices_adj_to_face()[f.first_vertex_or_edge as usize] as usize];
+            (*f.normal, f.normal.dot(&p.coords))
+        }).collect();
+        // The point furthest outside each face joins.
+        let mut furthest = vec![(THIN, usize::MAX); faces.len()];
+        for (i, p) in points.iter().enumerate().filter(|x| !taken[x.0]) {
+            let (f, out) = faces.iter().map(|(n, d)| n.dot(&p.coords) - d).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+            if out > furthest[f].0 {
+                furthest[f] = (out, i);
+            }
+        }
+        let mut done = true;
+        for (_, i) in furthest.into_iter().filter(|f| f.1 != usize::MAX) {
+            taken[i] = true;
+            done = false;
+        }
+        if done {
+            break new;
+        }
+    };
+    if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_KINDS") {
+        eprintln!("THIN {} of {} corners", thin.as_convex_polyhedron().unwrap().points().len(), points.len());
+    }
+    DONE.with(|d| d.borrow_mut().push((points.to_vec(), thin.clone())));
+    thin
 }
 
 /// The arm's links are the bodies after the last piece.
@@ -161,6 +218,11 @@ impl Finder {
             self.last.clone_from(&all);
             self.seen.clear();
         }
+        if self.leaves.len() != all.len() {
+            self.thin = links.shapes.iter().map(thinned).collect();
+        }
+        let thin = std::mem::take(&mut self.thin);
+        let links = &Links { shapes: &thin, ..*links };
         let shape = |i: usize| if i < pieces { geometry.shape(i) } else { &links.shapes[i - pieces] };
         if self.leaves.len() != all.len() {
             self.leaves = (0..all.len()).map(|i| Leaves::new(shape(i))).collect();
@@ -229,6 +291,7 @@ impl Finder {
         count.search_s = searching;
         count.measure_s = busy() - clock - count.sweep_s - searching;
         self.count = count;
+        self.thin = thin;
         tally_tick();
     }
 }
@@ -417,6 +480,9 @@ impl Seen {
                 m.points.push(rapier3d::parry::query::TrackedContact::new(pos1.inverse_transform_point(&c.point1), pos2.inverse_transform_point(&c.point2), none, none, c.dist));
             } else {
                 LOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_KINDS") {
+                    eprintln!("LOST pair {a} {b} sub {} {} tube {tube} {:?} {:?} limit {limit} apart {:?}", m.subshape1, m.subshape2, one.shape_type(), two.shape_type(), again.map(|c| c.dist));
+                }
             }
         }
         part(3, watch() - c3);
