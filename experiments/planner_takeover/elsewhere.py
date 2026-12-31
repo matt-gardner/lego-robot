@@ -43,6 +43,7 @@ MADE_BY = dict(name='planner start')  # No policy brought the arm to its start; 
 STARTS = {'after a grasp': .25, 'after a place': .2, 'after a push': .15, 'after a view': .15, 'anywhere free': .25}
 RISES, HIGH = (.03, .06, .10, .15), (.03, .25)  # Metres straight up before looking, the least that will do; and of a free start over what lies below.
 PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 30.  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles; processor's seconds to look for a grasp that fits.
+LOOKS_FROM = .045, .055, .065, .075, .085
 MORE_ROLL, SEARCH_S = math.radians(5), 150.  # Processor's seconds after which no further place is begun.
 FEWEST_BIG = 40
 
@@ -96,18 +97,19 @@ class Elsewhere(SmallerTurn, LadderLook):
     """Rises first where the hand stands too low to look; needs no look where the camera has the piece already."""
 
     def way_to_look(self, obstacles):
-        """``(metres straight up, joints there)`` from where the first look is free. Raises ``NoPlan``."""
-        why = None
-        arm, joints = self.arm, self.recorder.request.copy()
+        """``(metres straight up, joints there, height of the look)`` from where the first look is free: as high as the hand is already, within ``LOOKS_FROM``, and higher only where that way is blocked. Raises ``NoPlan``."""
+        why, arm, joints = None, self.arm, self.recorder.request.copy()
+        lowest = float(np.clip(arm.site(joints)[2] - planner.TABLE_Z, LOOKS_FROM[0], LOOKS_FROM[-1]))
         for rise in (0., *RISES):
             up = joints if not rise else (None if (found := grasping.move_hand(arm, joints, (0., 0., rise))) is None else np.r_[found, joints[5]])
             if up is None:
                 continue
-            first = looking.look_way(arm, up, np.zeros(6), self.told, looking.HIGH, self.trial.limits)
-            if first is None or not self.free(obstacles, first) or rise and not self.free(obstacles, np.linspace(joints, up, 8), True):
-                why = planner.NoPlan('look 1: way not free')
-                continue
-            return rise, up
+            for height in (lowest, *(height for height in LOOKS_FROM if height > lowest)):
+                first = looking.look_way(arm, up, np.zeros(6), self.told, height, self.trial.limits)
+                if first is None or not self.free(obstacles, first) or rise and not self.free(obstacles, np.linspace(joints, up, 8), True):
+                    why = planner.NoPlan('look 1: way not free')
+                    continue
+                return rise, up, height
         raise why or planner.NoPlan('look 1: out of reach')
 
     def look_until_seen(self, obstacles):
@@ -115,7 +117,7 @@ class Elsewhere(SmallerTurn, LadderLook):
             self.story.update(seen_tick=len(self.recorder.requested), seen_frame=len(self.recorder.observations) - 1, look_height_mm=None, seen=at, number=0)
             return
         joints = self.recorder.request.copy()
-        rise, up = self.way_to_look(obstacles)
+        rise, up, looking.HIGH = self.way_to_look(obstacles)  # The height from which ``look_until_seen`` looks first.
         if rise:
             self.story['rises_mm'] = rise * 1e3
             for order in grasping.smooth_way([joints, up], np.zeros(6), [max(.4, 1.5 * math.sqrt(rise / .05) / 2)]):
