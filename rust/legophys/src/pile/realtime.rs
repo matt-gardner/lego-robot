@@ -49,7 +49,9 @@ fn settings() -> &'static Settings {
         ease: setting("LEGOPHYS_SOFT_EASE", 0.02),
         hair: setting("LEGOPHYS_SOFT_HAIR", 0.01),
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
-        damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
+        // As much more than between bare springs as `grip` is stiffer: a contact also builds up load until its overlap is
+        // gone, and with less damping that keeps the heavy geared jaw swinging against a piece it squeezes.
+        damp: setting("LEGOPHYS_SOFT_DAMP", 3000.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
         firm: setting("LEGOPHYS_SOFT_FIRM", 10.),
         grip: setting("LEGOPHYS_SOFT_GRIP", 10.),

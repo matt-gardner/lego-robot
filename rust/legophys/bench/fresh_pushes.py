@@ -57,8 +57,16 @@ def run(file, engine, label, settings):
     demo = demo_recorder.Demonstration(arm, scene, 'push', target, p)
     # When the two jaws first press the piece from opposing sides, in which phase, and with what forces (N).
     recorder, pinches, ticks, measure = demo.recorder, [], [0], demo.recorder._measure
+    # How often (every fifth tick is looked at) the hand touches the robot's own base, and how far the piece rose in the first stroke (mm).
+    base, rise, low = [0, None], [0.], [None]
     def watched():
         before = recorder.pinched; measure(); ticks[0] += 1
+        if ticks[0] % 5 == 0:
+            z = demo.world.poses()[target][2] * 1e3
+            if low[0] is None: low[0] = z
+            if demo.strokes == 0: rise[0] = max(rise[0], z - low[0])
+            if hasattr(demo.world, 'current_self_contacts') and any({int(c[0]), int(c[1])} in ({4, 0}, {5, 0}) for c in demo.world.current_self_contacts()):
+                base[0] += 1; base[1] = base[1] or [ticks[0], str(recorder.phase), demo.strokes]
         if recorder.pinched > before and len(pinches) < 3:
             force = {4: np.zeros(3), 5: np.zeros(3)}
             for kind, link, _, impulse in recorder._contacts()[0]:
@@ -70,7 +78,7 @@ def run(file, engine, label, settings):
     except Exception as error: good, report = False, dict(failure=f'{type(error).__name__}: {error}'[:200], broke=True)
     start, now = np.asarray(demo.recorder.start, float)[:, :3], np.asarray(demo.world.poses(), float)[:, :3]
     gone = (now[:, 2] < start[:, 2].min() - .003) | (np.linalg.norm(now - start, axis=1) > .4) | ~np.isfinite(now).all(1)
-    row = dict(pile=name, target=target, pieces=len(scene.poses), table=table, jitter=jitter, pinch_from=pinches, success=bool(good), strokes=demo.strokes, lost=int(gone.sum()),
+    row = dict(pile=name, target=target, pieces=len(scene.poses), table=table, jitter=jitter, pinch_from=pinches, base_looks=base[0], base_first=base[1], rise_first_mm=rise[0], success=bool(good), strokes=demo.strokes, lost=int(gone.sum()),
                goal_mm=float(np.linalg.norm(np.asarray(demo.centre())[:2] - p['goal']) * 1e3), arm_depth_mm=demo.world.arm_depth() * 1e3,
                report={k: v for k, v in report.items() if isinstance(v, (int, float, str, bool))})
     with open(file.parent / f'{label}.jsonl', 'a') as f: f.write(json.dumps(row, default=float) + '\n')
