@@ -24,7 +24,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-from so101.play.base import HERE, spot_from, walls_from
+from so101.play.base import HERE, spot_from
 
 PAGE = Path(__file__).with_name('page')
 MODELS = dict(rl='Newest, hardly tested', best='Best tested')  # Which weights these are now, the model's side says: Worker.notes.
@@ -50,7 +50,7 @@ def physics(pipe, robot, wheels, interrupt):
     from so101.play import table as tables
 
     engine(FAST_ENGINE, wheels)
-    table = tables.Table(planner.Arm(str(robot)))
+    table = tables.Table(tables.on_wide_table(planner.Arm(str(robot))))
     while True:
         try:
             name, args = pipe.recv()
@@ -248,10 +248,7 @@ class Play:
 
     def scene(self):
         record = self.record
-        return record and dict(pile=record['pile'], parts=record['parts'], names=record['names'], walls=self._walls(), base=self.state['base'], colors=record['colors'])
-
-    def _walls(self):
-        return walls_from(self.state['base'], self.record['walls'])
+        return record and dict(pile=record['pile'], parts=record['parts'], names=record['names'], base=self.state['base'], colors=record['colors'])
 
     def act(self, name, body):
         """One click of the person. Returns what the page shows at once; the rest comes as events."""
@@ -275,14 +272,14 @@ class Play:
             self._show(self._load(self.record))
 
     def _load(self, record):
-        return self.physics('load', dict(parts=[record['raw'][checksum] for checksum in record['parts']], poses=record['poses'], walls=[tuple(wall) for wall in record['walls']]))
+        return self.physics('load', dict(parts=[record['raw'][checksum] for checksum in record['parts']], poses=record['poses'], walls=[]))  # An open table, whatever stood round the pile in its recording.
 
     def _show(self, state, **more):
         before, self.state = self.state, state
-        if before and before['base'] != state['base']:  # The spot and the walls stay where they are on the table, which is elsewhere for the robot.
+        if before and before['base'] != state['base']:  # The spot stays where it is on the table, which is elsewhere for the robot.
             if self.chosen['goal']:
                 self.chosen = dict(self.chosen, goal=spot_from(state['base'], before['base'], self.chosen['goal']))
-            more = dict(chosen=self.chosen, walls=self._walls()) | more
+            more = dict(chosen=self.chosen) | more
         self.emit('state', state=self._short(state), **more)
         return {}
 
@@ -405,7 +402,7 @@ class Play:
 
     def _job(self, info, model):
         record = self.record
-        return dict(info, model=model, pile=record['pile'], pile_sha256=record['pile_sha256'], recording=record['recording'], static_boxes=self._walls())
+        return dict(info, model=model, pile=record['pile'], pile_sha256=record['pile_sha256'], recording=record['recording'], static_boxes=[])
 
     def _run(self, play, model):
         """One attempt: ask the model, run its half second frame by frame, and so on until the verdict."""
@@ -592,7 +589,7 @@ class Play:
             last = last.copy()
             last[moved] = bodies[k][moved]
             frames.append(dict(t=round(float(time_s[k] - time_s[0]), 4), arm=rounded(arm[k]), moved={int(i): rounded(bodies[k][i]) for i in moved}))
-        return dict(doc, scene=dict(pile=doc['pile'], parts=record['parts'], names=record['names'], walls=walls_from(doc.get('base', HERE), record['walls']), base=doc.get('base', HERE), colors=doc['colors']), bodies=rounded(bodies[0]), frames=frames)
+        return dict(doc, scene=dict(pile=doc['pile'], parts=record['parts'], names=record['names'], base=doc.get('base', HERE), colors=doc['colors']), bodies=rounded(bodies[0]), frames=frames)
 
     def picture(self, name, kind):
         if name in self.pictures:

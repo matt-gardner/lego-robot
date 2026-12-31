@@ -4,6 +4,7 @@ Planning only reads geometry: it needs a robot model for kinematics, never a
 simulated pile. ``plan`` returns joint waypoints for one command or raises
 ``NoPlan``. The recorder executes the plan and decides whether it worked.
 """
+import copy
 from dataclasses import dataclass, field
 from functools import lru_cache
 import json
@@ -212,6 +213,7 @@ class Camera:
 
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
+    touch, shover = TOUCH, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
 
     def __init__(self, path):
         from legophys import robot_file  # Optional native simulator dependency.
@@ -226,8 +228,8 @@ class Arm:
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
     @staticmethod
-    def collision_shapes(description):
-        """(link, kind, position, turn, [shape with margin, shape shrunk by TOUCH], reach) of every arm shape."""
+    def collision_shapes(description, touch=TOUCH):
+        """(link, kind, position, turn, [shape with margin, shape shrunk by ``touch``], reach) of every arm shape."""
         found = []
         for link, shapes in enumerate(description['links']):
             for shape in shapes:
@@ -236,7 +238,7 @@ class Arm:
                     corners = np.asarray(shape['vertices'], float).reshape(-1, 3)
                     out = corners - corners.mean(0)
                     length = np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-6)
-                    data = [Delaunay(corners.mean(0) + out * np.maximum(1 + margin / length, .1)) for margin in (MARGIN, -TOUCH)]
+                    data = [Delaunay(corners.mean(0) + out * np.maximum(1 + margin / length, .1)) for margin in (MARGIN, -touch)]
                     radius = np.linalg.norm(corners, axis=1).max()
                 elif kind == 'box':
                     data, radius = [size, size], np.linalg.norm(size)
@@ -333,6 +335,12 @@ class Arm:
                 lowest = min(lowest, heights.min() + (MARGIN if kind == 'mesh' else 0.))  # Mesh corners carry the margin.
         return -lowest
 
+    def shoving(self, by):
+        """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside."""
+        other = copy.copy(self)
+        other.touch, other.shapes, other.hands = by, self.collision_shapes(self.robot.doc['description'], by), {}
+        return other
+
     def _hits(self, links, moving, tree, touch):
         for link, kind, position, turn, shapes, radius in self.shapes:
             if link not in moving:
@@ -344,7 +352,7 @@ class Arm:
             if not near:
                 continue
             soft = touch and link in FINGERS
-            data, margin = shapes[soft], -TOUCH if soft else MARGIN
+            data, margin = shapes[soft], -self.touch if soft else MARGIN
             local = (tree.data[near] - centre) @ (base @ turn)
             if kind == 'box':
                 inside = (np.abs(local) <= data + margin).all(1)

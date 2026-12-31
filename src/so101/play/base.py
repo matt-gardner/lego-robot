@@ -16,12 +16,6 @@ def seen_from(base, poses, back=False):
     return np.c_[c * poses[:, 0] - s * poses[:, 1] + x, s * poses[:, 0] + c * poses[:, 1] + y, poses[:, 2], w * a - z * e, w * b - z * d, w * d + z * b, w * e + z * a]
 
 
-def walls_from(base, walls):
-    """Walls (middle, half size, turn) as told from a robot at ``base``."""
-    moved = seen_from(base, np.reshape([[*middle, *turn] for middle, _, turn in walls], (-1, 7)))
-    return [(pose[:3].tolist(), half, pose[3:].tolist()) for pose, (_, half, _) in zip(moved, walls)]
-
-
 def spot_from(base, before, spot):
     """The same spot (x, y) on the table for a robot that stood at ``before`` and now stands at ``base``."""
     return seen_from(base, seen_from(before, [[*spot, 0., 1., 0., 0., 0.]], back=True))[0, :2].tolist()

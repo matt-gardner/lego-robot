@@ -167,17 +167,14 @@ def test_a_dropped_piece_falls_before_everyones_eyes(play):
     assert [list(event['moved']) for event in told[1:-1]] == [[0]] * 5 and not told[-1]['state']['running']
 
 
-def test_when_the_robot_moves_the_spot_and_the_walls_stay_on_the_table(play):
+def test_when_the_robot_moves_the_spot_stays_on_the_table(play):
     play.act('pile', dict(pile='pile_0001'))
-    play.record['walls'] = [([.3, 0., 0.], [.1, .01, .02], [1., 0., 0., 0.])]
     play.act('choose', dict(command='push', target=0, goal=[.3, .1], model='rl'))
     before = play.count
-    play.act('stand', dict(base=[.3, 0., np.pi / 2]))  # On the wall, looking along y.
+    play.act('stand', dict(base=[.3, 0., np.pi / 2]))  # Looking along y.
     told = play.since(before, 0)[0]
     np.testing.assert_allclose(told['chosen']['goal'], [.1, 0.], atol=1e-12)
-    np.testing.assert_allclose(told['walls'][0][0], [0., 0., 0.], atol=1e-12)
-    np.testing.assert_allclose(told['walls'][0][2], [np.sqrt(.5), 0., 0., -np.sqrt(.5)], atol=1e-12)
-    assert play._job({}, 'rl')['static_boxes'] == told['walls'] == play.everything()['scene']['walls']
+    assert play.everything()['scene']['base'] == [.3, 0., np.pi / 2]
 
 
 def test_poses_come_back_from_any_place_of_the_robot():

@@ -12,7 +12,7 @@ const SAYS = {
 const JOINTS = ["Turn", "Shoulder", "Elbow", "Wrist bend", "Wrist twist", "Gripper"];
 const PULLS = {hand: "Drag to move the hand. Hold Shift to go up and down", lift: "Drag to move the hand up and down", 0: "Drag to turn the arm", 1: "Drag to bend the shoulder", 2: "Drag to bend the elbow",
   3: "Drag to bend the wrist", 4: "Drag to twist the hand", 5: "Drag to open or close the gripper",
-  base: "Drag to move the whole robot. It keeps facing the pile; hold Shift to keep its direction", piece: "Let go to drop it. R turns it, F tips it over"};
+  base: "Drag to move the robot", turn: "Drag to turn the robot", piece: "Let go to drop it. R turns it, F tips it over"};
 const needsSpot = () => chosen.command === "place" || chosen.command === "push";
 // The catalog's names tell which picture was printed on a piece, which nobody can see here.
 const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/(\d) +x +(?=\d)/g, "$1 × ").replace(/^[~=_]+/, "");
@@ -140,9 +140,9 @@ async function happened(event) {
     if (event.scene) { await setScene(event.scene, event.state.bodies); clearPicture(); picking = "piece"; }
     if (event.chosen) chosen = event.chosen;
     $("result").hidden = true;
-    if (event.walls && !event.scene) {  // The robot stands elsewhere now.
-      all.scene = {...(all.scene ?? scene), walls: event.walls, base: event.state.base};
-      if (!film?.old) { scene = all.scene; view.setWalls(scene.walls); }
+    if (!event.scene && event.state.base.some((value, i) => value !== (all.scene ?? scene).base[i])) {  // The robot stands elsewhere now.
+      all.scene = {...(all.scene ?? scene), base: event.state.base};
+      if (!film?.old) scene = all.scene;
     }
     if (film?.old) await setScene(all.scene ?? scene, event.state.bodies);
     if (event.scene) all.scene = event.scene;
@@ -502,6 +502,7 @@ function show() {
   $("pose-problem").className = "warning bad";
   $("pose-problem").textContent = blocked ? `${blocked.text} Move it a little.` : "";
   view.setGrips(byHand && !busy && !old);
+  view.setTurner(Boolean(view.on.arm()));
   [...$("sliders").children].forEach((row, i) => row.classList.toggle("now", i === overArm));
 
   for (const [key, text] of Object.entries(worker.models ?? {})) {  // The newest model changes while the page is open.

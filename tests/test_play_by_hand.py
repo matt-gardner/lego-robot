@@ -22,11 +22,11 @@ def table():
         pytest.skip(f'run this file alone: {error}')
     from so101 import arm_planner as planner
     from so101.play.piles import Piles
-    from so101.play.table import Table
+    from so101.play.table import Table, on_wide_table
 
     record = Piles(HOME / 'data', INDEX).record('pile_1322')
-    table = Table(planner.Arm(str(ROBOT)))
-    table.load(dict(parts=[record['raw'][name] for name in record['parts']], poses=record['poses'], walls=[tuple(wall) for wall in record['walls']]))
+    table = Table(on_wide_table(planner.Arm(str(ROBOT))))
+    table.load(dict(parts=[record['raw'][name] for name in record['parts']], poses=record['poses'], walls=[]))
     return table
 
 
@@ -57,9 +57,40 @@ def test_the_robot_moves_and_the_pile_stays_as_it_was(table):
     base = [.05, .03, .1]
     state = table.stand(base)
     np.testing.assert_allclose(seen_from(base, state['bodies'], back=True)[:, :3], before[:, :3], atol=1e-6)
-    assert len(table.walls) == len(table.first_walls) and state['joints'] == pytest.approx(table.home)
+    assert state['joints'] == pytest.approx(table.home)
+    away = np.array(table.stand([-.7, .4, 3.])['bodies'])  # Far off, the pile lies more than a metre from the foot.
+    table.put(3, away[3].tolist())
+    np.testing.assert_allclose(np.array(fall(table)['bodies'])[:, 2], before[:, 2], atol=1e-3)  # Nothing falls off the table.
+    table.stand(base)
     with pytest.raises(Refused):
         table.stand([*before[5, :2], 0.])  # On a piece.
     assert table.state()['base'] == base
     assert table.restore_pile()['base'] == [0., 0., 0.]
     np.testing.assert_allclose(table.state()['bodies'], before, atol=1e-6)
+
+
+def test_what_the_arm_cannot_get_to_is_said_at_once(table):
+    from so101.play.table import Refused
+
+    assert table.within_reach([.2, 0.]) and table.within_reach([0., -.2]) and table.within_reach([-.02, -.2])
+    for spot in ([-.066, -.193], [-.2, 0.], [.55, 0.]):  # Too far round, behind the robot, too far off.
+        assert not table.within_reach(spot)
+        with pytest.raises(Refused, match='target spot'):
+            table.begin('place', 5, spot)
+    table.stand([-.6, 0., 0.])
+    with pytest.raises(Refused, match='that piece'):
+        table.begin('grasp', 5)
+
+
+def test_a_shoving_arm_reaches_deeper_into_neighbours_and_leaves_the_first_as_it_was(table):
+    from scipy.spatial import cKDTree
+    from so101 import arm_planner as planner
+
+    arm, q = table.arm, np.r_[table.home[:5], table.arm.opened]
+    kind, position, turn, shapes = next((kind, position, turn, shapes) for link, kind, position, turn, shapes, _ in arm.shapes if link == planner.FINGERS[-1] and kind == 'mesh')
+    corner = max(shapes[1].points, key=np.linalg.norm)
+    pose = np.asarray(arm.world.arm_fk([float(value) for value in q]), float)[planner.FINGERS[-1]]
+    inside = lambda depth: cKDTree([planner.rotation(pose[3:]) @ (turn @ (corner * .999) + position) + pose[:3]])
+    assert arm.hits(q, inside(0), touch=True)
+    assert not arm.shoving(.01).hits(q, inside(0), touch=True)
+    assert arm.touch == planner.TOUCH and arm.hits(q, inside(0), touch=True)

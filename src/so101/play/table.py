@@ -5,6 +5,7 @@ the arm stands where the person put it, with no recording that proves the comman
 from the state that the one before it reached.
 """
 import copy
+import math
 import time
 
 import numpy as np
@@ -15,7 +16,7 @@ from so101 import command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
 from so101.grasp_continuation import quaternion
-from so101.play.base import HERE, seen_from, walls_from
+from so101.play.base import HERE, seen_from
 from so101.policy_trial import LIFTED, SETTLE_S, PolicyTrial, next_frame_tick
 
 COMMANDS = ('grasp', 'place', 'push', 'view')
@@ -24,9 +25,12 @@ WITH_GOAL = ('place', 'push')
 LIMITS = dict(grasp=15., place=30., push=30., view=8.)
 HISTORY = 4  # Observations the model is shown at each decision.
 PLANNING_S, WAY_S = 600., 240.  # Seconds after which the planner looks for no further way, and that the physics of one may take.
+SHOVES = .006, .008, .01  # Metres by which the planner's fingers may shove neighbours aside where nothing gentler works.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
-FAR_BASE = .6  # Metres that the robot may be moved from its first place.
-FAR_OUT, DROP, FALL_S = .5, .002, 3.  # For a piece put somewhere by hand: metres from the robot at most, metres that it falls at least, and seconds that a pile may take to lie still.
+TABLE = 5.  # Metres from the robot to where the engine's table ends.
+FAR_BASE = .9  # Metres that the robot may be moved from its first place.
+FAR_OUT, DROP, FALL_S = 1., .002, 3.  # For a piece put somewhere by hand: metres from the robot's first place at most, metres that it falls at least, and seconds that a pile may take to lie still.
+FAR_REACH, OFF_CENTRE = .435, .02  # Metres from the arm's turning axis that the gripper gets to low over the table; and from a spot at which the hand may be when it takes a piece or puts it there.
 DEEP = .0003  # Metres that the arm may overlap a piece at a start; the engine then parts them without a jolt.
 NAMES = ('shoulder', 'upper arm', 'forearm', 'wrist', 'gripper', 'moving finger')
 
@@ -39,12 +43,11 @@ class Stopped(Exception):
     """The person does not want to wait for the planner any longer."""
 
 
-class _Posed:
-    """The robot file with other joint angles to start from."""
+class _Changed:
+    """The robot file with a part of its description replaced."""
 
-    def __init__(self, robot, q):
-        description = dict(robot.doc['description'], q=[float(value) for value in q])
-        self._robot, self.doc = robot, dict(robot.doc, description=description)
+    def __init__(self, robot, **changes):
+        self._robot, self.doc = robot, dict(robot.doc, description=robot.doc['description'] | changes)
 
     def __getattr__(self, name):
         return getattr(self._robot, name)
@@ -53,7 +56,14 @@ class _Posed:
 def posed(arm, q):
     """``arm``, but worlds built with it start at joints ``q``."""
     other = copy.copy(arm)
-    other.robot = _Posed(arm.robot, q)
+    other.robot = _Changed(arm.robot, q=[float(value) for value in q])
+    return other
+
+
+def on_wide_table(arm):
+    """``arm``, but its table goes on for ``TABLE`` metres. In recordings it ends 60 cm from the robot, which matters once the robot is moved."""
+    other = copy.copy(arm)
+    other.robot = _Changed(arm.robot, fixed=[dict(thing, size=[TABLE, TABLE, *thing['size'][2:]]) if thing['kind'] == 'plane' else thing for thing in arm.robot.doc['description']['fixed']])
     return other
 
 
@@ -173,7 +183,7 @@ class Table:
         that, for comparing with the recording; in a big pile the search takes half a minute, and nobody can see it.
         """
         self.parts, self.walls = tuple(scene['parts']), scene['walls']
-        self.base, self.first_walls = HERE, scene['walls']
+        self.base = HERE
         self.first = np.asarray(scene['poses'], float)
         self.q, self.jaw_set = self.home, False
         self._fresh(self.first, saved=exact)
@@ -187,7 +197,7 @@ class Table:
     def restore_pile(self):
         """All pieces back to where they lay when the pile was chosen, the robot too, and the arm to where the person last put it."""
         self._need_pile()
-        self.base, self.walls = HERE, self.first_walls
+        self.base = HERE
         if self.problem(self.q, self.first):
             self.q, self.jaw_set = self.home, False
         self._fresh(self.first)
@@ -205,10 +215,10 @@ class Table:
             raise Refused('A position needs six joint angles.')
         return np.clip(q, self.limits[:, 0], self.limits[:, 1])
 
-    def problem(self, q, poses=None, walls=None):
+    def problem(self, q, poses=None):
         """Why the arm cannot stand at ``q``: ``dict(text, pieces)``, or None. The engine itself says what overlaps."""
         poses = np.asarray(self.demo.world.poses(), float) if poses is None else poses
-        world = fresh(self.arm, self.parts, poses, self.walls if walls is None else walls, q, saved=False).world
+        world = fresh(self.arm, self.parts, poses, self.walls, q, saved=False).world
         pieces, table = {}, set()
         for link, body, gap, *_ in world.current_arm_contacts():
             if gap < -DEEP:
@@ -284,8 +294,9 @@ class Table:
         pose[3:] /= np.linalg.norm(pose[3:])
         cloud = lambda i, at: planner.dense_points(self.parts[i]) @ planner.rotation(at[3:]).T + at[:3]
         own = cloud(piece, pose)
-        if np.linalg.norm(planner.box_centre(own)[:2]) > FAR_OUT:
-            raise Refused('That is too far from the robot.')
+        middle = seen_from(self.base, [[*planner.box_centre(own), 1., 0., 0., 0.]], back=True)[0]
+        if np.linalg.norm(middle[:2]) > FAR_OUT:
+            raise Refused('That is not on the table.')
         others = np.vstack([planner.box_points(*wall) for wall in self.walls] + [cloud(i, at) for i, at in enumerate(poses) if i != piece] + [np.zeros((0, 3))])
         rise = planner.TABLE_Z - own[:, 2].min()
         if len(others):
@@ -316,7 +327,7 @@ class Table:
     def stand(self, base):
         """Move the robot over the table: ``base`` is its place and direction (x, y, angle), as seen from where it stood when the pile was chosen.
 
-        Everything here is told from the robot, so it is the pieces and walls that get other numbers. The joints stay.
+        Everything here is told from the robot, so it is the pieces that get other numbers. The joints stay.
         """
         self._need_pile()
         base = np.asarray(base, float)
@@ -325,17 +336,13 @@ class Table:
         if self.holding() is not None:
             raise Refused('The hand holds a piece. Give it a command, or go back to the start, before moving the robot.')
         if np.linalg.norm(base[:2]) > FAR_BASE:
-            raise Refused('That is too far away.')
+            raise Refused('That is too near the edge of the table.')
         poses = seen_from(base, seen_from(self.base, np.asarray(self.demo.world.poses(), float), back=True))
-        walls = walls_from(base, self.first_walls)
-        cloud = planner.Scene(self.parts, poses, walls)
-        if any(under_foot(points) for points in cloud.wall_points):
-            raise Refused('The robot cannot stand there: a wall is in the way.')
-        if any(under_foot(points) for points in cloud.clouds):
+        if any(under_foot(points) for points in planner.Scene(self.parts, poses, []).clouds):
             raise Refused('The robot cannot stand there: pieces are in the way.')
-        if problem := self.problem(self.q, poses, walls):
+        if problem := self.problem(self.q, poses):
             raise Refused(problem['text'])
-        self.base, self.walls = base, walls
+        self.base = base
         self._fresh(poses)
         return self.state()
 
@@ -371,8 +378,12 @@ class Table:
             if goal is None or goal.shape != (2,) or not np.isfinite(goal).all():
                 raise Refused('Click the target spot first.')
             goal = goal.tolist()
+            if command == 'place' and not self.within_reach(goal):
+                raise Refused('The arm cannot get to that target spot. Choose another one, or move or turn the robot.')
         else:
             goal = None
+        if command in ('grasp', 'place') and self.holding() != target and not self.within_reach(planner.box_centre(planner.dense_points(self.parts[target]) @ planner.rotation(self.demo.world.poses()[target][3:]).T + self.demo.world.poses()[target][:3])):
+            raise Refused('The arm cannot get to that piece. Move or turn the robot.')
         limit_s = LIMITS[command] if limit_s is None else float(np.clip(limit_s, 2., 60.))
         held, carry, jaw = self.holding(), None, None
         if command == 'place' and held == target == self.demo.target:
@@ -385,6 +396,12 @@ class Table:
                 jaw = self.arm.opened if command in ('grasp', 'place') else planner.CLOSED
         self.snapshot = Snapshot(FreeTrial(self.arm, demo, command, target, goal, limit_s, jaw, carry))
         return self._run()
+
+    def within_reach(self, goal):
+        """Whether the arm turns and stretches far enough for a spot on the table. ``OFF_CENTRE`` more is allowed, as pieces are not always held in their middle."""
+        x, y = np.subtract(goal[:2], np.asarray(self.arm.world.arm_fk([0.] * 6), float)[0, :2])  # From the axis about which the arm turns, 4 cm before the middle of its foot.
+        far, over = math.hypot(x, y), abs(math.atan2(y, x)) - self.limits[0, 1]
+        return far <= FAR_REACH + OFF_CENTRE and far * math.sin(min(max(over, 0.), math.pi / 2)) <= OFF_CENTRE
 
     def again(self):
         """The last command once more, from exactly the same start."""
@@ -459,9 +476,22 @@ class Table:
                 if stopped():
                     raise Stopped
                 tick()
-            trial.demo.recorder.tick = watched
+            trial.demo.recorder.tick, trial.demo.arm.shover = watched, shover
             return trial
-        return command_continuation.goings(command, begin, pressed=pressed, lifted=lifted)
+
+        def ways():
+            """First those that hardly touch another piece. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
+            nonlocal shover
+            worked = False
+            for shove in (None, *SHOVES) if command in ('grasp', 'place') and not pressed else (None,):
+                shover = shove and self.arm.shoving(shove)
+                for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted):
+                    worked |= report['success']
+                    yield report, going
+                if worked:
+                    return
+        shover = None
+        return ways()
 
     def follow(self):
         """One frame of the way that ``plan`` found, judged like a model's. After its end the hand stays where it is."""
