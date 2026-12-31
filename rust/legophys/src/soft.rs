@@ -64,6 +64,24 @@ pub struct Spot {
     /// Damping along the normal, impulse per speed, and the part of the impulse that the next step is to remember.
     pub damp: f64,
     pub kept: T,
+    /// How far (mm) from the point its load holds against twisting about the normal, and against rolling: load times
+    /// friction times these is the most torque it gives. Zero: a mere point.
+    pub reach: [f64; 2],
+    /// Torque on the second body, as `impulse` and as `kept`.
+    pub couple: T,
+    pub kept_couple: T,
+}
+
+impl Spot {
+    /// `x` times the reach against twisting along the normal, and times that against rolling across it.
+    pub fn reached(&self, x: &T) -> T {
+        reached(&self.normal, &self.reach, x)
+    }
+}
+
+pub fn reached(n: &T, reach: &[f64; 2], x: &T) -> T {
+    let along = (reach[0] - reach[1]) * dot(n, x);
+    std::array::from_fn(|k| reach[1] * x[k] + along * n[k])
 }
 
 /// Points between two bodies, or between a link of the arm and a body.
@@ -170,6 +188,15 @@ pub struct Push {
     pub slide: f64,
     pub twist: f64,
     pub across: f64,
+    pub turn: Option<Turn>,
+}
+
+/// What a point does against turning: its torque on the second body, d's part in the turning (per impulse and radian),
+/// and its reach.
+pub struct Turn {
+    pub pull: T,
+    pub d: T,
+    pub reach: [f64; 2],
 }
 
 /// Add a pair's stiffness and pull to the equations.
@@ -178,7 +205,7 @@ pub fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic
     // Lower half: (0,0), (1,0) and (1,1) blocks of the pair's stiffness, and its pull.
     let (mut a, mut b, mut c, mut pull) = ([[0.; 3]; 3], [[0.; 3]; 3], [[0.; 3]; 3], [0.; 6]);
     for i in pair.spots.clone() {
-        let Push { pull: p, n, along, d, slide, twist, across } = push(i);
+        let Push { pull: p, n, along, d, slide, twist, across, turn } = push(i);
         let e = at(i);
         let t = cross(&e, &p);
         (0..3).for_each(|k| { pull[k] += p[k]; pull[k + 3] += t[k]; });
@@ -204,6 +231,20 @@ pub fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic
             c[r][0] += t[r][2] * e[1] - t[r][1] * e[2];
             c[r][1] += t[r][0] * e[2] - t[r][2] * e[0];
             c[r][2] += t[r][1] * e[0] - t[r][0] * e[1];
+        }
+        if let Some(Turn { pull: torque, d: w, reach }) = turn {
+            // The same stiffness with d = (d, w) and, across, the reaches squared.
+            let m: T = std::array::from_fn(|k| slide * d[k] + twist * n[k]);
+            let u = cross(&e, &m);
+            let (far, more) = (reach[1] * reach[1], reach[0] * reach[0] - reach[1] * reach[1]);
+            for r in 0..3 {
+                pull[r + 3] += torque[r];
+                for k in 0..3 {
+                    b[r][k] += w[r] * m[k];
+                    c[r][k] += u[r] * w[k] + w[r] * u[k] + slide * w[r] * w[k] + across * more * n[r] * n[k];
+                }
+                c[r][r] += across * far;
+            }
         }
     }
     let mut k = ZERO;
