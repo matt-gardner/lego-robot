@@ -262,6 +262,8 @@ def run(args):
                         desk.counts['play, succeeded'] += 1
                     elif line['pile'] in barred or ask_only(line['pile']) or not line.get('motion', True):
                         desk.counts['play, not to be taught'] += 1
+                    elif line.get('engine_sha256', demo_recorder.ENGINE_SHA256) != demo_recorder.ENGINE_SHA256:
+                        desk.counts[f"play, skipped, engine {line['engine_sha256'][:12]}"] += 1  # Its states do not repeat in this build.
                     else:
                         fresh.append(line)
                 fresh.sort(key=lambda line: seconds_of(line['played_at']))

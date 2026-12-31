@@ -38,8 +38,9 @@ ENGINES = {
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6'}),
     '2365ee9cf339b80a920001e7f9841b5809eadf03328afb22d812793cda076960': dict(commit='2613fbd9', defaults={}),
     '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9': dict(commit='96bd3280', defaults={}),
+    'f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e': dict(commit='c8403e0e', defaults={}),
 }
-ENGINE_SHA256 = '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9'  # The build for new recordings.
+ENGINE_SHA256 = 'f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e'  # The build for new recordings.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact'}
 DT, FPS = .002, 30
 NEAR_TABLE = .004  # Metres over the table from which a piece coming down is asked for contact with it: listing all contacts of a large pile takes 10 ms a tick.
