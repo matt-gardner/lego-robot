@@ -65,7 +65,9 @@ fn settings() -> &'static Settings {
             near: 0.,
             least: setting("LEGOPHYS_CONE_LEAST", 0.003),
             shrink: setting("LEGOPHYS_CONE_SHRINK", 0.1),
-            share: setting("LEGOPHYS_CONE_SHARE", 0.25),
+            // Smaller parts settle some jams sooner, but then the slip lags behind and a tile pressed at its rim tips
+            // over (bench/turning.py).
+            share: setting("LEGOPHYS_CONE_SHARE", 0.5),
             hold: setting("LEGOPHYS_CONE_HOLD", 0.05),
             steps: setting("LEGOPHYS_SOFT_STEPS", 12.) as usize,
             settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
