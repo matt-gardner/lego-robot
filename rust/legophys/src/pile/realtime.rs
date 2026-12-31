@@ -71,6 +71,35 @@ pub(crate) struct Memory {
     changed: f64,
 }
 
+impl Memory {
+    /// What the next ticks depend on, in a fixed order; and back.
+    #[cfg(feature = "python")]
+    pub fn save(&self) -> Option<Saved> {
+        let mut impulses: Vec<_> = self.impulses.iter().map(|(k, x)| (*k, *x)).collect();
+        impulses.sort_unstable_by_key(|x| x.0);
+        self.finder.as_ref().map(|f| (f.save(), impulses, self.changed))
+    }
+    #[cfg(feature = "python")]
+    pub fn load((finder, impulses, changed): Saved) -> Self {
+        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed }
+    }
+}
+
+#[cfg(feature = "python")]
+pub(crate) type Saved = (fast_contacts::Saved, Vec<(([u32; 2], u32), V)>, f64);
+
+/// Give what points that are gone have carried to the new points in about the same direction, or to all if none is new.
+fn inherit(spots: &mut [Spot], fresh: &[bool], gone: impl Iterator<Item = V>) {
+    for x in gone {
+        let along = |s: &Spot| V::from(s.normal).dot(&x) > 0.7 * x.norm();
+        let any = spots.iter().zip(fresh).any(|(s, &f)| f && along(s));
+        let heirs: Vec<usize> = (0..spots.len()).filter(|&i| along(&spots[i]) && (fresh[i] || !any)).collect();
+        for &i in &heirs {
+            (0..3).for_each(|k| spots[i].impulse[k] += x[k] / heirs.len() as f64);
+        }
+    }
+}
+
 /// Processor time of this thread, microseconds.
 pub(crate) fn busy() -> f64 {
     fast_contacts::busy() * 1e6
@@ -98,6 +127,9 @@ fn mass(b: &Body, com: &V) -> Six {
     out
 }
 
+/// Impulses up to this count as none in reports (0.2 mN over a tick).
+const TRACE: f64 = 0.15;
+
 pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, robot: &mut arm::coupled::Robot, t: f64) -> f32 {
     let o = settings();
     let n = poses.len();
@@ -109,6 +141,11 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let links = fast_contacts::Links { shapes: robot.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| robot.link_friction(i)) };
     static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     let bound = *BOUND.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_BOUND").ok().and_then(|v| v.parse().ok()).unwrap_or(0.1));
+    let finder_before = finder.as_ref().map_or(0, |f| f.bodies());
+    if finder_before != n + 6 {
+        // The arm's links are numbered after the pieces: with other pieces the old numbers mean nothing.
+        impulses.clear();
+    }
     finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, touches);
     let searched = busy();
     let (before, _, _) = robot.direct();
@@ -164,16 +201,30 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             }
             p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
         }
-        for (_, x) in known {
-            let along = |s: &Spot| V::from(s.normal).dot(&x) > 0.7 * x.norm();
-            let spots = &mut p.spots[begin..];
-            let any = spots.iter().zip(&fresh).any(|(s, &f)| f && along(s));
-            let heirs: Vec<usize> = (0..spots.len()).filter(|&i| along(&spots[i]) && (fresh[i] || !any)).collect();
-            for &i in &heirs {
-                (0..3).for_each(|k| spots[i].impulse[k] += x[k] / heirs.len() as f64);
-            }
-        }
+        inherit(&mut p.spots[begin..], &fresh, known.into_iter().map(|k| k.1));
         first = end;
+    }
+    let mut keys: Vec<([u32; 2], u32)> = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).collect();
+    // The arm against itself: both sides move with the joints.
+    let own = robot.self_touches(&frames, finder.as_ref().map_or(&[], |f| f.thin()));
+    for (k, (i, j, normal, gap, point, _)) in own.iter().enumerate() {
+        let pair = [(n + i) as u32, (n + j) as u32];
+        let first = k == 0 || (own[k - 1].0, own[k - 1].1) != (*i, *j);
+        if first {
+            let link: Six = std::array::from_fn(|r| std::array::from_fn(|c| speeds[*j][r][c] - speeds[*i][r][c]));
+            p.pairs.push(Couple { nodes: [FIXED, arm], link: Some(Box::new(link)), spots: p.spots.len()..p.spots.len() });
+        }
+        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3] });
+        let here = p.pairs.last_mut().unwrap();
+        here.spots.end += 1;
+        keys.push((pair, here.spots.len() as u32 - 1));
+        if own.get(k + 1).is_none_or(|next| (next.0, next.1) != (*i, *j)) {
+            // Their points have no lasting numbers: together they carry on with what the pair has carried.
+            let mut gone = last.remove(&pair).unwrap_or_default();
+            gone.sort_unstable_by_key(|k| k.0);
+            let spots = p.pairs.last().unwrap().spots.clone();
+            inherit(&mut p.spots[spots.clone()], &vec![true; spots.len()], gone.into_iter().map(|k| k.1));
+        }
     }
     let built = busy();
     let order = direct::order(arm + 1, p.joined());
@@ -210,8 +261,37 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let solved = busy();
 
     impulses.clear();
-    let ids = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id)));
-    impulses.extend(ids.zip(&p.spots).map(|(id, s)| (id, V::from(if o.inner { s.kept } else { s.impulse }))));
+    impulses.extend(keys.into_iter().zip(&p.spots).map(|(id, s)| (id, V::from(if o.inner { s.kept } else { s.impulse }))));
+    // For those who ask what pushed whom. The solver leaves a trace of load on every point that is near.
+    let led = crate::impulse_ledger::active();
+    if led {
+        use crate::impulse_ledger::Endpoint;
+        crate::impulse_ledger::gravity(bodies, gravity, dt);
+        for (t, c) in touches.iter().zip(&p.pairs) {
+            let [a, b] = t.pair.map(|b| b as usize);
+            for (s, x) in t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]).filter(|(_, x)| V::from(x.impulse).norm() > TRACE) {
+                let (point, impulse) = (com[a] + s.arms[0] + origin, V::from(x.impulse));
+                let compound = |b: usize| geometry.shape(b).as_compound().is_some();
+                if b >= n {
+                    crate::impulse_ledger::pair("arm_body_realtime", "solver_final", Endpoint::arm(b - n, None, true), Endpoint::body(a, None, compound(a)), point, [s.arms[1], s.arms[0]], -t.normal, s.gap, s.gap > 0.005, -impulse, V::zeros());
+                } else {
+                    crate::impulse_ledger::pair("pile_realtime", "solver_final", Endpoint::body(a, None, compound(a)), Endpoint::body(b, None, compound(b)), point, s.arms, t.normal, s.gap, s.gap > 0.005, impulse, V::zeros());
+                }
+            }
+        }
+        for ((i, j, normal, gap, point, sub), x) in own.iter().zip(&p.spots[p.spots.len() - own.len()..]).filter(|(_, x)| V::from(x.impulse).norm() > TRACE) {
+            crate::impulse_ledger::pair("arm_self_realtime", "solver_final", Endpoint::arm(*i, Some(sub[0]), true), Endpoint::arm(*j, Some(sub[1]), true), *point,
+                [point - frames[*i].translation.vector, point - frames[*j].translation.vector], *normal, *gap, *gap > 0.005, V::from(x.impulse), V::zeros());
+        }
+    }
+    let at_arm: Vec<_> = touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair[1] as usize >= n).flat_map(|(t, c)| {
+        let [a, b] = t.pair.map(|b| b as usize);
+        let (com, origin) = (&com, &origin);
+        t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]).map(move |(s, x)| {
+            let impulse = V::from(x.impulse);
+            (b - n, a, -t.normal, if impulse.norm() > TRACE { -impulse } else { V::zeros() }, s.gap, com[a] + s.arms[0] + origin)
+        })
+    }).collect();
     for (k, &b) in members.iter().enumerate() {
         let spin = V::new(u[k][3], u[k][4], u[k][5]);
         let velocity = V::new(u[k][0], u[k][1], u[k][2]) + spin.cross(&com[b]);
@@ -224,6 +304,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
     robot.take_direct(u[arm].into(), std::iter::empty());
     robot.integrate(dt, bodies, &[], false);
+    robot.record(&frames, dt, at_arm.into_iter());
     let deepest = p.spots.iter().fold(0f64, |d, s| d.max(-s.gap));
     if o.watch > 0 {
         for (t, c) in touches.iter().zip(&p.pairs).filter(|(t, _)| t.pair.contains(&(o.watch as u32))) {

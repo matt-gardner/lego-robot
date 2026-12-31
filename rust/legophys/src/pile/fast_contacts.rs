@@ -22,7 +22,17 @@ const SAME: f64 = 0.5;
 const PER_PLANE: usize = 4;
 const PER_PAIR: usize = 8;
 
+#[cfg(feature = "python")]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct Saved {
+    seen: Vec<((u32, u32), Seen)>,
+    last: Vec<Isometry3<f64>>,
+    tick: u32,
+    bound: f64,
+}
+
 #[derive(Clone)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Known {
     on: [Point3<f64>; 2],
     /// Seen from the first body.
@@ -32,7 +42,8 @@ struct Known {
     id: u32,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct Seen {
     /// The second body as seen from the first at the last search, and how far that search reached.
     at: Option<Isometry3<f64>>,
@@ -46,6 +57,8 @@ struct Seen {
 }
 
 /// What was found for two sub-shapes, and where.
+#[derive(Clone)]
+#[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 struct LeafPair {
     key: (u32, u32),
     at: Isometry3<f64>,
@@ -204,6 +217,28 @@ pub(crate) struct Links<'a> {
 }
 
 impl Finder {
+    /// How many bodies the last search saw.
+    pub fn bodies(&self) -> usize {
+        self.last.len()
+    }
+
+    /// The arm's links as they are searched.
+    pub fn thin(&self) -> &[SharedShape] {
+        &self.thin
+    }
+
+    /// What the next ticks depend on, in a fixed order, and back. Boxes and thinned hulls follow from the shapes.
+    #[cfg(feature = "python")]
+    pub fn save(&self) -> Saved {
+        let mut seen: Vec<_> = self.seen.iter().map(|(k, s)| (*k, s.clone())).collect();
+        seen.sort_unstable_by_key(|s| s.0);
+        Saved { seen, last: self.last.clone(), tick: self.tick, bound: self.bound }
+    }
+    #[cfg(feature = "python")]
+    pub fn load(saved: Saved) -> Self {
+        Finder { seen: saved.seen.into_iter().collect(), last: saved.last, tick: saved.tick, ..Self::new(saved.bound) }
+    }
+
     pub fn new(bound: f64) -> Self {
         Finder { bound, ..Default::default() }
     }

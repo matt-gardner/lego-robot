@@ -314,6 +314,62 @@ impl Robot {
         let (linear, angular) = jacobians(frames, link, origin * 0.001);
         std::array::from_fn(|i| std::array::from_fn(|j| if i < 3 { linear[(i, j)] * 1000. } else { angular[(i - 3, j)] }))
     }
+    /// Contacts between the arm's own links that may touch: links i and j, unit normal from i to j, gap (mm), point (mm)
+    /// and sub-shapes. `shapes` stand for the links' own.
+    pub(crate) fn self_touches(&mut self, frames: &[Pose; 6], shapes: &[SharedShape]) -> Vec<(usize, usize, V, f64, V, [u32; 2])> {
+        const MARGIN: f32 = 0.3;
+        let mut out = Vec::new();
+        let Some(driver) = &mut self.external else { return out };
+        driver.self_contacts.clear();
+        let boxes: Vec<_> = (0..6).map(|i| shapes[i].compute_aabb(&frames[i].cast()).loosened(MARGIN)).collect();
+        for i in 0..6 {
+            for j in 0..i {
+                if !driver.allowed.iter().any(|a| (a.0, a.1) == (i, j)) || !boxes[i].intersects(&boxes[j]) {
+                    continue;
+                }
+                let mut manifolds = Vec::<ContactManifold<(), ()>>::new();
+                crate::guarded::manifolds(&DefaultQueryDispatcher, &frames[i].inv_mul(&frames[j]).cast(), shapes[i].as_ref(), shapes[j].as_ref(), MARGIN, &mut manifolds, &mut None);
+                for m in manifolds.iter().filter(|m| driver.allowed.contains(&(i, j, m.subshape1, m.subshape2))) {
+                    let local = m.subshape_pos1.unwrap_or_default();
+                    let Some(normal) = (frames[i].rotation * (local.rotation * m.local_n1).cast::<f64>()).try_normalize(0.) else { continue };
+                    for p in m.points.iter().filter(|p| p.dist <= MARGIN) {
+                        if p.dist <= 0.005 {
+                            driver.self_contacts.push((i, j, p.dist as f64));
+                        }
+                        out.push((i, j, normal, p.dist as f64, (frames[i] * (local * p.local_p1).cast::<f64>()).coords, [m.subshape1, m.subshape2]));
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// Keep what the real-time step found at the arm for those who ask: link, body, normal and impulse (on the body),
+    /// gap and point (mm).
+    pub(crate) fn record(&mut self, frames: &[Pose; 6], dt: f64, found: impl Iterator<Item = (usize, usize, V, V, f64, V)>) {
+        self.rows.clear();
+        self.contacts.clear();
+        for (link, body, normal, impulse, gap, point) in found {
+            if gap <= 0.005 {
+                self.contacts.push((link, body, gap));
+            }
+            if -gap > self.depth {
+                self.depth = -gap;
+            }
+            if let (5, Some(driver)) = (link, &mut self.external) {
+                let factor = BRICK_KG * 1e-6 / dt;
+                let j: V = (jacobians(frames, link, point * 0.001).0.column(5) * 1000.).into();
+                let along = normal * normal.dot(&impulse);
+                driver.balance[4] -= factor * j.dot(&along);
+                driver.balance[5] -= factor * j.dot(&(impulse - along));
+                driver.balance[7] += factor * 1000. * normal.dot(&impulse);
+                driver.balance[8] += factor * 1000. * normal.dot(&impulse) * j.dot(&normal).abs();
+            }
+            self.rows.push(Row {
+                approach_speed: 0., angular: Jacobian::zeros(), spin_response: Jacobian::zeros(), torque: V::zeros(), gap, slot: (link, body, 0, 0),
+                arm: V::zeros(), normal, jac: Jacobian::zeros(), response: Jacobian::zeros(), k: M::zeros(), impulse, mu: 0.,
+            });
+        }
+    }
     pub(crate) fn link_shapes(&self) -> &[SharedShape] {
         &self.shapes
     }

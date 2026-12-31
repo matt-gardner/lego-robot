@@ -2445,7 +2445,7 @@ fn grip_settled() -> f64 {
 /// unified with it, so a cached row impulse acts over dt / this.
 #[cfg(feature = "python")]
 pub(crate) fn arm_solver_steps(robot: &arm::coupled::Robot, catalog_parts: bool) -> usize {
-    if catalog_parts && !robot.legacy && !arm_pile_legacy() { substep_count() } else { 1 }
+    if catalog_parts && !robot.legacy && !arm_pile_legacy() && !crate::realtime() { substep_count() } else { 1 }
 }
 
 thread_local! {
