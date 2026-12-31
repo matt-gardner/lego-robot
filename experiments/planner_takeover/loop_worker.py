@@ -53,6 +53,7 @@ from so101.trajectory_data import load_trajectory
 DATA = loop_answers.DATA
 OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 900, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
 MASS = dict(pieces=3, each=1, fewest=40)
+NEW_FROM, LIVE = 5001, Path('/mnt/dockyard/lego-robot-data/data/piles')  # Piles from this number on were built for the loop and come first.
 TRIES, BUDGET_S, SPACED = 7, 150., .3  # Moments of one play asked about at most; processor's seconds after which no other moment is begun; seconds between two of them.
 WRONG, HELD_S = 'wrong piece in the jaws', .3
 CHANGED, KEPT = (side, side.turning, demo_recorder, grasping, stand_mass), []  # Modules whose names some jobs replace.
@@ -322,15 +323,28 @@ class Desk:
         path.with_suffix('.partial').rename(path)
 
 
+def fetch_piles():
+    """New piles that were published on the live site, copied beside the older ones; the site itself is only read."""
+    there = DATA / 'data/piles'
+    for path in LIVE.glob('pile_[5-9]*/pile.json'):
+        name = path.parent.name
+        if int(name.split('_')[1]) >= NEW_FROM and not (there / name).exists():
+            partial = there / f'.{name}.partial'
+            shutil.rmtree(partial, ignore_errors=True)
+            shutil.copytree(path.parent, partial, copy_function=shutil.copyfile)
+            partial.rename(there / name)
+
+
 def mass_piles(barred, hashes, seed, known):
     """Allowed piles in this seed's order, new ones too; sizes in ``known`` are read once."""
+    fetch_piles()
     for path in (DATA / 'data/piles').glob('pile_*/pile.json'):
         name = path.parent.name
         if name not in known:
             known[name] = None if name in barred or ask_only(name) else len(json.loads(path.read_text())['plan'])
             if known[name] and (not MASS['fewest'] <= known[name] <= 170 or stand_mass.planner_sha(path) in hashes):
                 known[name] = None
-    return sorted((name for name, size in known.items() if size), key=lambda name: hashlib.sha256(f'{seed} {name}'.encode()).hexdigest())
+    return sorted((name for name, size in known.items() if size), key=lambda name: (int(name.split('_')[1]) < NEW_FROM, hashlib.sha256(f'{seed} {name}'.encode()).hexdigest()))
 
 
 def run(args):
