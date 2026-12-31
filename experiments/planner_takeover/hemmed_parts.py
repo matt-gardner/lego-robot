@@ -36,7 +36,7 @@ def off_its_plan(folder):
 
 def collect(made, name):
     out = E / 'other-commands' / name / 'before-lift' / 'trajectories'
-    known = {path.name for path in (E / 'other-commands').glob(f'{name.rpartition("-")[0]}-*/before-lift/trajectories/*/traj_*')}
+    known = {path.name for path in (E / 'other-commands').glob(f'{name.rpartition("-")[0]}-*/before-lift/trajectories/*/traj_*') if not path.parts[-5].endswith('-try')}  # Folders for trying out the build are never trained on.
     fresh = [path.parent for path in Path(made).glob('all/trajectories/*/*/trajectory.json') if path.parent.name not in known]
     for folder in fresh:
         there = out / folder.parent.name / folder.name
