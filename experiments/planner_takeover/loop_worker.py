@@ -60,6 +60,7 @@ DATA = loop_answers.DATA
 OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 1200, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
 MASS = dict(pieces=60, each=1, fewest=40, right=.25, tries=2, used=[], until=None, like=[])  # One hand a piece, as many different pieces as can be grasped.
 NEW_FROM, LIVE = 5001, Path('/mnt/dockyard/lego-robot-data/data/piles')  # Piles from this number on were built for the loop and come first.
+PUSHES, PUSHED = 'before it pushes', (.003, .001)  # Metres that a piece moves before the first closing: from the one on it counts, at the other it begins.
 TRIES, SPACED, BESIDE = 7, .3, 2  # Moments of one play asked about at most; seconds between two of them; how many of the later ones are asked about at a time.
 MOMENT_S, GONE_S, FEW, MOST_GB = 90, 300, 4, 8.  # Processor's seconds for one moment (with the finer grasps half of 88 took under 33, and 17 were not done after 45); seconds after which its job counts as lost; processes at work while no play waits; memory over which no more than FEW jobs are begun.
 WRONG, HELD_S = 'wrong piece in the jaws', .3
@@ -238,6 +239,25 @@ def ask(args, line, row):
     return row
 
 
+def before_push(line, motion, taken):
+    """The decisions before the hand first pushes a piece, if it does so before its jaws first close; the last of them first. In 50 of 67 failed plays something had moved 3 mm by then, the ordered piece most often.
+
+    Later moments show a pile that is already disturbed, often with the piece wedged among others. Only from here can be shown how not to push."""
+    times, told = motion['time_s'], motion['requested_joint_targets_rad'][:, 5]
+    first = float(taken['time_s'][0])
+    begins = np.flatnonzero((told[1:] < grasping.SHUT) & (told[:-1] >= grasping.SHUT)) * demo_recorder.DT
+    end = next((s for s in begins if s > first), times[-1])
+    frames = np.flatnonzero((times >= first) & (times <= end))
+    if not len(frames):
+        return []
+    middles = motion['body_poses_xyz_wxyz'][frames, :, :3].astype(float)
+    moved = np.linalg.norm(middles - middles[0], axis=2).max(1)
+    if moved.max() < PUSHED[0]:
+        return []
+    begins = times[frames[int(np.argmax(moved > PUSHED[1]))]]
+    return [k for k in loop_answers.look.free if first < float(taken['time_s'][k]) < begins - .02][::-1]
+
+
 def looked_at(args, line):
     """``dict(first, more, seen)`` of a play: the moments to ask about at once, and those for a play that gets no lesson from them, in this order."""
     arm, recording, motion, taken = loop_answers.opened(args.loop / 'plays', line)
@@ -245,9 +265,14 @@ def looked_at(args, line):
     near, free, time_of = loop_answers.look.near, loop_answers.look.free, lambda k: float(taken['time_s'][k])
     wrong = wrong_moment(line, taken, own_attempts.lift_tick(motion, recording.pile.part_bytes[line['target']], line['target']) or len(motion['tick_joint_positions_rad']))
     first = chosen
-    if wrong is not None:  # After the first of the others: it takes longest and seldom gives a lesson (3 of 19 plays).
-        first = [*chosen[:1], (wrong, WRONG, None, False)]
+    if wrong is not None:  # After the others: it takes longest and seldom gives a lesson (3 of 19 plays, later none of 7).
+        first = [*chosen, (wrong, WRONG, None, False)]
+    early = before_push(line, motion, taken)[:2]
+    if early:
+        first = [(early[0], PUSHES, None, False), *(row for row in first if abs(time_of(row[0]) - time_of(early[0])) >= SPACED)]
     tried, more = [k for k, *_ in first], []
+    more = [(k, PUSHES, None, False) for k in early[1:]]
+    tried += early[1:]
     for some, name in ((near, 'at the piece'), (free, 'on the way')):  # First those just before the ones that got no answer, then the last ones.
         middle = time_of(tried[0]) if tried else time_of(some[-1]) if some else 0.
         for k in sorted(some, key=lambda k: (time_of(k) > middle, abs(time_of(k) - middle))):

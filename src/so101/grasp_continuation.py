@@ -31,6 +31,7 @@ from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101.arm_planner import CLOSED, FINGERS, TABLE_Z, rotation
 from so101.correction_selection import spreads
+from so101.finger_room import Roomy, numbered
 from so101.demo_recorder import DT, FPS
 
 LEVER = .05  # Metres. Turning the hand by an angle counts like moving it by the arc at this distance, 0.9 mm a degree.
@@ -137,8 +138,8 @@ def facing(arm, centre, seed):
     return seed
 
 
-def nearest_grasps(arm, scene, target, toward, seed):
-    """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first. Not yet tested."""
+def nearest_grasps(arm, scene, target, toward, seed, finer=True):
+    """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first, then the ``finer_grasps`` unless told not to. Not yet tested."""
     cloud, piece, seed = scene.clouds[target], rotation(scene.poses[target][3:]), np.asarray(seed, float)
     if abs((there := facing(arm, scene.centre(target), seed))[0] - seed[0]) > LOOKS_AWAY:
         seed = there
@@ -160,7 +161,7 @@ def nearest_grasps(arm, scene, target, toward, seed):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
-    return sorted(found, key=lambda row: row[0]) + finer_grasps(arm, scene, target, toward, seed)
+    return numbered(sorted(found, key=lambda row: row[0]) + (finer_grasps(arm, scene, target, toward, seed) if finer else []))
 
 
 def finer_grasps(arm, scene, target, toward, seed):
@@ -205,7 +206,7 @@ def recorded_grasps(arm, scene, target, toward):
             for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope)):
                 site = lean @ local
                 found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
-    return seed, [option for _, option in sorted(found, key=lambda row: row[0])] + finer_grasps(arm, scene, target, toward, seed)
+    return seed, numbered([option for _, option in sorted(found, key=lambda row: row[0])] + finer_grasps(arm, scene, target, toward, seed))
 
 
 def low_beside(hand, points, low=LOW):
@@ -283,6 +284,16 @@ class Obstacles:
         self.others, self.own = cKDTree(others), cKDTree(scene.clouds[target])
         near = others[np.linalg.norm(others[:, :2] - centre[:2], axis=1) < .2]
         self.beside = cKDTree(np.vstack([near, planner.table_points(centre)]))
+        self.asked = {}
+
+    def may_hold(self, arm, option):
+        """``(free, first)``: False only if ``fit`` would refuse this grasp because a finger has no room, and the number of the jaw angle from which on ``contact`` has to ask. Asked for its neighbours in the list at the same time."""
+        options = getattr(option, 'options', None)
+        if options is None:  # Not from a list of ``nearest_grasps`` or ``recorded_grasps``.
+            return True, 0
+        if (id(arm), id(options)) not in self.asked:
+            self.asked[id(arm), id(options)] = Roomy(arm, options, np.asarray(self.own.data), np.asarray(self.beside.data))  # Which holds both, so that no other gets their ids.
+        return self.asked[id(arm), id(options)](option.number)
 
 
 def clear_of_table(arm, site, turn, opened, meets):
@@ -292,8 +303,11 @@ def clear_of_table(arm, site, turn, opened, meets):
 
 def fit(arm, obstacles, option, joints, as_recorded=False):
     """Turn one of ``nearest_grasps`` into joints and jaw angles, or None if the fingers or the arm do not fit."""
+    free, first = obstacles.may_hold(arm, option)
+    if not free:
+        return None
     _, site, turn, lean, heading, pitch = option
-    meets = arm.contact(site, turn, obstacles.own)
+    meets = arm.contact(site, turn, obstacles.own, first)
     if meets is None:
         return None
     jaws = [*(planner.OPENINGS + meets), arm.opened]
