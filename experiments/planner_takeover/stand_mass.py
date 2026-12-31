@@ -72,8 +72,9 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
     """``(joints, what was drawn)`` of a hand near ``grasp`` that is free and near the piece, or None."""
     origin = scene.poses[target][:3]
     for _ in range(DRAWS):
-        way, size = rng.uniform(-math.pi, math.pi), 0. if right else BESIDE * math.sqrt(rng.uniform(.0, 1.)) * rng.uniform(.3, 1.)
-        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 1.5, rng.uniform(-TURN[1], TURN[1]) if rng.random() < .25 else rng.choice([-1., 1.]) * rng.uniform(*MOSTLY))
+        way, size = rng.uniform(-math.pi, math.pi), 0. if right else rng.uniform(0., BESIDE)
+        least, most = TURNS[int(rng.choice(len(TURNS), p=[share for share, *_ in TURNS]))][1:]
+        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 2, rng.choice([-1., 1.]) * rng.uniform(least, most))
         jaw = float(grasp['opened'] if rng.random() < .5 else rng.uniform(grasp['opened'], max(grasp['opened'], arm.opened)))
         moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
         if moved is None:
