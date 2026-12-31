@@ -68,6 +68,32 @@ def tries_of(rules, begin, toward):
                 break
 
 
+def ladder(begin, toward, make, tries=MOST):
+    """The same ladder for a free hand anywhere: ``(report, continuation)`` of every try. Hands that touch something are not for it."""
+    look, skip = make(begin(), toward), []
+    if look.touches or look.stuck:
+        return
+    look.look()
+    low = grasping.low_beside(look.arm.site(grasping.demo_joints(look.demo)), look.demo.points(), look.straight_from)
+    kind, choose = ('straight', look.choose) if low else ('as recorded', look.choose_recorded)
+    for level in LADDER:
+        limits = {key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}
+        for _ in range(2):
+            if len(skip) == tries:
+                return
+            try:
+                with loosened(look, **limits):
+                    plan = choose(skip)
+            except planner.NoPlan:
+                break
+            going = make(begin(), toward)
+            report = dict(going.run(kind, plan=plan), hemmed=json.dumps(level))
+            yield report, going
+            if report['success']:
+                return
+            skip.append(plan['pose'])
+
+
 def shifts(going):
     """Millimetres that the middle of every other piece ended up from where it was, and the farthest it was on the way; largest first."""
     demo = going.demo

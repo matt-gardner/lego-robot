@@ -41,6 +41,7 @@ from collect_trajectories import ROBOT, reserved_piles
 import displaced_hands
 from from_rest import Judge
 from guard import guard_piles
+import hemmed_try
 from look_first_replan import of_machine, patient, with_engine
 import place_error
 from planner_takeover import OTHER_BUILD, advance, at_decision, at_frames
@@ -67,6 +68,7 @@ AGAIN = os.environ.get('AGAIN') == '1'  # Only the moments whose simulation was 
 RANKS = int(os.environ.get('RANKS', 0))  # With --watch: up to so many moments of an attempt, each a job of its own; the first of every attempt goes before the second of any (``ranked``).
 FROM_REST = os.environ.get('FROM_REST') == '1'  # With RANKS: only the moments of ``from_rest``.
 WAY_ONLY = os.environ.get('WAY_ONLY') == '1'  # With FROM_REST: of these only "under way".
+HEMMED = os.environ.get('HEMMED') == '1'  # Where no usual way works for a hand that touches nothing: the ladder of hemmed_try.py, which shoves neighbours farther and closes at a slant.
 
 
 def right_already(arm, recording, motion, ticks, first, not_these, most):
@@ -428,6 +430,18 @@ def close_now(command, begin, make):
     yield report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going
 
 
+def hemmed_goings(begin, **state):
+    """The usual ways first; where none works, the ladder of looser limits for pieces hemmed in by others."""
+    report = dict(success=False)
+    for report, going in displaced_hands.at_once('grasp', begin, tries=2, most=3, **state):
+        yield report, going
+    if not report['success']:
+        for report, going in hemmed_try.ladder(begin, going.toward, displaced_hands.ComesDown):
+            report = command_continuation.Going.judged(going, report)
+            print('ladder', report['hemmed'][:60], report['why'] or 'works', flush=True)
+            yield report, going
+
+
 def goings(command, begin, **state):
     if GOES['right'] is not None:  # To the grasp nearest to the hand, not to where the policy was heading; it may close where it stands.
         make = MAKES['place' if command == 'place' else 'grasp']
@@ -436,6 +450,8 @@ def goings(command, begin, **state):
         return ((report if report.get('no_plan') or command == 'place' else command_continuation.Going.judged(going, report), going)
                 for report, going in grasping.corrections(begin, GOES['right'], 2, False, False, 3, make=make))
     displaced_hands.OFF['now'] = True
+    if HEMMED and command == 'grasp' and not GOES['up']:
+        return hemmed_goings(begin, **state)
     return displaced_hands.up_first(command, begin) if GOES['up'] else displaced_hands.at_once(command, begin, tries=2, most=3, **state)
 
 
