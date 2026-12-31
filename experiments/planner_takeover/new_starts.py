@@ -53,6 +53,14 @@ def seen(arm, trial):
     return scene, planner.WristViewAside(arm, scene).seen(np.asarray(trial.demo.recorder.q[-1], float), poses)
 
 
+def recording_of(data, pile):
+    """``(folder, doc)`` of the recording whose start ``one_pile`` uses for this pile."""
+    names, hashes = reserved_piles(data)
+    docs = [(folder.parent, json.loads(folder.read_bytes())) for folder in sorted((data / 'trajectories' / pile).glob('traj_*/trajectory.json'))]
+    docs = [(folder, doc) for folder, doc in docs if doc['command']['phrase'] in ('grasp', 'place') and doc['success'] and not doc['sft_exclusion'] and 'engine' in doc and doc['pile_id'] not in names and doc['pile_sha256'] not in hashes]
+    return docs[int(np.random.default_rng(zlib.crc32(f'start {pile}'.encode())).integers(len(docs)))]
+
+
 def one_pile(job):
     args, pile = job
     began, rows, path = time.time(), [], args.out / 'states' / f'{pile}.json'

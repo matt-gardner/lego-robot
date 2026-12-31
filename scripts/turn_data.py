@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import time
 import traceback
+import types
 import zlib
 
 from planner_takeover import PATIENT_S, TRY_S, Moment, advance, at_frames, keep_correction  # First: sets thread counts before numpy.
@@ -52,6 +53,7 @@ OFF_LEAST = 15.  # Degrees by which an answer's turn may differ from the least o
 ALIKE, APART = .002, .030  # Metres: two pieces whose three sides differ by no more are of one outline; between a further piece of a pile and those used already.
 LIMITED = float(os.environ.get('TRY_SECONDS', TRY_S))  # Physics seconds for one way tried; large heaps take many times those of others.
 AS_RECORDED = policy_trial.PolicyTrial._pieces_as_recorded
+demo_recorder.time = types.SimpleNamespace(perf_counter=time.process_time)  # The limits on physics count this process's own seconds: on a full machine others have the processor most of the time.
 
 
 def signed(a, b):

@@ -62,6 +62,7 @@ CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
 HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
+TWISTS = 0.,  # Radians between the jaws' closing way and a piece's sides, in the order in which they are tried. Recordings always close square on.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 
 
@@ -134,7 +135,7 @@ def nearest_grasps(arm, scene, target, toward, seed):
         lean = arm.lean(seed, pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
-        for heading in (math.atan2(y, x) + half for x, y in level.T for half in (0., math.pi)):
+        for heading in (math.atan2(y, x) + half + twist for twist in TWISTS for x, y in level.T for half in (0., math.pi)):
             width = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)])
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = LEVER * turn_between(quaternion(turn), toward[3:])
@@ -163,13 +164,13 @@ def recorded_grasps(arm, scene, target, toward):
         lean = arm.lean(seed, pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
-        for heading in (math.atan2(y, x) + half for x, y in level.T for half in (0., math.pi)):
+        for twisted, heading in ((number, math.atan2(y, x) + half + twist) for number, twist in enumerate(TWISTS) for x, y in level.T for half in (0., math.pi)):
             wide = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > planner.EASY_GRASP_WIDTH
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = turn_between(quaternion(turn), toward[3:])
             for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope)):
                 site = lean @ local
-                found.append(((wide, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
+                found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     return seed, [option for _, option in sorted(found, key=lambda row: row[0])]
 
 

@@ -1,0 +1,132 @@
+"""Grasps from rest of hemmed-in pieces, carried out in the engine by different sets of the planner's limits.
+
+usage: hemmed_try.py DATA PIECES.json OUT --rules old [page new ...] [--processes 12]     goes on where it stopped
+
+PIECES: ``[{"pile": ..., "target": ...}, ...]``. All rules start from the same state, that of new_starts.py. ``old``: what recordings and corrections use. ``page``: the play page's planner,
+which lets the fingers press deeper and deeper into neighbours. ``new``: ``LADDER`` below. The recorder's checks are the same for all.
+OUT/states/PILE-TARGET-RULES.json has every try with its time, and how far the other pieces were moved; OUT/data the successful motions, marked as not to be taught.
+"""
+import argparse
+import json
+import multiprocessing
+from pathlib import Path
+import time
+import traceback
+import types
+
+import turn_data  # First: sets thread counts before numpy.
+import numpy as np
+
+from hemmed_in import loosened
+import new_starts
+from planner_takeover import Moment, at_frames, keep_correction
+from so101 import arm_planner as planner
+from so101 import demo_recorder
+from so101 import grasp_continuation as grasping
+from so101.episodes import Slot
+from so101.trajectory_data import load_trajectory
+
+TRY_S, WHOLE_S, USE = 240., 600., 'measured only, not taught'
+SHOVES = .002, .006, .008, .010, .012, .015
+LADDER = json.loads(Path(__file__).with_name('hemmed_ladder.json').read_text())
+MOVED = .005  # Metres.
+
+
+def tries_of(rules, begin, toward):
+    """``(report, continuation)`` of everything tried, until one works, nothing is left or the time is up."""
+    began = time.process_time()
+    if rules == 'new':
+        levels, each, again = [(json.dumps(level), {key: tuple(value) if isinstance(value, list) else value for key, value in level.items()}) for level in LADDER], 2, False
+    else:
+        levels, each, again = [(f'{by * 1e3:.0f} mm', dict(by=by)) for by in SHOVES[:1 if rules == 'old' else None]], 4, True
+    look, skip = grasping.Continuation(begin(), toward), []
+    look.look()
+    why = 'no plan'
+    for name, limits in levels:
+        skip = [] if again else skip
+        for _ in range(each):
+            if time.process_time() - began > WHOLE_S:
+                return
+            thought = time.process_time()
+            try:
+                with loosened(look, **limits):
+                    plan = look.choose_recorded(skip)
+            except planner.NoPlan as error:
+                why = str(error)
+                yield dict(level=name, no_plan=True, success=False, why=f'no plan: {why}', plan_s=round(time.process_time() - thought, 1)), None
+                break
+            going = grasping.Continuation(begin(), toward)
+            start = time.process_time()
+            report = going.run('as recorded', plan=plan)
+            report.update(level=name, plan_s=round(start - thought, 1), run_s=round(time.process_time() - start, 1))
+            yield report, going
+            if report['success']:
+                return
+            skip.append(plan['pose'])
+            if again and grasping.jammed(report):
+                break
+
+
+def shifts(going):
+    """Millimetres that the middle of every other piece ended up from where it was, and the farthest it was on the way; largest first."""
+    demo = going.demo
+    rows = [np.asarray(row[4], float) for row in going.recorder.observations[going.seen - 1:]]
+    middles = [np.array([0., 0., 0.]) if i == demo.target else planner.box_centre(planner.surface_points(raw)) for i, raw in enumerate(demo.scene.parts)]
+    at = lambda poses: np.array([poses[i, :3] + planner.rotation(poses[i, 3:]) @ middle for i, middle in enumerate(middles)])
+    first = at(rows[0])
+    end = np.linalg.norm(at(rows[-1]) - first, axis=1)
+    way = np.max([np.linalg.norm(at(poses) - first, axis=1) for poses in rows[::5]], axis=0)
+    others = np.arange(len(end)) != demo.target
+    return np.sort(end[others])[::-1] * 1e3, np.sort(way[others])[::-1] * 1e3
+
+
+def study(job):
+    args, piece, rules = job
+    pile, target = piece['pile'], int(piece['target'])
+    name = f'{pile}-{target}-{rules}'
+    began, found = time.time(), dict(piece, rules=rules, tries=[], success=False)
+    try:
+        arm = new_starts.begin(args.data)
+        demo_recorder.ATTEMPT_LIMIT = TRY_S
+        folder, _ = new_starts.recording_of(args.data, pile)
+        trajectory = load_trajectory(folder)
+        start, trial = new_starts.at_start(arm, trajectory, target)
+        tick, hand = len(trial.demo.recorder.requested), arm.site(np.asarray(trial.demo.recorder.q[-1], float))
+        moment, slot, going = Moment(trial), Slot(), None
+        found['pieces'] = len(trial.demo.scene.parts)
+        for report, going in tries_of(rules, lambda: slot.begin(moment), hand):
+            if going is not None:
+                end, way = shifts(going)
+                report['shift_mm'] = dict(largest=end[:5].round(1).tolist(), median=round(float(np.median(end)), 2), moved=int((end > MOVED * 1e3).sum()), on_the_way=round(float(way[0]), 1))
+            found['tries'].append(report)
+            print(name, report['level'][:60], report['why'] or 'works', report.get('run_s'), report.get('shift_mm', {}).get('largest'), flush=True)
+        if found['tries'] and found['tries'][-1]['success']:
+            found['success'] = True
+            found['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'data'), dict(name=name, recording=f'{pile}/{folder.name}', late=new_starts.LATE, weights=None), trajectory,
+                                                 dict(decision=0, tick=tick, tries=[found['tries'][-1]], kind='as recorded'), going, at_frames(going.recorder.requested, tick - 1, 50), start.late['tick'], target,
+                                                 dict(state_repeats=True, policy_plan_rad=None, attempt=name, source_state='recording', use=USE)))
+    except Exception as error:
+        found.update(error=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc())
+    found['seconds'] = round(time.time() - began, 1)
+    (args.out / 'states' / f'{name}.json').write_text(json.dumps(found, default=float, indent=1))
+    return name, 'ERROR ' + found['error'] if 'error' in found else 'works' if found['success'] else 'fails', found['seconds']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('pieces', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--rules', nargs='+', default=['old'])
+    parser.add_argument('--processes', type=int, default=12)
+    args = parser.parse_args()
+    (args.out / 'states').mkdir(parents=True, exist_ok=True)
+    jobs = [(args, piece, rules) for piece in json.loads(args.pieces.read_text()) for rules in args.rules if not (args.out / 'states' / f"{piece['pile']}-{piece['target']}-{rules}.json").exists()]
+    print(len(jobs), 'to do', flush=True)
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=2) as pool:
+        for row in pool.imap_unordered(study, jobs, chunksize=1):
+            print('DONE', *row, flush=True)
+
+
+if __name__ == '__main__':
+    main()
