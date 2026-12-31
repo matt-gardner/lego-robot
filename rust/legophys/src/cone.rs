@@ -278,6 +278,21 @@ impl<const D: usize> Point<D> {
         (self.aim.0 * along + dot(&self.aim.1, &across), dp * along + dot(&df, &across))
     }
 
+    /// The impulse after a change `dv` of the speed at the point, if the contact goes on as it is.
+    fn foresee(&mut self, dv: &[f64; D]) {
+        let (along, across) = self.split(dv);
+        let (dp, df) = self.stiff(along, &across);
+        self.given = from_fn(|k| (self.aim.0 - dp) * self.n[k] + self.aim.1[k] - df[k]);
+    }
+
+    /// By how much the impulse foreseen pulls or its friction exceeds what its load allows, and how far it is from the
+    /// one that the contact gives at its present speed, as speed.
+    fn foresaw(&self) -> (f64, f64) {
+        let (p, f) = self.split(&self.given);
+        let off: [f64; D] = from_fn(|k| f[k] - self.aim.1[k]);
+        ((dot(&f, &f).sqrt() - self.mu * p).max(-p), (dot(&off, &off) + (p - self.aim.0).powi(2)).sqrt() / self.soft)
+    }
+
     /// Take on the change `r` of the bodies' speeds. Returns the squares of the change of speed at the point and of how far
     /// its impulse is from the one it moves to in its cone, as speed; and by how much the impulse pulls, or its friction
     /// exceeds what its load allows.
@@ -408,10 +423,11 @@ impl Problem {
                     a += dot(&slowed, &lower(&self.between(pair, u)));
                     b += dot(&slowed, &lower(&r));
                 }
-                of_pair!(all, k, points => for (c, i) in points.iter().zip(pair.spots.clone()) {
+                of_pair!(all, k, points => for (c, i) in points.iter_mut().zip(pair.spots.clone()) {
                     from[i] = join(&upper(&c.v), &lower(&c.v));
                     let x = c.felt(&r);
                     dv[i] = join(&upper(&x), &lower(&x));
+                    c.foresee(&x);
                 });
             }
             let mut slope = |far: f64| {
@@ -428,9 +444,33 @@ impl Problem {
             // At the start of the way it is what is missing to balance, along du, and that is already known.
             let first: f64 = (0..n).map(|i| dot(&du[i], &g[i])).sum::<f64>().abs();
             let (mut low, mut high, mut far, mut at) = (0f64, f64::INFINITY, 1f64, f64::NAN);
+            // The whole step balances exactly, with the impulses that the contacts foresaw. Where these are also what the
+            // contacts give at its end, nothing is left to do.
+            let (s, ds) = slope(1.);
+            let (mut wrong, mut missed) = (0f64, 0f64);
+            each!(all, c => { let (a, b) = c.foresaw(); (wrong, missed) = (wrong.max(a), missed.max(b)); });
+            if wrong < path.neat && missed < path.settled {
+                (0..n).for_each(|i| (0..6).for_each(|k| u[i][k] += du[i][k]));
+                each!(all, c => (c.p, c.f) = c.aim);
+                let largest = dv.iter().map(|v| dot(v, v)).fold(0., f64::max).sqrt();
+                (cost.change, cost.missed, cost.wrong) = (largest, missed, wrong);
+                return;
+            }
+            let mut slope = |far: f64| {
+                let (mut s, mut ds) = (a + b * far, b);
+                for (k, pair) in self.pairs.iter().enumerate() {
+                    of_pair!(all, k, points => for (c, i) in points.iter_mut().zip(pair.spots.clone()) {
+                        let (gives, falls) = c.slope(&from[i], &dv[i], far);
+                        s -= gives;
+                        ds += falls;
+                    });
+                }
+                (s, ds)
+            };
+            let mut known = Some((s, ds));
             for _ in 0..30 {
                 at = far;
-                let (s, ds) = slope(far);
+                let (s, ds) = known.take().unwrap_or_else(|| slope(far));
                 if s.abs() <= 0.1 * first {
                     break;
                 }
@@ -596,8 +636,8 @@ mod tests {
             let free = [300., -200., -900., 20., -35., 10.];
             let (_, quick, _) = solved(free, body(1., 30.), spots(), PATH);
             // One quick step does not do: the sure way takes over from the start.
-            let (p, sure, cost) = solved(free, body(1., 30.), spots(), Path { steps: 1, sure: true, ..PATH });
-            assert!(cost.change < 1e-6, "{cost:?}");
+            let (p, sure, cost) = solved(free, body(1., 30.), spots(), Path { steps: 1, sure: true, neat: 1e-9, ..PATH });
+            assert!(cost.missed < 1e-6 && cost.change < 1e-2, "{cost:?}");
             for s in &p.spots {
                 let across = (s.impulse[0].powi(2) + s.impulse[1].powi(2)).sqrt();
                 assert!(s.impulse[2] >= 0. && across <= 0.5 * s.impulse[2] + 1e-9, "outside its cone: {:?}", s.impulse);
@@ -615,7 +655,12 @@ mod tests {
         let ends = |steps: usize, neat: f64| {
             let spots = (0..4).map(|i| spot([if i % 2 == 0 { 8. } else { -8. }, if i < 2 { 4. } else { -4. }, -3.], [0., 0., 1.], 0.1 * i as f64)).collect();
             let path = Path { steps, sure: true, loose: f64::INFINITY, missed: f64::INFINITY, neat, ..PATH };
-            let (p, _, cost) = solved([300., -200., -900., 20., -35., 10.], body(1., 30.), spots, path);
+            let (p, u, cost) = solved([300., -200., -900., 20., -35., 10.], body(1., 30.), spots, path);
+            // The impulses are those that the speeds contain, also where the sure way has ended it.
+            for (k, free) in [300., -200., -900.].iter().enumerate() {
+                let given: f64 = p.spots.iter().map(|s| s.impulse[k]).sum();
+                assert!((u[k] - free - given).abs() < 1e-6, "{steps} {neat}: {u:?} {given}");
+            }
             let outside = |s: &Spot| (s.impulse[0].hypot(s.impulse[1]) - 0.5 * s.impulse[2]).max(-s.impulse[2]);
             (p.spots.iter().map(outside).fold(0., f64::max), cost.wrong)
         };
