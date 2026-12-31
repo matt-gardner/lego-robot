@@ -125,7 +125,8 @@ def main():
     args = parser.parse_args()
     args.engine, = [name for name in ENGINES if name.startswith(args.engine)]
     from so101 import demo_recorder
-    args.settings = {name: value for name, value in demo_recorder.ENGINE_SETTINGS.items() if name in ENGINES[args.engine]['defaults'] or name in ('LEGOPHYS_PROFILE', 'LEGOPHYS_STICK_R1')}
+    old = ENGINES[args.engine]['defaults']
+    args.settings = {name: value for name, value in demo_recorder.OLD_SETTINGS.items() if name in old or name in ('LEGOPHYS_PROFILE', 'LEGOPHYS_STICK_R1')} if old else demo_recorder.ENGINE_SETTINGS
     rows, found = json.loads(args.starts.read_text()), []
     with get_context('spawn').Pool(args.processes, maxtasksperchild=20) as pool, args.out.open('w') as file:
         for row in pool.imap_unordered(one, [(row, args) for row in rows]):

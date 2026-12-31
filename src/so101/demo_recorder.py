@@ -39,13 +39,12 @@ ENGINES = {
     'eafafe704b6f668a344ec7df6744e6c0a403556c5fc5d0f6ab88fc1ab3f2689f': dict(commit='b608c81b', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6', 'LEGOPHYS_STICK_FILTER': '0'}),
-    # The real-time step. A trial build of e395cb9b, to be replaced by 0.7.0rc3.
-    '08126451c41ac72f1b13c0c72f4e595f15b23c37a5854801308b3536dcf57376': dict(commit='e395cb9b', defaults={
-        'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
-        'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6', 'LEGOPHYS_STICK_FILTER': '0'}),
+    '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9': dict(commit='96bd3280', defaults={}),
 }
-ENGINE_SHA256 = '08126451c41ac72f1b13c0c72f4e595f15b23c37a5854801308b3536dcf57376'  # The real-time step, for tests and practice.
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
+ENGINE_SHA256 = '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9'  # 0.7.0rc5, the real-time step, for tests and practice.
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact'}
+# What the builds before the real-time step (those with ``defaults``) ran with.
+OLD_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
                    'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3',
                    'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2', 'LEGOPHYS_STICK_FILTER': '1'}
 DT, FPS = .002, 30
