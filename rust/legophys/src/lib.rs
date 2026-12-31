@@ -353,6 +353,11 @@ pub fn solve(b: &mut [Body], contacts: &mut [Contact], limit: usize, tolerance: 
 pub(crate) fn realtime() -> bool {
     env_flag!("LEGOPHYS_REALTIME")
 }
+/// The real-time step solves the joints' dry friction together with the contacts; LEGOPHYS_SOFT_JOINTS=0: before them.
+pub(crate) fn joints_in_solve() -> bool {
+    static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    realtime() && *S.get_or_init(|| std::env::var("LEGOPHYS_SOFT_JOINTS").map_or(true, |v| v != "0"))
+}
 
 /// 0.6.14 zero-impulse fast path; LEGOPHYS_NO_ZERO_PLUS=1 restores the full row update.
 fn zero_plus() -> bool {

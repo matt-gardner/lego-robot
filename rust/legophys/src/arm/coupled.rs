@@ -900,8 +900,8 @@ impl Robot {
         // Joint dry friction is passive, outside motor saturation. This stage
         // is qualified only without simultaneous contact/limit constraints.
         let kick_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_KICK);
-        // The real-time step can take it into the solve with the contacts instead (LEGOPHYS_SOFT_JOINTS).
-        let passive = if crate::realtime() && crate::env_flag!("LEGOPHYS_SOFT_JOINTS") { 0. } else { self.model.frictionloss };
+        // The real-time step takes it into the solve with the contacts instead.
+        let passive = if crate::joints_in_solve() { 0. } else { self.model.frictionloss };
         super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [passive;6])
             .expect("invalid coupled joint dry-friction step");
         drop(kick_span);

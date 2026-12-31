@@ -16,6 +16,10 @@ use std::time::Instant;
 const ZERO: Six = [[0.; 6]; 6];
 /// Friction coefficients below this count as this: the cone must have an inside.
 const LEAST_MU: f64 = 1e-3;
+/// A solve goes on past its limit of steps, up to so many times that, while a step still changes a speed by more than
+/// this, mm/s: such speeds would throw pieces about.
+const LOOSE: f64 = 20.;
+const PATIENCE: usize = 4;
 
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -182,7 +186,8 @@ impl Problem {
         }).collect();
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
-        for _ in 0..limit {
+        // Past the limit the slips stay as they are: that problem is convex, and steps lead to its answer.
+        for _ in 0..PATIENCE * limit {
             cost.steps += 1;
             let began = Instant::now();
             points.iter_mut().for_each(|c| c.prepare(w * speed * speed));
@@ -223,13 +228,13 @@ impl Problem {
                     c.given = std::array::from_fn(|k| p * c.n[k] + f[k]);
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     c.advance(p, &f, path.hold);
-                    if cost.steps <= law.follow {
+                    if cost.steps <= law.follow && cost.steps <= limit {
                         c.follow();
                     }
                 }
             }
             cost.change = largest.sqrt();
-            if cost.change < settled && last {
+            if cost.change < settled && last || cost.steps >= limit && cost.change < LOOSE {
                 break;
             }
         }

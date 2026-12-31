@@ -29,6 +29,8 @@ struct Settings {
     /// Print the contacts of this body in every tick; 0: of none.
     watch: usize,
     dump: Option<String>,
+    /// Write only problems whose last step still changed a speed by more than this, mm/s; 0: every 25th.
+    trouble: f64,
     /// Interior point steps instead of Newton's.
     inner: bool,
     /// The same with load and friction in one cone.
@@ -53,15 +55,16 @@ fn settings() -> &'static Settings {
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
-        steps: setting("LEGOPHYS_SOFT_STEPS", 8.) as usize,
+        steps: setting("LEGOPHYS_SOFT_STEPS", 16.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
         round: setting("LEGOPHYS_SOFT_ROUND", 0.),
         shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
         watch: setting("LEGOPHYS_SOFT_WATCH", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
+        trouble: setting("LEGOPHYS_SOFT_TROUBLE", 0.),
         inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
-        cone: setting("LEGOPHYS_SOFT_CONE", 0.) > 0.,
+        cone: setting("LEGOPHYS_SOFT_CONE", 1.) > 0.,
         cone_path: crate::inner::Path {
             begin: setting("LEGOPHYS_CONE_BEGIN", 10.),
             rub: 0.,
@@ -69,7 +72,7 @@ fn settings() -> &'static Settings {
             least: setting("LEGOPHYS_CONE_LEAST", 0.003),
             hold: setting("LEGOPHYS_CONE_HOLD", 0.05),
         },
-        follow: setting("LEGOPHYS_CONE_FOLLOW", 0.) as usize,
+        follow: setting("LEGOPHYS_CONE_FOLLOW", 1000.) as usize,
         calm: setting("LEGOPHYS_SOFT_CALM", 20.),
         path: crate::inner::Path {
             begin: setting("LEGOPHYS_SOFT_BEGIN", 1.),
@@ -265,9 +268,6 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         eprintln!("DEEP tick {} pair {:?} gap {:.2} id {} normal {:.2?} arms {:.1?} {:.1?} centres apart {apart:.1} speeds {:.0?}", (t_now / dt).round(), t.pair, deep.0, t.points[i].id, t.normal.as_slice(),
             t.points[i].arms[0].as_slice(), t.points[i].arms[1].as_slice(), t.pair.map(|b| if (b as usize) < n { bodies[b as usize].velocity.norm() } else { 0. }));
     }
-    if let Some(folder) = &o.dump {
-        dump(folder, (t_now / dt).round() as usize, &p, &u);
-    }
     let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: o.follow, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
     let start = u.clone();
     // The less the last tick changed, the nearer to its answer this one starts.
@@ -277,7 +277,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         // Dry friction of the joints within the solve: a joint is held (a drag so strong that it creeps by nothing that
         // matters) until that takes more than its friction, then its friction is a fixed pull against the motion. Which of
         // the two follows from the last solve, of this tick or of the one before.
-        let limit = if crate::env_flag!("LEGOPHYS_SOFT_JOINTS") { robot.joint_friction() * dt / (arm::coupled::BRICK_KG * 1e-6) } else { 0. };
+        let limit = if crate::joints_in_solve() { robot.joint_friction() * dt / (arm::coupled::BRICK_KG * 1e-6) } else { 0. };
         let (plain, loose) = (joints, joints * rapier3d::na::SVector::<f64, 6>::from(p.free[arm]));
         let drag: [f64; 6] = std::array::from_fn(|i| 1e3 * plain[(i, i)]);
         let rig = |p: &mut Problem, pull: &[f64; 6]| {
@@ -301,6 +301,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             }
         };
         rig(&mut p, pull);
+    let started = o.dump.as_ref().map(|_| dump(&p, &u));
     let cost = if o.cone {
         let cost = p.cone(&law, &crate::inner::Path { begin: (o.cone_path.begin * near).max(o.cone_path.least), ..o.cone_path }, &mut u, &order, o.steps, o.settled);
         judge(pull, &u[arm]);
@@ -327,6 +328,12 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let changes: Vec<[f64; 6]> = u.iter().zip(&start).map(|(a, b)| std::array::from_fn(|k| a[k] - b[k])).collect();
     *changed = p.point_speeds(&changes).iter().map(|v| v.iter().map(|x| x * x).sum::<f64>()).fold(0., f64::max).sqrt();
     let solved = busy();
+    if let (Some(folder), Some(text)) = (&o.dump, started) {
+        let tick = (t_now / dt).round() as usize;
+        if if o.trouble > 0. { cost.change > o.trouble } else { tick % 25 == 0 } {
+            std::fs::write(format!("{folder}/{tick:06}.txt"), text).unwrap();
+        }
+    }
 
     impulses.clear();
     impulses.extend(keys.into_iter().zip(&p.spots).map(|(id, s)| (id, V::from(if o.inner { s.kept } else { s.impulse }))));
@@ -393,11 +400,8 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
 }
 
 /// Write every 25th problem for experiments with solvers: sizes, then a line per node, pair and spot.
-fn dump(folder: &str, tick: usize, p: &Problem, u: &[[f64; 6]]) {
+fn dump(p: &Problem, u: &[[f64; 6]]) -> String {
     use std::fmt::Write;
-    if tick % 25 != 0 {
-        return;
-    }
     let line = |x: &mut dyn Iterator<Item = f64>| x.map(|x| format!("{x:e}")).collect::<Vec<_>>().join(" ");
     let mut s = format!("{} {} {}\n", p.mass.len(), p.pairs.len(), p.spots.len());
     for i in 0..p.mass.len() {
@@ -410,9 +414,9 @@ fn dump(folder: &str, tick: usize, p: &Problem, u: &[[f64; 6]]) {
         writeln!(s, "{}", line(&mut head.into_iter().chain(link))).unwrap();
     }
     for x in &p.spots {
-        writeln!(s, "{}", line(&mut x.at.into_iter().chain(x.normal).chain([x.gap, x.mu]).chain(x.impulse))).unwrap();
+        writeln!(s, "{}", line(&mut x.at.into_iter().chain(x.normal).chain([x.gap, x.mu]).chain(x.impulse).chain([x.damp]))).unwrap();
     }
-    std::fs::write(format!("{folder}/{tick:06}.txt"), s).unwrap();
+    s
 }
 
 /// Print the mean of every `every` ticks.
