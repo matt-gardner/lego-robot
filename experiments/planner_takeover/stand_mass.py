@@ -41,7 +41,7 @@ TURNS = (.03, 0., 10.), (.24, 10., 30.), (.46, 30., 60.), (.27, 60., 90.)  # Sha
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
-FLOW = 'held0'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
+FLOW = 'arrived'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
 
 
 class Standing(PolicyTrial):
