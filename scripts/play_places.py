@@ -125,10 +125,14 @@ def play_job(args, arm, part, rows):
     play = json.loads((args.play / 'play.json').read_text())
     motion, recording = np.load(args.play / 'motion.npz', allow_pickle=False), load_trajectory(args.data / 'trajectories' / play['recording'])
     target, goal, name, told = play['ended']['target'], play['ended']['goal'], play['play'], motion['requested_joint_targets_rad']
-    if any(play['base']) or play['ended']['command'] != 'place':
-        raise ValueError('only places with the robot where the recording has it')
-    scene = planner.Scene(recording.pile.part_bytes, np.asarray(motion['body_poses_xyz_wxyz'][0], float), recording.static_boxes)
-    whole = {key: recording.doc[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed', 'static_boxes')} | dict(placement=dict(recording.doc['placement'], pieces_above=None))
+    if play['ended']['command'] != 'place':
+        raise ValueError('only places')
+    scene = planner.Scene(recording.pile.part_bytes, np.asarray(motion['body_poses_xyz_wxyz'][0], float), [])  # The page's table is open, whatever stood round the pile in its recording.
+    placement = dict(recording.doc['placement'], pieces_above=None)
+    if any(play['base']):  # The robot was moved over the table. Everything is told from the robot, so for it the pile lies elsewhere.
+        aim = scene.centre(target)
+        placement = dict(target_azimuth_rad=math.atan2(aim[1], aim[0]), target_radius_m=float(np.hypot(*aim[:2])), pile_turn_rad=float(placement.get('pile_turn_rad') or 0.) - play['base'][2], pieces_above=None)
+    whole = {key: recording.doc[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed')} | dict(static_boxes=[], placement=placement)
     ticks, rng, slot = np.rint(motion['time_s'] / DT).astype(int), np.random.default_rng([args.seed, zlib.crc32(part.encode())]), Slot()
     weights, first = dict(name=play['weights']), play['first']
     kind, _, rest = part.partition(':')
