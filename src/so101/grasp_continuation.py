@@ -21,6 +21,7 @@ the engine, with the recorder's own check.
 Everything starts from where the hand is. Where something holds it up and its order has run ahead, the order comes back
 first (``let_up``); otherwise the hand would jump to that order as soon as it is free.
 """
+import itertools
 import math
 
 import numpy as np
@@ -61,6 +62,7 @@ CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a 
 CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
 HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
+FINE_LEANS, FINE_TURNS = np.radians([0., -5., 5., -10., 10., -20., 20., -25., 25., -35., 35.]), np.radians([0., -6., 6., -12., 12.])  # Leans, and turns of the jaws against the piece's sides, that are tried once all usual ones fail.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 
@@ -142,7 +144,24 @@ def nearest_grasps(arm, scene, target, toward, seed):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
-    return sorted(found, key=lambda row: row[0])
+    return sorted(found, key=lambda row: row[0]) + finer_grasps(arm, scene, target, toward, seed)
+
+
+def finer_grasps(arm, scene, target, toward, seed):
+    """Further options as from ``nearest_grasps``, for pieces that others hem in: leans between the usual ones, and jaws up to 12 degrees askew to the piece's sides. Least askew first."""
+    cloud, piece, found = scene.clouds[target], rotation(scene.poses[target][3:]), []
+    for pitch in FINE_LEANS:
+        lean = arm.lean(seed, pitch)
+        axes = lean.T @ piece
+        for x, y in axes[:2, np.linalg.norm(axes[:2], axis=0) > .5].T:
+            for half, askew in itertools.product((0., math.pi), FINE_TURNS):
+                heading = math.atan2(y, x) + half + askew
+                turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+                turned = LEVER * turn_between(quaternion(turn), toward[3:])
+                for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+                    site = lean @ local
+                    found.append(((abs(askew), abs(pitch)), (float(np.linalg.norm(site - toward[:3]) + turned), site, turn, lean, heading, pitch)))
+    return [option for _, option in sorted(found, key=lambda row: (row[0], row[1][0]))]
 
 
 def recorded_grasps(arm, scene, target, toward):
@@ -170,7 +189,7 @@ def recorded_grasps(arm, scene, target, toward):
             for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None)):
                 site = lean @ local
                 found.append(((wide, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
-    return seed, [option for _, option in sorted(found, key=lambda row: row[0])]
+    return seed, [option for _, option in sorted(found, key=lambda row: row[0])] + finer_grasps(arm, scene, target, toward, seed)
 
 
 def low_beside(hand, points):

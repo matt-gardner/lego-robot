@@ -43,8 +43,10 @@ from so101.pile_state import load_pile
 from so101.policy_trial import PolicyTrial
 
 KINDS = dict(over=.2, near=.4, low=.2, far=.2)  # Shares of the states asked for.
-BESIDE = dict(over=(0., .008), near=(.008, .040), low=(.040, .130), far=(.040, .130))
-HEIGHT = dict(over=(.002, .050), near=(.002, .050), low=(.002, .015), far=(.030, .050))
+DOWN = dict(down=.75, off=.25)  # With --down.
+BESIDE = dict(over=(0., .008), near=(.008, .040), low=(.040, .130), far=(.040, .130), down=(0., .0075), off=(.010, .022))
+HEIGHT = dict(over=(.002, .050), near=(.002, .050), low=(.002, .015), far=(.030, .050), down=(0., 0.), off=(0., 0.))
+STANDS = dict(down=3., off=3.)  # Seconds, at most, that the hand stands there, its jaws shut.
 TURN, MOVING, CARRIES = math.radians(40), .3, .16  # The most that the hand is turned more; share decided while the hand is still moving; metres a second on the way there, which nobody learns.
 DRAWS, OPTIONS, GRIPPED, STAYS, TRY_S = 25, 80, .010, .002, 60.
 
@@ -132,13 +134,13 @@ def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label):
     way, wanted = found
     before, others = demo.in_hand(), np.asarray(demo.world.poses(), float)
     length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in way], axis=0), axis=1).sum()
-    moving = bool(rng.random() < MOVING and length > .02)
+    moving = bool(rng.random() < MOVING and length > .02) and kind not in DOWN
     seconds = max(.6, 1.5 * length / CARRIES)
     ends = len(recorder.requested) + round(seconds * rng.uniform(.75, .95) / DT) if moving else None
     recorder.phase = 'transport'
     recorder.move(list(way), seconds, stop=(lambda: len(recorder.requested) >= ends) if moving else None)
     if not moving:
-        recorder.hold(rng.uniform(0., .4))
+        recorder.hold(rng.uniform(0., STANDS.get(kind, .4)))
     while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
         recorder.tick()
     now = np.asarray(demo.world.poses(), float)
@@ -176,7 +178,7 @@ def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label):
                 order_ahead=float((np.abs(np.degrees(applied - joints)[:5]) / FARTHEST_ORDER).max()), spreads=spreads(at_frames(took.requested, tick, 50), applied), moment='late', stage='holding', differs='own', target_pixels=None)
     if told['order_ahead'] > 1:
         return dict(row, result='the order was too far ahead of the hand')
-    made = dict(over='over its goal', near='near its goal', low='carried too low', far='on its way')[kind]
+    made = dict(over='over its goal', near='near its goal', low='carried too low', far='on its way', down='set down at its goal, jaws shut', off='set down beside its goal, jaws shut')[kind]
     state = dict(id=label, tick=tick, policy_from_tick=tick, recording=f"{whole['pile_id']}/none", late=None, weights=None, shift_mm=0., own=('place', int(demo.target), trial.goal), made=f'held: {made}')
     saved = keep(args, types.SimpleNamespace(doc=whole), going, told, state)
     file = Path(saved) / 'trajectory.json'
@@ -238,7 +240,8 @@ def one_pile(job):
             trial.begin(30.)
             lifted = Moment(trial)
             for number in range(args.each):
-                goal, kind = goals[number % len(goals)], str(rng.choice(list(KINDS), p=list(KINDS.values())))
+                shares = DOWN if args.down else KINDS
+                goal, kind = goals[number % len(goals)], str(rng.choice(list(shares), p=list(shares.values())))
                 since = time.process_time()
                 rows.append(dict(one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, f'{name}-held{args.seed}-p{target}-{number}'), piece=target, moved_by_lift_mm=round(float(others.max()) * 1e3, 1)))
                 since = spent('states', since)
@@ -260,6 +263,7 @@ def main():
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--patience', type=float, default=3.)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--down', action='store_true', help='only pieces that stand on the table already, still in the shut jaws: up to 7.5 mm beside the goal, where all that is missing is to open and leave, or 10 to 22 mm')
     args = parser.parse_args()
     args.validation = False
     for name in ('states', 'trajectories'):
