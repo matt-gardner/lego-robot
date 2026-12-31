@@ -356,7 +356,7 @@ impl Finder {
         self.count = count;
         self.thin = thin;
         tally_tick();
-        if self.tick % 10 == 0 && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_CHECK") {
+        if (self.tick % 10 == 0 || (self.tick > 1 && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_EACH"))) && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_CHECK") {
             check(geometry, poses, whole_links, out);
         }
     }
@@ -531,7 +531,9 @@ impl Seen {
         crate::face_clip::refine(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew, &[]);
         crate::seam::fix(first.as_ref(), second.as_ref(), &rel, &mut anew);
         // The box and hull search now and then answers with a far side of a shape, or with a point of neither. No two
-        // sub-shapes can overlap by more than their boxes do; the one-shot query decides instead then.
+        // sub-shapes can overlap by more than their boxes do; the one-shot query decides instead then. Where that fails too,
+        // nothing is known: these are asked again in the next tick, not remembered as apart.
+        let mut lost: Vec<(u32, u32)> = Vec::new();
         for m in &mut anew {
             let limit = limits.iter().find(|l| l.0 == (m.subshape1, m.subshape2)).unwrap().1;
             if m.points.iter().all(|p| p.dist >= -limit) {
@@ -549,6 +551,7 @@ impl Seen {
                 let none = rapier3d::parry::shape::PackedFeatureId::UNKNOWN;
                 m.points.push(rapier3d::parry::query::TrackedContact::new(pos1.inverse_transform_point(&c.point1), pos2.inverse_transform_point(&c.point2), none, none, c.dist));
             } else {
+                lost.push((m.subshape1, m.subshape2));
                 LOST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if crate::env_flag!("LEGOPHYS_DIAG_CONTACT_KINDS") {
                     eprintln!("LOST pair {a} {b} sub {} {} tube {tube} {:?} {:?} limit {limit} apart {:?}", m.subshape1, m.subshape2, one.shape_type(), two.shape_type(), again.map(|c| c.dist));
@@ -562,7 +565,7 @@ impl Seen {
         for m in &anew {
             let key = (m.subshape1, m.subshape2);
             let k = self.leaves.iter().rposition(|l| l.key == key).unwrap_or_else(|| {
-                self.leaves.push(LeafPair { key, at: *relative, reach, points: Vec::new() });
+                self.leaves.push(LeafPair { key, at: *relative, reach: if lost.contains(&key) { f64::NEG_INFINITY } else { reach }, points: Vec::new() });
                 self.leaves.len() - 1
             });
             let pos1 = m.subshape_pos1.unwrap_or_default();
@@ -579,7 +582,7 @@ impl Seen {
         // Nothing closer than `reach` was found among those that were looked at.
         self.apart = if self.leaves.is_empty() { f64::from(apart) } else { f64::from(apart).min(reach) };
         self.reach = reach;
-        self.at = Some(*relative);
+        self.at = lost.is_empty().then_some(*relative);
         part(4, watch() - c4);
         part(7, self.leaves.len() as f64);
     }
@@ -661,6 +664,9 @@ fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[To
     let all: Vec<Isometry3<f64>> = poses.iter().chain(links.poses).copied().collect();
     let shape = |i: usize| if i < pieces { geometry.shape(i) } else { &links.shapes[i - pieces] };
     let boxes: Vec<Aabb> = all.iter().enumerate().map(|(i, p)| shape(i).compute_aabb(&p.cast()).loosened(0.5 * NEAR)).collect();
+    // What a finder without any memory says: tells an answer kept for too long from one the search itself gets wrong.
+    let mut fresh = Vec::new();
+    Finder::new(0.1).find(geometry, poses, links, &mut fresh);
     for a in 0..pieces {
         for b in a + 1..all.len() {
             if !boxes[a].intersects(&boxes[b]) {
@@ -695,7 +701,8 @@ fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[To
             let (old, new) = (deepest(&theirs), deepest(&ours));
             let off = theirs.iter().filter(|x| x.0 < 0.02).map(|x| ours.iter().map(|y| y.1.dot(&x.1).clamp(-1., 1.).acos().to_degrees()).fold(180., f64::min)).fold(0., f64::max);
             if old < 0.1 || new < 0.1 {
-                eprintln!("CHECK {a} {b} {} {old:.4} {new:.4} {off:.1} {} {}", if b >= pieces { "arm" } else if a == 0 { "table" } else { "pieces" }, theirs.len(), ours.len());
+                let again = fresh.iter().filter(|t| t.pair == [a as u32, b as u32]).flat_map(|t| t.points[..t.count as usize].iter().map(|p| p.gap)).fold(9., f64::min);
+                eprintln!("CHECK {a} {b} {} {old:.4} {new:.4} {off:.1} {} {} {again:.4}", if b >= pieces { "arm" } else if a == 0 { "table" } else { "pieces" }, theirs.len(), ours.len());
             }
         }
     }
