@@ -509,13 +509,15 @@ impl Seen {
     fn measure_rest(&mut self, all: &[Isometry3<f64>], (a, b): (usize, usize), centres: [Point3<f64>; 2], reach: f64, out: &mut Vec<Touch>) {
         let (pa, pb) = (&all[a], &all[b]);
         let mut given: Vec<Point3<f64>> = self.points.iter().map(|k| k.on[0]).collect();
-        for k in self.leaves.iter().flat_map(|l| &l.points) {
-            let (x, y) = (pa * k.on[0], pb * k.on[1]);
-            let normal = pa.rotation * k.normal;
-            let gap = normal.dot(&(y - x));
-            if gap > reach || given.iter().any(|g| (g - k.on[0]).norm_squared() < 0.01) {
+        // The lowest first: of two corners over the same place on the table only the lower one can strike.
+        let mut rest: Vec<(f64, &Known)> = self.leaves.iter().flat_map(|l| &l.points).map(|k| ((pa.rotation * k.normal).dot(&(pb * k.on[1] - pa * k.on[0])), k)).filter(|r| r.0 <= reach).collect();
+        rest.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (gap, k) in rest {
+            if given.iter().any(|g| (g - k.on[0]).norm_squared() < 0.01) {
                 continue;
             }
+            let (x, y) = (pa * k.on[0], pb * k.on[1]);
+            let normal = pa.rotation * k.normal;
             given.push(k.on[0]);
             let middle = x + (y - x) * 0.5;
             let mut touch = Touch { pair: [a as u32, b as u32], normal, friction: k.friction, count: 1, points: [Spot::default(); PER_PLANE] };
@@ -814,7 +816,15 @@ mod choice_tests {
         for _ in 0..2 { finder.find(&geometry, &at(0.), &links, None, &mut out); }
         assert_eq!(ids(&out), 4);
         finder.find(&geometry, &at(0.05), &links, None, &mut out);
-        assert_eq!(ids(&out), 24);
+        // With the lower corners, not their twins on top.
+        for (tilt, before) in [(0.05, None), (0.001, Some(0.1))] {
+            if let Some(t) = before { finder.find(&geometry, &at(t), &links, None, &mut out); finder.find(&geometry, &at(tilt), &links, None, &mut out); }
+            assert_eq!(ids(&out), 24);
+            for i in 0..24 {
+                let low = at(tilt)[1] * corners[2 * i + 1].cast::<f64>();
+                assert!(out.iter().flat_map(|t| &t.points[..t.count as usize]).any(|p| (p.gap - (low.z - 10.)).abs() < 1e-3 && ((p.arms[1].y + at(tilt)[1].translation.y) - low.y).abs() < 1e-3), "corner {i} at tilt {tilt} is missing");
+            }
+        }
     }
 
     #[test]
