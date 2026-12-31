@@ -7,6 +7,7 @@ mod cold_static;
 mod depen;
 mod fast_rows;
 mod newton;
+mod inner;
 mod soft;
 mod spin_predict;
 pub mod collision;

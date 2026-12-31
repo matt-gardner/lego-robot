@@ -9,8 +9,8 @@
 use crate::newton::{Six, Symbolic, FIXED};
 use std::time::Instant;
 
-type T = [f64; 3];
-type S = [f64; 6];
+pub type T = [f64; 3];
+pub type S = [f64; 6];
 const ZERO: Six = [[0.; 6]; 6];
 
 /// Stiffness of a contact and time in which overlap is pushed out.
@@ -79,15 +79,15 @@ pub struct Cost {
 }
 
 #[inline(always)]
-fn dot(a: &T, b: &T) -> f64 {
+pub fn dot(a: &T, b: &T) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 #[inline(always)]
-fn cross(a: &T, b: &T) -> T {
+pub fn cross(a: &T, b: &T) -> T {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 #[inline(always)]
-fn times(m: &Six, x: &S) -> S {
+pub fn times(m: &Six, x: &S) -> S {
     let mut y = [0.; 6];
     for i in 0..6 {
         for j in 0..6 {
@@ -97,7 +97,7 @@ fn times(m: &Six, x: &S) -> S {
     y
 }
 #[inline(always)]
-fn turned_times(m: &Six, x: &S) -> S {
+pub fn turned_times(m: &Six, x: &S) -> S {
     let mut y = [0.; 6];
     for i in 0..6 {
         for j in 0..6 {
@@ -131,7 +131,7 @@ fn answer(f: &Fixed, bound: f64, w: f64, v: &T) -> (f64, T, f64) {
 }
 
 impl Problem {
-    fn between(&self, p: &Pair, u: &[S]) -> S {
+    pub fn between(&self, p: &Pair, u: &[S]) -> S {
         let [a, b] = p.nodes;
         let mut v = if b == FIXED { [0.; 6] } else if let Some(l) = &p.link { times(l, &u[b]) } else { u[b] };
         if a != FIXED {
@@ -501,7 +501,7 @@ fn solve_six(a: &mut Six, b: &S) -> S {
 }
 
 #[inline(always)]
-fn add(to: &mut Six, k: &Six, sign: f64) {
+pub fn add(to: &mut Six, k: &Six, sign: f64) {
     for r in 0..6 {
         for j in 0..6 {
             to[r][j] += sign * k[r][j];

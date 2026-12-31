@@ -21,6 +21,9 @@ struct Settings {
     /// Ticks per line of the log; 0: none.
     log: usize,
     dump: Option<String>,
+    /// Interior point steps instead of Newton's.
+    inner: bool,
+    path: crate::inner::Path,
 }
 
 fn settings() -> &'static Settings {
@@ -38,6 +41,14 @@ fn settings() -> &'static Settings {
         shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
+        inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
+        path: crate::inner::Path {
+            begin: setting("LEGOPHYS_SOFT_BEGIN", 1.),
+            rub: setting("LEGOPHYS_SOFT_RUB", 10.),
+            shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
+            least: setting("LEGOPHYS_SOFT_LEAST", 0.01),
+            hold: 0.1,
+        },
     })
 }
 
@@ -144,7 +155,11 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         dump(folder, (t_now / dt).round() as usize, &p, &u);
     }
     let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
-    let cost = p.solve(&law, &mut u, &order, o.steps, o.settled);
+    let cost = if o.inner {
+        p.inner(&law, &o.path, &mut u, &order, o.steps, o.settled)
+    } else {
+        p.solve(&law, &mut u, &order, o.steps, o.settled)
+    };
     let solved = busy();
 
     impulses.clear();
