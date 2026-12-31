@@ -24,7 +24,7 @@ WITH_GOAL = ('place', 'push')
 # Seconds. The tests allow one and a half times the length of a recording; these are that for a usual one.
 LIMITS = dict(grasp=15., place=30., push=30., view=8.)
 HISTORY = 4  # Observations the model is shown at each decision.
-PLANNING_S, WAY_S = 600., 240.  # Seconds after which the planner looks for no further way, and that the physics of one may take.
+PLANNING_S, WAY_S = 1800., 600.  # Seconds after which the planner looks for no further way, and that the physics of one may take.
 SHOVES = .006, .008, .01, .012, .015  # Metres by which the planner's fingers may shove neighbours aside where nothing gentler works.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
 TABLE = 5.  # Metres from the robot to where the engine's table ends.
