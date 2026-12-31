@@ -11,6 +11,7 @@ from the very start for the play's goal and ``--goals`` others; with the piece i
 """
 import argparse
 from collections import Counter
+import copy
 import hashlib
 import json
 import math
@@ -46,6 +47,7 @@ from so101.trajectory_data import load_trajectory
 SMALL, LARGE, NEXT_TO = .027, .060, .006  # Metres: longest side of a small piece as it lies, of a large one, and the gap between them.
 TRY_S, PLACE_TURNS = 150., 60
 OPENS, OUT, LEAVES = .6, (.05, .035, .02), .15  # Radians that jaws open to let go of a wrong piece; metres that the hand then rises, as many as it can; greatest speed of that in metres a second.
+LAST, LATE = 45, 14.6  # Camera frames before a late moment at which a play is taken up; seconds of it that can be repeated from its start.
 SAME = .05, .01  # Radians and metres by which a repeated play may differ from what the page showed.
 PIECE_S = 200.  # With --tests: seconds for a piece after which no further goal is tried.
 AWAY, GOALS_TRIED = (.10, .25), 5  # With --tests: metres from a piece to its goal, and goals tried for it.
@@ -54,9 +56,10 @@ AWAY, GOALS_TRIED = (.10, .25), 5  # With --tests: metres from a piece to its go
 class FromRest(PolicyTrial):
     """An episode whose pile has settled with the arm at home and the jaws open, or as ``requests`` had it."""
 
-    def __init__(self, arm, scene, target, goal, requests=None):
+    def __init__(self, arm, scene, target, goal, requests=None, saved=True):
+        """``saved``: the poses come from a recording's world and must come back bit for bit. For any others that would only be a long search."""
         self.own_build, self.command, self.goal = True, 'place', list(map(float, goal))
-        self.start(Demonstration(arm, scene, 'place', target, dict(goal=np.asarray(goal, float)), saved=True), np.asarray(arm.world.arm_limits(), float))
+        self.start(Demonstration(arm, scene, 'place', target, dict(goal=np.asarray(goal, float)), saved=saved), np.asarray(arm.world.arm_limits(), float))
         recorder = self.demo.recorder
         for request in [recorder.request.copy()] * round(SETTLE_S / DT) if requests is None else requests:
             self._tick(request)
@@ -126,23 +129,40 @@ def play_job(args, arm, part, rows):
     whole = {key: recording.doc[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed', 'static_boxes')} | dict(placement=dict(recording.doc['placement'], pieces_above=None))
     ticks, rng, slot = np.rint(motion['time_s'] / DT).astype(int), np.random.default_rng([args.seed, zlib.crc32(part.encode())]), Slot()
     weights, first = dict(name=play['weights']), play['first']
-    trial = FromRest(arm, scene, target, goal, told[:round(SETTLE_S / DT)])
-    demo, recorder = trial.demo, trial.demo.recorder
+    kind, _, rest = part.partition(':')
+    end = first + round(float(rest) * 30) if kind == 'at' else 0
+    late = end / 30 > LATE
+    exact = np.array_equal(motion['body_poses_xyz_wxyz'][0], recording['body_poses_xyz_wxyz'][0])  # The pile as recorded, not as an earlier play left it.
+    if not exact:
+        print(f'{part}: the pile does not lie as in the recording: {np.linalg.norm(motion["body_poses_xyz_wxyz"][0][:, :3] - recording["body_poses_xyz_wxyz"][0][:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
+    trial = None if late else FromRest(arm, scene, target, goal, told[:round(SETTLE_S / DT)], exact)
+    demo, recorder = (None, None) if late else (trial.demo, trial.demo.recorder)
 
-    def same():
-        now = len(recorder.requested)
+    def same(offset=0):
+        now = len(recorder.requested) + offset
         frame = int(np.flatnonzero(ticks == now)[0])
         joints = float(np.abs(np.asarray(recorder.q[-1]) - motion['tick_joint_positions_rad'][now]).max())
         pieces = float(np.linalg.norm(np.asarray(demo.world.poses(), float)[:, :3] - motion['body_poses_xyz_wxyz'][frame][:, :3], axis=1).max())
         if joints > SAME[0] or pieces > SAME[1]:
             raise RuntimeError(f'the play does not repeat at tick {now}: {joints:.4f} rad, a piece {pieces * 1e3:.2f} mm off')
-        print(f'{part}: repeats the play to {joints:.6f} rad and {pieces * 1e3:.3f} mm', flush=True)
-        return now
-    kind, _, rest = part.partition(':')
+        print(f'{part}: repeats the play to {joints:.6f} rad and {pieces * 1e3:.3f} mm', f'from {(now - offset) * DT:.1f} s before' if offset else '', flush=True)
+        return now - offset
     if kind == 'at':
-        while len(recorder.requested) < ticks[first + round(float(rest) * 30)]:
-            trial._tick(told[len(recorder.requested)])
-        tick, own = same(), [float(v) for v in goal]
+        begins = (end - LAST) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
+        if late:  # Small differences have grown too large by then: begin with what the page kept of one moment, and repeat only what came after it.
+            posed, robot = copy.copy(arm), copy.copy(arm.robot)
+            robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in motion['joint_positions_rad'][begins]]))
+            posed.robot = robot
+            trial = object.__new__(FromRest)
+            trial.own_build, trial.command, trial.goal = True, 'place', list(map(float, goal))
+            trial.start(Demonstration(posed, planner.Scene(scene.parts, np.asarray(motion['body_poses_xyz_wxyz'][begins], float), scene.walls), 'place', target, dict(goal=np.asarray(goal, float))), np.asarray(arm.world.arm_limits(), float))
+            trial.demo.arm = arm
+            demo, recorder = trial.demo, trial.demo.recorder
+        else:
+            begins = 0
+        while len(recorder.requested) + ticks[begins] < ticks[end]:
+            trial._tick(told[ticks[begins] + len(recorder.requested)])
+        tick, own = same(int(ticks[begins])), [float(v) for v in goal]
         trial.begin(60.)
         now, moment = planner.Scene(scene.parts, np.asarray(demo.world.poses(), float), scene.walls), Moment(trial)
         pressed = grasping.both_jaws_press(recorder) and grips(recorder)
