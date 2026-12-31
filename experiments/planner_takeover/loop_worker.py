@@ -2,6 +2,7 @@
 
 usage: loop_worker.py run LOOP WORK --not-piles FILE ... [--processes 4] [--seed 201] [--no-mass] [--minutes N]      until LOOP/STOP; goes on where it stopped
        loop_worker.py test LOOP WORK RECORDING_FOLDER ...                       audits copies of finished recordings and hands them over as source "test"
+       loop_worker.py add LOOP WORK SET ... --source play|mass                  hands the recordings of closed sets (results/SET) over as answers
        loop_worker.py sheet LOOP WORK [--last 30]                               folders of the newest answers, for sheets_of.py
 
 plays    LOOP/plays/attempts.jsonl, newest first; only failed grasps and places, of allowed piles, at most OLD_S old. What is older is skipped and counted.
@@ -444,9 +445,44 @@ def test(args):
     print(dict(desk.counts))
 
 
+def add(args):
+    """The recordings of closed sets, copied over as answers; the sets stay as they are."""
+    desk = Desk(args)
+    there, known = desk.out / 'trajectories', {line['trajectory'] for line in lines(args.loop / 'answered.jsonl')}
+    for name in map(str, args.folders):
+        results = DATA / 'results' / name
+        assert (results / 'CLOSED').exists(), name
+        use, frames, where, given = (results / 'use.txt').read_text().split(), json.loads((results / 'frames.json').read_text()), {row['id']: row for row in lines(results / 'rows.jsonl')}, 0
+        assert not (missing := [key for key in use if key not in frames]), missing
+        for key in use:
+            row = where[key]
+            folder, doc = Path(row['folder']), json.loads((Path(row['folder']) / 'trajectory.json').read_text())
+            entry, trajectory = doc['correction'], f"{doc['pile_id']}/{doc['trajectory_id']}"
+            assert doc['recording_id'] == key and doc['recording_sha256'] == row['sha256']
+            if trajectory in known:
+                continue
+            if why := corrections.refusal(load_trajectory(folder, piles=DATA / 'data/piles', robots=DATA / 'data/robot').validate(), desk.main, desk.waiting):
+                print(key, 'left out:', why)
+                continue
+            partial = desk.work / 'test' / f'{folder.name}.partial'
+            shutil.rmtree(partial, ignore_errors=True)
+            shutil.copytree(folder, partial)
+            (there / doc['pile_id']).mkdir(exist_ok=True)
+            os.rename(partial, there / trajectory)
+            policy, target = entry.get('policy') or {}, doc['command']['target_index']
+            line = dict(trajectory=trajectory, command=doc['command']['phrase'], kind=entry.get('play_moment') or entry['made'], source=args.source, from_attempt=policy.get('attempt'), made_at=time.time(), task=f"{doc['pile_id']}/{target}" + (f'/{name}' if args.source == 'mass' else ''), target=target,
+                        recording_id=key, recording_sha256=doc['recording_sha256'], frames={part: frames[key][part] for part in ('seen', 'start', 'closes')}, turn_deg=round(row['start_turn'], 1), side_mm=round(row['start_side'], 1), played_at=None, from_set=name)
+            with (args.loop / 'answered.jsonl').open('a') as file:
+                file.write(json.dumps(line) + '\n')
+            known.add(trajectory)
+            given += 1
+        print(name, args.source, given, 'of', len(use), 'handed over', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('what', choices=('run', 'test', 'sheet'))
+    parser.add_argument('what', choices=('run', 'test', 'sheet', 'add'))
+    parser.add_argument('--source', choices=('play', 'mass'), default='play', help='for add')
     parser.add_argument('loop', type=Path)
     parser.add_argument('work', type=Path)
     parser.add_argument('folders', type=Path, nargs='*')
@@ -460,6 +496,8 @@ def main():
     args.now_seed = args.seed
     if args.what == 'sheet':
         print(*(args.loop / 'answered/trajectories' / row['trajectory'] for row in lines(args.loop / 'answered.jsonl')[-args.last:]))
+    elif args.what == 'add':
+        add(args)
     elif args.what == 'test':
         test(args)
     else:
