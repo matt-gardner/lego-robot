@@ -210,12 +210,81 @@ def test_closed_jaws_behind_the_piece_just_go_on(arm):
     assert low[:, 2].max() < low[0, 2] + .006
 
 
+def test_jaws_a_little_too_high_come_down_and_do_not_pass_over_a_flat_piece(arm):
+    joints = behind(arm, .03)
+    site = arm.site(joints)
+    high = np.r_[arm.ik(site[:3] + [0, 0, .005], 0., joints), CLOSED]
+    for stand in (0., .5):
+        report, going = tried('push', arm, high, [.2, -.05], TILES, [TILE] * 2, before=lambda episode: episode.demo.recorder.hold(stand))[-1]
+        assert report['success'] and report['kind'] == 'go on' and report['ends'][0] == 'arrived', report
+
+
+def test_a_piece_that_moves_counts_as_met_even_if_no_contact_is_listed(arm):
+    def blind(episode):
+        recorder = episode.demo.recorder
+        measure = recorder._measure
+
+        def without():
+            measure()
+            recorder.touching = set()
+        recorder._measure = without
+    report, going = tried('push', arm, behind(arm, .03), [.2, -.07], TILES, [TILE] * 2, before=blind)[-1]
+    assert report['success'] and report['ends'] == ['arrived'], report
+    stopped = going.carried_out('go on', lambda: (False, dict(failure='the first stroke did not move the piece', strokes=2)))
+    assert not stopped['success'] and stopped['why'] == 'the first stroke did not move the piece'
+
+
+def test_a_first_stroke_that_leaves_the_piece_lying_is_no_success_however_it_ended(arm):
+    def held_up_once(episode):
+        slide, calls = episode.demo.slide, []
+
+        def once(stroke, speed=0.):
+            calls.append(1)
+            return 'stuck' if len(calls) == 1 else slide(stroke, speed)
+        episode.demo.slide = once
+    reports = [report for report, _ in tried('push', arm, behind(arm, .03), [.2, -.05], TILES, [TILE] * 2, before=held_up_once)]
+    assert reports and not any(report['success'] for report in reports)
+    assert any(report['why'] == 'the first stroke did not move the piece' for report in reports), reports
+
+
+def test_a_hand_that_leaves_the_piece_behind_or_climbs_on_it_stops_soon(arm):
+    def nailed(episode):  # The piece is reported where it lay at first, as if it had got stuck.
+        demo, begun = episode.demo, []
+        slide, centre = demo.slide, demo.centre
+
+        def once(stroke, speed=0.):
+            if begun:
+                return slide(stroke, speed)
+            begun.append(centre())
+            demo.centre = lambda: begun[0]
+            demo.recorder.touching = {5}
+            try:
+                return slide(stroke, speed)
+            finally:
+                demo.centre = centre
+        demo.slide = once
+    report, going = tried('push', arm, behind(arm, .012), [.2, -.07], TILES, [TILE] * 2, before=nailed)[0]
+    assert report['ends'][0] == 'slid past', report
+    phases = going.recorder.tick_phase
+    first = phases.index('push', going.from_tick)
+    last = next(i for i in range(first, len(phases)) if phases[i] != 'push')
+    hand = [arm.site(going.recorder.q[i])[:2] for i in (first, last)]
+    assert np.linalg.norm(hand[1] - hand[0]) < .03
+
+
 def test_on_open_table_the_jaws_go_round_without_rising(arm):
     joints = behind(arm, -.035)  # On the wrong side.
     report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2)[-1]
     assert report['success'] and report['kind'] == 'along the table'
     way = sites(arm, going, 'realign')
     assert np.ptp(way[:, 2]) < .006
+
+
+def test_asked_to_the_hand_goes_over_the_piece_rather_than_round_it(arm):
+    report, going = tried('push', arm, behind(arm, -.035), [.2, -.06], TILES, [TILE] * 2, over_first=True)[-1]
+    assert report['success'] and report['kind'] == 'from above'
+    way = sites(arm, going, 'approach')
+    assert .01 < np.ptp(way[:, 2]) < .06
 
 
 def test_a_standing_hand_gets_going_at_once(arm):

@@ -12,6 +12,7 @@ has a file for each state with everything tried, so a run can be continued. DATA
 """
 import argparse
 import hashlib
+import heapq
 import itertools
 import json
 import math
@@ -19,6 +20,7 @@ import multiprocessing
 from multiprocessing.pool import ThreadPool
 import os
 from pathlib import Path
+import queue
 import sys
 import threading
 import time
@@ -31,7 +33,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
-from planner_takeover import PATIENT_S, Moment, advance, at_frames
+from planner_takeover import OTHER_BUILD, PATIENT_S, Moment, advance, at_decision, at_frames
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
 from so101 import demo_recorder
@@ -49,6 +51,7 @@ COMMANDS = ('view', 'place', 'push', 'grasp')
 UNCHANGED = 'look', 'carry', 'carry on', 'go on', 'let go', 'as recorded'  # Kinds of answers that the planner still gives as before, or gives in the shape of recordings already.
 SHIFTED, SHIFT_MM, UP_MM = .75, (5., 40.), (-10., 20.)  # Share of states with the hand shifted, how far sideways, and how far up.
 LEAST_PIXELS = 600  # Of another target in the wrist image, so that there is something to tell the targets apart by.
+FINGER = .012  # Metres of room round a finger that comes down behind a crowded piece.
 WITHIN = .1, .33  # Metres from the arm's axis: farther pieces are out of reach.
 OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command is asked, relative to the others.
 # Physics seconds for one way tried, and seconds after which no more ways are tried for one command. A place moves the arm for
@@ -64,6 +67,22 @@ NOW_MM, NOW_TURN_DEG, NOW_S, STILL, STILL_S = (0., 4.), 4., .2, .5, (.5, 3.)
 BESIDE, BESIDE_UP = .04, .03  # With --around: metres level from a piece's middle, and above the table, within which a hand is down beside it.
 HANG_UP_MM, HANG_OFF_MM, HANG_S, HANG_HIGH_MM = (5., 40.), (0., 10.), (.2, 3.), 30.  # With --hanging: a held piece's height above the table, how far it is off its goal, how long the hand stands there; and above what every fourth one is.
 LOWER_OFF_MM, LOWER_UP_MM, SINKING = (3., 15.), (10., .8, 36.), .010  # With --lowering: how far a piece is off its goal; its height above the table, at least, so much more for each millimetre off, and at most; metres a second that the hand sinks.
+# With --endings: a held piece's height above the table; how far aside half of the hands are carried; goals this near count as right below, the others are this far off;
+# millimetres off its goal that a piece may end at most; metres from the recording's own goal within which moments are taken.
+END_UP_MM, END_SHIFT_MM, END_RIGHT_MM, END_OFF_MM, END_ERROR_MM, END_NEAR = (5., 50.), (3., 15.), 3., (5., 16.5, 35.), 4., .06
+# With --after-pick: metres that a piece's lowest point must have risen, and how near its surface must be to the grasp site, to count as picked up; how far that may be when it is out of the hand; from its goal within which opened jaws mean to let it go there. Out of the hand it must have moved so far, in metres, to count as another situation.
+PICKED, CAUGHT, OUT_OF_HAND, NEAR_GOAL = .005, .012, .02, .05
+OUT, MOVED = ('lost', 'let go beside'), .010
+OPENS_OFF, LAST_S = .005, 2.  # And metres from its goal, at least, at which a plan is about to let the piece go, and seconds before the piece is out of the hand in which such plans count.
+# With --before-push: metres from the middle of the jaws to a piece's surface at which they meet it; radians off its far side that still count as behind it; seconds before that of moments, at least, at most and best; metres that must be left to the goal;
+# how near a hand stands at the piece; and less than this of a plan's way towards the goal is hesitating. From recordings: how near the hand is, and millimetres that it is carried aside and up.
+MEETS, BEHIND, SOON_S, TO_GO, AT_PIECE, HARDLY = .009, math.radians(45), (.5, 3.5, 2.), .015, .015, .010
+STROKE, AT_ONCE = .004, .012  # Metres that a stroke moves the piece at least, and from the hand to a piece it is about to touch.
+LEAVES = .025, .100  # Metres from a piece to a hand that leaves it, and to one that is gone.
+CLOSE_BY, ASIDE_MM, HIGHER_MM = (.010, .042), (0., 30.), (0., 20.)
+# With --above: millimetres from the top of a piece up to the middle of the jaws, and level from its middle; degrees that the hand is turned from the recorded grasp; seconds it then stands still;
+# metres that it is carried at most; radians between the two pushes, at least, where there is room and otherwise.
+ABOVE_MM, OVER_MIDDLE_MM, ABOVE_TURN_DEG, ABOVE_S, CARRIED, OPPOSITE = (15., 80.), 8., 60., (.2, 1.), .07, (math.radians(150), math.radians(120))
 MID_STROKE, PAST_MM = (.3, .65, .015), (2., 16.)  # With --mid-stroke: share of the way that the piece has gone, and metres that it still has to go; millimetres that the fingertips are told to be past its middle, of which they get about half, as the piece moves along with them.
 LOW_S = 1.2  # Seconds before the jaws close, settling included, in which the hand is low.
 BLEND = 250  # Ticks over which PolicyTrial shifts the hand.
@@ -360,6 +379,95 @@ def stand_mid_stroke(arm, recording, number, rng):
     raise ValueError('no moment from which the hand can be shifted')
 
 
+def several_goals(scene, piece, hand, own, rng, round_deg=0.):
+    """Goals in clearly different directions for a piece that a hand is about to come down at, with the recording's own if it goes with one that suits the hand.
+
+    With ``round_deg`` one of them lies at least so far off the direction that suits the hand, which then has to go round the piece; [] if none does.
+    """
+    own = [float(v) for v in own] if own is not None and math.dist(own, scene.centre(piece)[:2]) > TO_GO else None
+    for first in (own, None):
+        goals = continuation.pushes_apart(scene, piece, hand, first, rng)
+        if goals and max(off_course(hand, scene.centre(piece), goal) for goal in goals) >= math.radians(round_deg):
+            return goals
+    return []
+
+
+def stand_before_push(arm, recording, rng, round_deg=0.):
+    """An episode of a recorded push from when the hand, before it has touched the piece, is close by it: as recorded, or carried aside so that it is about to come down at another place. ``(trial, late, shift)``."""
+    piece, ticks, phases = recording.command['target_index'], recording.observation_ticks, recording['tick_phase']
+    first = int(np.flatnonzero(phases == 'push')[0])
+    settled = int(np.flatnonzero(phases != 'settle')[0])
+    cloud = planner.surface_points(recording.pile.part_bytes[piece])
+    pose = recording['body_poses_xyz_wxyz'][0, piece].astype(float)
+    tree = cKDTree(cloud @ planner.rotation(pose[3:]).T + pose[:3])
+    joints = recording['tick_joint_positions_rad']
+    scene = planner.Scene(tuple(recording.pile.part_bytes), recording['body_poses_xyz_wxyz'][0].astype(float), [])
+    if planner.covered(scene, piece):
+        raise ValueError('something lies on the piece')
+    usable = [int(tick) for tick in ticks if max(settled, 300) + BLEND < tick < first and CLOSE_BY[0] <= tree.query(blade(arm, joints[tick].astype(float)))[0] <= CLOSE_BY[1] + .02]
+    if not usable:
+        raise ValueError('the hand is never close by before it touches')
+    for _ in range(60):
+        tick = int(rng.choice(usable))
+        late, orders = moment_of(recording, tick), recording['requested_joint_targets_rad'][tick - 1]
+        angle, shift = rng.uniform(0, 2 * math.pi), rng.uniform(*ASIDE_MM)
+        moved = move_hand(arm, orders, np.array([math.cos(angle) * shift, math.sin(angle) * shift, rng.uniform(*HIGHER_MM)]) / 1e3)
+        if moved is None or not CLOSE_BY[0] <= tree.query(blade(arm, np.r_[moved, orders[5]]))[0] <= CLOSE_BY[1]:
+            continue
+        if not several_goals(scene, piece, blade(arm, np.r_[moved, orders[5]]), recording.command['goal_xy'], rng, round_deg):  # Only where some goal suits the hand.
+            continue
+        late['joint_offset'] = [*(moved - orders[:5]).tolist(), 0.]
+        return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, shift
+    raise ValueError('no moment from which the hand can be carried aside')
+
+
+def opposite_pushes(scene, piece, rng, one=False):
+    """Two goals for a piece on opposite sides of it, or []. With ``one`` a single goal is given where there is no room for two."""
+    for apart in OPPOSITE:
+        for _ in range(4):
+            if goals := continuation.pushes_around(scene, piece, rng, apart):
+                return goals[:2]
+    return continuation.places_free(scene, piece, 'push', rng, 1) if one else []
+
+
+def stand_above(arm, recording, number, rng, one=False):
+    """An episode of a recorded grasp or place with the hand carried straight above its piece, before anything is touched. ``(trial, late, shift, made)``. ``number`` takes the jaws' openings and the heights in turn."""
+    piece, ticks, phases = recording.command['target_index'], recording.observation_ticks, recording['tick_phase']
+    first, settled = int(np.flatnonzero(phases == 'close')[0]), int(np.flatnonzero(phases != 'settle')[0])
+    scene = planner.Scene(tuple(recording.pile.part_bytes), recording['body_poses_xyz_wxyz'][0].astype(float), [])
+    if planner.covered(scene, piece):
+        raise ValueError('something lies on the piece')
+    if scene.clouds[piece][:, 2].min() - planner.TABLE_Z > .005:  # Pushed, it would fall off what it lies on.
+        raise ValueError('the piece lies up on others')
+    if not WITHIN[0] < np.hypot(*scene.centre(piece)[:2]) < WITHIN[1]:
+        raise ValueError('the piece is out of reach')
+    if not opposite_pushes(scene, piece, rng, one):
+        raise ValueError('no room for a push' if one else 'no room for pushes to opposite sides')
+    opening, jaw = (('closed', planner.CLOSED), ('half open', (planner.CLOSED + arm.opened) / 2), ('open', arm.opened))[number % 3]
+    height = ABOVE_MM[0] + (ABOVE_MM[1] - ABOVE_MM[0]) * ((number * .381966 + rng.uniform(0, .1)) % 1)  # Even over any few in a row.
+    top, joints = scene.clouds[piece][:, 2].max(), recording['tick_joint_positions_rad']
+    usable = [int(tick) for tick in ticks if max(settled, 300) + BLEND < tick < first]
+    for _ in range(40):
+        angle, off = rng.uniform(0, 2 * math.pi), rng.uniform(0, OVER_MIDDLE_MM) / 1e3
+        there = np.r_[scene.centre(piece)[:2] + off * np.array([math.cos(angle), math.sin(angle)]), top + height / 1e3]
+        near = [tick for tick in usable if np.linalg.norm(blade(arm, joints[tick].astype(float)) - there) < CARRIED]
+        if not near:
+            continue
+        tick = int(rng.choice(near))
+        orders = recording['requested_joint_targets_rad'][tick - 1].astype(float)
+        moved = move_hand(arm, orders, there - blade(arm, orders))
+        if moved is None:
+            continue
+        moved = np.r_[moved, jaw]
+        moved[4] += math.radians(rng.uniform(-ABOVE_TURN_DEG, ABOVE_TURN_DEG))
+        limits = np.asarray(arm.world.arm_limits(), float)
+        if (moved < limits[:, 0]).any() or (moved > limits[:, 1]).any() or arm.hits(moved, cKDTree(np.vstack(scene.clouds))):
+            continue
+        late = dict(moment_of(recording, tick), joint_offset=(moved - orders).tolist())
+        return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, float(np.linalg.norm(there - blade(arm, orders)) * 1e3), f'straight above, jaws {opening}'
+    raise ValueError('no moment from which the hand can be carried above the piece')
+
+
 def stand(arm, recording, rng, near_goal=None, near_push=False, far=False, now=None, low=False, close_goals=False):
     """An episode at a random moment of the recording, perhaps with the hand shifted. Returns it with ``late`` and the shift in millimetres."""
     ticks, phases = recording.observation_ticks, recording['tick_phase']
@@ -513,6 +621,48 @@ def hanging(arm, recording, number, rng):
     return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, shift
 
 
+def ending(arm, recording, number, rng, up_mm=END_UP_MM):
+    """An episode with the piece in the hand at a height of ``up_mm`` above the table near the recording's goal, half of them carried up to 15 mm aside. As ``stand``; ``number`` spreads the heights evenly."""
+    ticks, phases, jaws = recording.observation_ticks, recording['tick_phase'], recording['joint_positions_rad'][:, 5]
+    piece, goal = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float)
+    cloud, poses = planner.surface_points(recording.pile.part_bytes[piece]), recording['body_poses_xyz_wxyz'][:, piece].astype(float)
+    height = np.array([(cloud @ planner.rotation(pose[3:])[2]).min() + pose[2] for pose in poses]) - planner.TABLE_Z
+    kept = np.isin(phases[np.minimum(ticks, len(phases) - 1)], ('transport', 'place')) & (jaws[:len(ticks)] < jaws[int(height.argmax())] + LET_GO / 4) & (np.linalg.norm(poses[:len(ticks), :2] - goal, axis=1) < END_NEAR)
+    wanted = up_mm[0] + (up_mm[1] - up_mm[0]) * evenly(number) / (2 * math.pi)
+    usable = ticks[kept & (np.abs(height[:len(ticks)] * 1e3 - wanted) < 3)]
+    if not len(usable):
+        raise ValueError('the piece is never held this high near its goal')
+    for _ in range(20):
+        tick, shift = int(rng.choice(usable)), rng.uniform(*END_SHIFT_MM) if rng.random() < .5 else 0.
+        late = moment_of(recording, tick)
+        if shift:
+            angle, joints = rng.uniform(0, 2 * math.pi), recording['requested_joint_targets_rad'][tick - 1]
+            moved = move_hand(arm, joints, np.array([math.cos(angle) * shift, math.sin(angle) * shift, 0.]) / 1e3)
+            if moved is None:
+                continue
+            late['joint_offset'] = [*(moved - joints[:5]).tolist(), 0.]
+        return PolicyTrial(arm, recording, None, late, dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)), late, shift
+    raise ValueError('the hand cannot be carried aside there')
+
+
+def end_goals(scene, piece, number, rng):
+    """Goals for a held piece in three lists: right below it, then a little off on one side, and farther off on the other (``END_OFF_MM``). All have the room that recordings leave at a goal; ``number`` spreads the directions evenly."""
+    centre, others = planner.box_centre(scene.clouds[piece])[:2], scene.others(piece)
+    reach = np.linalg.norm(scene.clouds[piece] - planner.box_centre(scene.clouds[piece]), axis=1).max()
+    tree = cKDTree(others[others[:, 2] < planner.TABLE_Z + .05][:, :2])
+    inside = continuation.walled_in(scene, centre)
+    first, lists = 2 * math.pi * (number * math.sqrt(2) % 1.), []  # Not ``evenly``, which spreads the heights: each height gets all directions.
+    for turn, spread, (near, far), count in ((0., math.pi, (0., END_RIGHT_MM), 2), (0., .5, END_OFF_MM[:2], 3), (math.pi, .5, END_OFF_MM[1:], 3)):
+        goals = []
+        for _ in range(12):
+            angle, off = first + turn + rng.uniform(-spread, spread), rng.uniform(near, far) / 1e3
+            goal = centre + off * np.array([math.cos(angle), math.sin(angle)])
+            if len(goals) < count and tree.query(goal)[0] > reach + .005 and continuation.walled_in(scene, goal) == inside:
+                goals.append(goal.tolist())
+        lists.append(goals)
+    return lists
+
+
 def hangs(arm, joints, bodies, recording, frames):
     """Which of these camera frames of an attempt show the held piece over its goal while the hand hardly moves, as ``--hanging`` wants them."""
     piece, goal, found = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float), []
@@ -528,6 +678,12 @@ def hangs(arm, joints, bodies, recording, frames):
         moved = np.linalg.norm(arm.site(joints[frame])[:3] - arm.site(joints[frame - 6])[:3]) * 1e3  # Over 0.2 s.
         found.append(bool(HANG_UP_MM[0] <= up <= HANG_UP_MM[1] and moved < 2. and np.linalg.norm(planner.box_centre(points)[:2] - goal) * 1e3 <= HANG_OFF_MM[1]))
     return found
+
+
+def neighbours(scene, piece, within):
+    """The other pieces that have a point ``within`` so many metres of ``piece``."""
+    tree = cKDTree(scene.clouds[piece])
+    return [i for i, cloud in enumerate(scene.clouds) if i != piece and tree.query(cloud, distance_upper_bound=within)[0].min() <= within]
 
 
 def goals_around(scene, piece, own, number, rng):
@@ -591,42 +747,56 @@ def recorded_state(args, arm, name, seed, rng):
         rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + start['hold_frames'])
         while len(trial.demo.recorder.requested) < rest:
             trial._tick(trial.demo.recorder.request)
-        if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
+        if not args.after_strokes and (trial.demo.recorder.touched_piece or arm_touches(trial.demo.world)):
             raise ValueError('touched a piece on the way')
     else:
         made = None
         if args.mid_stroke:
             trial, late, shift, made = stand_mid_stroke(arm, recording, seed, rng)
+        elif args.above:
+            trial, late, shift, made = stand_above(arm, recording, seed, rng, args.one_push)
+        elif args.before_push:
+            trial, late, shift = stand_before_push(arm, recording, rng, args.go_round)
         else:
-            trial, late, shift = lowered(arm, recording, seed, rng) if args.lowering else hanging(arm, recording, seed, rng) if args.hanging else stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now, args.low, args.close_goals)
+            trial, late, shift = lowered(arm, recording, seed, rng) if args.lowering else ending(arm, recording, seed, rng, args.up_mm) if args.endings else hanging(arm, recording, seed, rng) if args.hanging else stand(arm, recording, rng, args.near_goal, args.near_push, args.far, args.now, args.low, args.close_goals)
     still = 0
-    if args.hanging or (args.now or args.close_goals) and rng.random() < STILL or args.mid_stroke and ('stopped' in made or rng.random() < STILL):
+    if args.hanging or (args.now or args.close_goals or args.endings) and rng.random() < STILL or args.mid_stroke and ('stopped' in made or rng.random() < STILL):
         still = round(rng.uniform(*(HANG_S if args.hanging else STILL_S)) * 30)
         rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + still)
         while len(trial.demo.recorder.requested) < rest:
             trial._tick(trial.demo.recorder.request)
+    if args.above:
+        still = round(rng.uniform(*ABOVE_S) * 30)
+        rest = next_frame_tick(round(len(trial.demo.recorder.requested) * DT * 30) + still)
+        while len(trial.demo.recorder.requested) < rest:
+            trial._tick(trial.demo.recorder.request)
+        if trial.demo.recorder.touched_piece or arm_touches(trial.demo.world):
+            raise ValueError('touched a piece on the way')
     if args.now == 'close' and (recording.command['target_index'] in arm_touches(trial.demo.world) or not grasping.Continuation(trial, arm.site(trial.demo.world.joints())).surrounds()):
         raise ValueError('the hand is not in place')
     recorder, tick = trial.demo.recorder, len(trial.demo.recorder.requested)
     state = dict(id=f"{recording.doc['pile_id']}-{hashlib.sha256(f'{name} {tick} {late}'.encode()).hexdigest()[:10]}", recording=name, late=late, tick=tick, policy_from_tick=tick, shift_mm=shift,
                  seed=seed, weights=dict(name='recording'), source_state='recording')
     ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(late.get('joint_offset', np.zeros(6)))
-    if start or args.now:
+    if start and not args.after_strokes or args.now:
         ahead = np.repeat(recorder.request[None], 50, 0)
     if start:
-        state.update(id=f"rec-{recording.doc['recording_id']}-{start['name']}-{tick}", made=start['made'], moment='hovering')
+        state.update(id=f"rec-{recording.doc['recording_id']}-{start['name']}-{tick}", made=start['made'], **({} if args.after_strokes else dict(moment='hovering')), **(dict(asked_goal=start['goal']) if 'goal' in start else {}))
     if args.now:
         state.update(made=dict(close='in place', lower='over the goal', release='at the goal')[args.now] + (', still' if still else ''), still_s=still / 30, now=args.now)
     if args.mid_stroke:
         state.update(made=made + (', still' if still else ''), still_s=still / 30)
         if still:
             ahead = np.repeat(recorder.request[None], 50, 0)
+    if args.above:
+        state.update(made=made, still_s=still / 30)
+        ahead = np.repeat(recorder.request[None], 50, 0)
     if args.hanging:
         state.update(made='held still over its goal', still_s=still / 30)
         ahead = np.repeat(recorder.request[None], 50, 0)
     if args.lowering:
         state.update(made='on the way down')
-    if args.close_goals:
+    if args.close_goals or args.endings:
         state.update(made='held near its goal' + (', still' if still else ''), still_s=still / 30)
         if still:
             ahead = np.repeat(recorder.request[None], 50, 0)
@@ -671,8 +841,14 @@ def policy_states(args, arm, name, seed, rng):
         motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad')}
     with np.load(folder / 'decisions' / f'{attempt}.npz', allow_pickle=False) as file:
         taken = [(round(float(t) / DT), np.asarray(plan, float)) for t, plan in zip(file['time_s'], file['plan_rad'])]
-    trial = PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS))
-    first, chosen = len(trial.demo.recorder.requested), []
+    made, first, chosen = [], line['outcome']['late_start']['tick'], []
+
+    def replay():  # One episode for all decisions, repeated from the start only if it is needed.
+        if not made:
+            made.append(PolicyTrial(arm, recording, None, line['late'], dict(native_sha256=ENGINE_SHA256, settings=ENGINE_SETTINGS)))
+            if len(made[0].demo.recorder.requested) != first:
+                raise RuntimeError('the attempt began at another tick')
+        return made[0]
     hands = [arm.site(motion['tick_joint_positions_rad'][tick]) for tick, _ in taken]
     still = [np.linalg.norm(hands[min(k + 2, len(hands) - 1)][:3] - hands[k][:3]) < .008 for k in range(len(hands))]
     order = [k for pair in itertools.zip_longest(*([k for k in rng.permutation(len(taken)) if still[k] == wanted] for wanted in (True, False))) for k in pair if k is not None]
@@ -683,6 +859,20 @@ def policy_states(args, arm, name, seed, rng):
         used = {state.get('decision') for out in args.unlike or () for path in (out / 'states').glob(f'{folder.name}-{attempt}-*.json')
                 for state in json.loads(path.read_text())['states'] if any(row.get('saved') for row in state['rows'])}
         chosen, groups = [k for k in range(len(taken)) if shown[k] < len(down) and down[shown[k]] and k not in used], ()
+    elif args.at:
+        wrong = given_moments([tick * DT for tick, _ in taken], json.loads(args.at.read_text()).get(attempt, ()))
+        chosen, groups = list(wrong), ()
+    elif args.after_pick:
+        with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
+            shown = np.searchsorted(file['time_s'], np.array([tick for tick, _ in taken]) * DT - 1e-6)
+            wrong = dict(after_pick(arm, file['joint_positions_rad'], file['body_poses_xyz_wxyz'], recording, taken, shown, args.decisions))
+        chosen, groups = list(wrong), ()
+    elif args.before_push and line['command'] == 'push':
+        with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
+            shown = np.searchsorted(file['time_s'], np.array([tick for tick, _ in taken]) * DT - 1e-6)
+            course = arm, file['joint_positions_rad'], file['body_poses_xyz_wxyz'], recording, taken, shown, args.decisions
+            wrong = dict(stroke_moments(*course, used_decisions(args.unlike or (), name, seed), [mm / 1e3 for mm in args.left] if args.left else (TO_GO, math.inf), args.leaving) if args.after_strokes else push_moments(*course))
+        chosen, groups = list(wrong), ()
     elif args.hanging:
         with np.load(folder / 'motion' / f'{attempt}.npz', allow_pickle=False) as file:
             shown = np.searchsorted(file['time_s'], np.array([tick for tick, _ in taken]) * DT - 1e-6)
@@ -702,15 +892,192 @@ def policy_states(args, arm, name, seed, rng):
                 chosen.append(k)
     for k in sorted(chosen):
         tick, plan = taken[k]
-        if off := advance(trial, motion, tick):
-            raise RuntimeError(f'the attempt does not repeat: {off} rad at tick {tick}')
-        state = dict(id=f"{folder.name.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
-                     policy=dict(set=folder.name, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k))
-        yield recording, trial, state, plan, lambda again: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) == 0
+        trial = at_decision(folder, attempt, arm, tick, motion, replay)
+        played = folder.parent.name if folder.name == 'attempts' else folder.name  # Each round of play has its own ``attempts``.
+        state = dict(id=f"{played.removeprefix('attempts-')}-{attempt}-{k}", recording=line['trajectory'], late=line['late'], tick=tick, policy_from_tick=first, shift_mm=float(line.get('beside_mm') or 0), seed=seed, weights=line['weights'],
+                     policy=dict(set=played, attempt=attempt, decision=int(k), still=bool(still[k]), of=len(taken), success=line['success'], start=line['kind']), decision=int(k), begun_from=trial.begun_from)
+        if args.at:
+            state['made'] = f"{line['command']}: {wrong[k]}"
+        elif args.after_pick:
+            state['made'] = f'after the pick: {wrong[k]}'
+        elif args.before_push and line['command'] == 'push':
+            state['made'] = f'push: {wrong[k]}'
+        yield recording, trial, state, plan, lambda again, off=OTHER_BUILD if trial.begun_from.startswith('kept state') else 0.: advance(again, motion, min(tick + 100, len(motion['requested_joint_targets_rad']))) <= off
+
+
+def given_moments(times, wanted):
+    """``{decision: what}`` for the moments ``[[seconds, what], ...]``: of each the last decision taken by then, so that what follows can still be done otherwise. The first word on a decision stays."""
+    found = {}
+    for second, what in wanted:
+        before = [k for k, time in enumerate(times) if time <= second + 1e-6]
+        if before:
+            found.setdefault(before[-1], what)
+    return dict(sorted(found.items()))
+
+
+def after_pick(arm, joints, bodies, recording, taken, shown, most):
+    """What went wrong after a place attempt had lifted its piece, as ``[(decision, what)]``: at most ``most`` decisions, a second or more apart.
+
+    ``held`` in the hand but not where it should be; ``not let go`` at its goal with the jaws still shut; ``let go beside`` its goal; ``lost`` on the way, the jaws still shut or the
+    piece still far off. ``about to let go beside``: still in the hand, but the plan opens the jaws where the piece would lie beside its goal.
+    That kind comes first, twice where there are four moments or more; then one of each other kind, soon after it began for the last two; then more of ``held``, the nearest to the goal first.
+    """
+    piece, goal = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float)
+    cloud, poses = planner.surface_points(recording.pile.part_bytes[piece]), bodies[:, piece].astype(float)
+    points = [cloud @ planner.rotation(pose[3:]).T + pose[:3] for pose in poses]
+    up = np.array([some[:, 2].min() for some in points]) - planner.TABLE_Z
+    off = np.array([np.linalg.norm(planner.box_centre(some)[:2] - goal) for some in points])
+    sites = [arm.site(q) for q in joints]
+    near = np.array([np.linalg.norm(some - site[:3], axis=1).min() for some, site in zip(points, sites)])  # Between the jaws, not tipped up by them.
+    rises = np.flatnonzero((up - up[0] > PICKED) & (near < CAUGHT))
+    if not len(rises):
+        return []
+    picked, shut = int(rises[0]), joints[int(rises[0]), 5]
+    out_of_hand = (near > OUT_OF_HAND) | (joints[:, 5] > shut + LET_GO)  # A held piece may shift; it is out of the hand when it is no longer at the jaws, or they have opened.
+    gone = np.flatnonzero(out_of_hand & (np.arange(len(near)) > picked))
+    lost = int(gone[0]) if len(gone) else len(near)
+    chosen, soon = {name: [] for name in ('not let go', 'let go beside', 'lost', 'held')}, []
+
+    def lets_go_off(k, frame):
+        """Metres from the goal at which the plan opens the jaws, if the piece stays in the hand as it is until then; 0 if they stay shut.
+
+        From where the arm really stands: its orders are some millimetres off that.
+        """
+        opens = np.flatnonzero(taken[k][1][:, 5] > joints[frame, 5] + LET_GO)
+        if not len(opens):
+            return 0.
+        now, then = sites[frame], arm.site(taken[k][1][opens[0]])
+        middle = then[:3] + planner.rotation(then[3:]) @ planner.rotation(now[3:]).T @ (planner.box_centre(points[frame]) - now[:3])
+        return float(np.linalg.norm(middle[:2] - goal))
+    for k, frame in enumerate(shown):
+        if frame <= picked or frame >= len(near):
+            continue
+        if frame < lost:
+            if joints[frame, 5] < shut + LET_GO / 2 and lost - frame <= LAST_S * 30 and lets_go_off(k, frame) > OPENS_OFF:
+                soon.append(k)
+            if joints[frame, 5] < shut + LET_GO / 2:
+                chosen['not let go' if off[frame] <= .008 and up[frame] < SET_DOWN / 2 else 'held'].append(k)
+        elif frame > lost + 9 and off[frame] > .010 and out_of_hand[frame]:  # 0.3 s later, and not caught again.
+            chosen['let go beside' if joints[lost, 5] > shut + LET_GO and off[lost] < NEAR_GOAL else 'lost'].append(k)
+    carried = list(chosen['held'])
+    chosen['held'].sort(key=lambda k: off[shown[k]] + up[shown[k]])
+    if len(carried) > 2:  # Then one from the middle of the carrying: the nearest ones often lie side by side at the very end.
+        chosen['held'].insert(1, carried[len(carried) // 2])
+    found = []
+
+    def apart(k, name):
+        """A second or more from the others, and once the piece is out of the hand not again while it lies where it lay: that would be the same situation."""
+        lies = lambda j: poses[shown[j], :3]
+        return all(abs(taken[k][0] - taken[j][0]) * DT >= 1. and not (name in OUT and other in OUT and np.linalg.norm(lies(k) - lies(j)) < MOVED) for j, other in found)
+    for k in soon:  # From the first on, so that a second one fits in.
+        if len(found) < (2 if most > 3 else 1) and apart(k, 'about to let go beside'):
+            found.append((k, 'about to let go beside'))
+    for name in chosen:
+        if (first := next((k for k in chosen[name] if apart(k, name)), None)) is not None:
+            found.append((first, name))
+    for name in ('held', 'lost', 'let go beside', 'not let go'):
+        for k in chosen[name]:
+            if len(found) < most and apart(k, name):
+                found.append((k, name))
+    return sorted(found[:most])
+
+
+def blade(arm, q):
+    """The middle of the closed jaws, which belongs behind a piece to be pushed."""
+    site = arm.site(q)
+    return site[:3] + planner.rotation(site[3:]) @ planner.JAW_FACE
+
+
+def off_course(hand, middle, goal):
+    """Radians between the way hand to piece and the way piece to goal: 0 right behind the piece, pi on the side of the goal."""
+    to, way = np.subtract(middle[:2], hand[:2]), np.subtract(goal, middle[:2])
+    return math.acos(float(np.clip(to @ way / max(np.linalg.norm(to) * np.linalg.norm(way), 1e-9), -1, 1)))
+
+
+def push_moments(arm, joints, bodies, recording, taken, shown, most):
+    """Where a failed push should have gone on otherwise, as ``[(decision, what)]``: at most ``most`` decisions, a second or more apart.
+
+    ``before a wrong touch``: some seconds before the hand first meets the piece, which it then does from the wrong side or in front of its back edge; of a hand that never gets there, before it is nearest.
+    ``hesitates``: right behind the piece, but the plan hardly goes on. ``wrong side``: beside or in front of the piece after a first touch. ``other``: any decision, where there are too few of these.
+    """
+    piece, goal = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float)
+    cloud, poses = planner.surface_points(recording.pile.part_bytes[piece]), bodies[:, piece].astype(float)
+    points = [cloud @ planner.rotation(pose[3:]).T + pose[:3] for pose in poses]
+    hands = np.array([blade(arm, q) for q in joints])
+    gaps = np.array([np.linalg.norm(some - hand, axis=1).min() for some, hand in zip(points, hands)])
+    middles = np.array([planner.box_centre(some)[:2] for some in points])
+    begun = int(shown[0])
+    met = np.flatnonzero(gaps[begun:] < MEETS)
+    touch = begun + int(met[0] if len(met) else gaps[begun:].argmin())
+    way = (goal - middles[touch]) / max(np.linalg.norm(goal - middles[touch]), 1e-9)
+    back = float((middles[touch] - points[touch][:, :2]).dot(way).max())  # From the middle to the back edge.
+    wrong = not len(met) or off_course(hands[touch], middles[touch], goal) > BEHIND or (middles[touch] - hands[touch, :2]) @ way < back
+    kinds = {name: [] for name in ('before a wrong touch', 'hesitates', 'wrong side', 'other')}
+    for k, frame in enumerate(shown):
+        if frame >= len(gaps) or np.linalg.norm(goal - middles[frame]) < TO_GO:
+            continue
+        early, course, before = taken[k][0], off_course(hands[frame], middles[frame], goal), (touch - frame) / 30
+        if frame < touch:
+            if wrong and SOON_S[0] <= before <= SOON_S[1]:
+                kinds['before a wrong touch'].append((abs(before - SOON_S[2]), k))
+        elif gaps[frame] < AT_PIECE and course <= BEHIND:
+            ahead = (goal - middles[frame]) / np.linalg.norm(goal - middles[frame])
+            if (blade(arm, taken[k][1][-1]) - blade(arm, taken[k][1][0]))[:2] @ ahead < HARDLY:
+                kinds['hesitates'].append((early, k))
+        elif gaps[frame] < NEAR and course > BEHIND:
+            kinds['wrong side'].append((early, k))
+        if before <= SOON_S[1]:  # Spread over the whole attempt, not one after the other.
+            kinds['other'].append((k * .618034 % 1, k))
+    found = []
+
+    def take(name, number):
+        for _, k in sorted(kinds[name]):
+            here = np.r_[hands[shown[k]], middles[shown[k]]]
+            if number and len(found) < most and all(abs(taken[k][0] - taken[j][0]) * DT >= 1. and (name == 'before a wrong touch' or np.linalg.norm(here - np.r_[hands[shown[j]], middles[shown[j]]]) > .008) for j, _ in found):
+                found.append((k, name))
+                number -= 1
+    for name, number in (('before a wrong touch', 2), ('hesitates', 2 if most > 3 else 1), ('wrong side', 1), ('wrong side', 1), ('before a wrong touch', 1), ('hesitates', 1), ('other', most)):
+        take(name, number)
+    return sorted(found)
+
+
+def stroke_moments(arm, joints, bodies, recording, taken, shown, most, used=(), left=(TO_GO, math.inf), leaving=False):
+    """The strokes of a failed push, as ``[(decision, what)]``: at most ``most`` decisions, none of ``used`` nor one where hand and piece are as there.
+
+    Only where the piece has between ``left[0]`` and ``left[1]`` metres to go.
+
+    ``after a stroke``: the first decision once the piece has come to rest again, short of its goal or beside its way. ``at the piece``: the last one before it begins to move, the hand
+    at most ``AT_ONCE`` away. A stroke moves the piece by ``STROKE`` or more; pauses under half a second belong to it. With ``leaving``, instead of ``at the piece``, the first decisions after the stroke
+    at which the hand has gone ``LEAVES`` from the piece, as if it were done: ``leaves its piece`` and ``gone from its piece``.
+    """
+    piece, goal = recording.command['target_index'], np.asarray(recording.command['goal_xy'], float)
+    cloud, poses = planner.surface_points(recording.pile.part_bytes[piece]), bodies[:, piece].astype(float)
+    points = [cloud @ planner.rotation(pose[3:]).T + pose[:3] for pose in poses]
+    hands, middles = np.array([blade(arm, q) for q in joints]), np.array([planner.box_centre(some)[:2] for some in points])
+    gaps = np.array([np.linalg.norm(some - hand, axis=1).min() for some, hand in zip(points, hands)])
+    goes = np.flatnonzero(np.linalg.norm(middles[6:] - middles[:-6], axis=1) > .001) + 3  # Over 5 mm/s, in the middle of a fifth of a second.
+    goes = goes[goes > shown[0]]
+    strokes = [run for run in np.split(goes, np.flatnonzero(np.diff(goes) > 15) + 1) if len(run) and np.linalg.norm(middles[min(run[-1] + 3, len(middles) - 1)] - middles[max(run[0] - 3, 0)]) >= STROKE]
+    after, at, leaves, gone = [], [], [], []
+    for number, run in enumerate(strokes):
+        rest = [k for k, frame in enumerate(shown) if run[-1] + 3 <= frame < (strokes[number + 1][0] - 3 if number + 1 < len(strokes) else len(gaps))]
+        before = [k for k, frame in enumerate(shown) if (strokes[number - 1][-1] + 3 if number else 0) <= frame < run[0] - 3 and gaps[frame] < AT_ONCE]
+        after += rest[:1]
+        at += before[-1:]
+        leaves += [k for k in rest if LEAVES[0] <= gaps[shown[k]] < LEAVES[1]][:1]
+        gone += [k for k in rest if gaps[shown[k]] >= LEAVES[1]][:1]
+    here, found = lambda k: np.r_[hands[shown[k]], middles[shown[k]]], []
+    kinds = {'after a stroke': after, 'leaves its piece': leaves, 'gone from its piece': gone} if leaving else {'after a stroke': after, 'at the piece': at}
+    for k, name in [pair for pairs in itertools.zip_longest(*([(k, name) for k in some] for name, some in kinds.items())) for pair in pairs if pair]:
+        if len(found) < most and left[0] <= np.linalg.norm(goal - middles[shown[k]]) < left[1] and all(k != j and np.linalg.norm(here(k) - here(j)) > .005 for j in [*used, *(j for j, _ in found)] if shown[j] < len(gaps)):
+            found.append((k, name))
+    return sorted(found)
 
 
 def asked_again(args, row):
     """Whether ``--remake`` gives this old answer again."""
+    if args.grasp_too:
+        return bool(row.get('saved')) and row['command'] == 'push'
     if args.only:
         return bool(row.get('saved')) and Path(row['saved']).name in args.only.read_text().split()
     return bool(row.get('saved')) and (row['kind'] not in UNCHANGED or row['kind'] in args.again)
@@ -742,12 +1109,18 @@ def kept_states(args, arm, name, seed, rng):
         if 'first_targets' in old or 'now' in old or old.get('moment') == 'hovering' or old.get('still_s'):  # As when the state was made: the other hand held its order.
             ahead = np.repeat(request[None], 50, 0)
         elif 'policy' in old:
-            with np.load(args.data.parent / old['policy']['set'] / 'decisions' / f"{old['policy']['attempt']}.npz", allow_pickle=False) as file:
+            plans = f"{old['policy']['set']}/decisions/{old['policy']['attempt']}.npz"
+            plans = next((place for place in (args.data.parent / plans, args.data.parent / 'results/attempt-plans' / plans) if place.exists()), args.data.parent / plans)  # Of deleted attempts only the plans are kept.
+            with np.load(plans, allow_pickle=False) as file:
                 ahead = np.asarray(file['plan_rad'][old['policy']['decision']], float)
         else:
             ahead = at_frames(recording['requested_joint_targets_rad'], tick, 50) + np.asarray(old['late'].get('joint_offset', np.zeros(6)))
         state = {key: value for key, value in old.items() if key not in ('rows', 'own', 'pressed', 'lifted', 'touches', 'hand', 'joints')}
         state['asked'] = [(Path(row['saved']).name, (row['command'], row['target'], row['goal'], row['differs'])) for row in rows]
+        if args.grasp_too:  # Not the old answers but one more, and only where several goals make the command and not the picture tell.
+            if len(rows) < 2 or len({row['target'] for row in rows}) > 1:
+                continue
+            state.update(asked=[(None, ('grasp', rows[0]['target'], None, 'other command'))], answered=len(old['rows']))
 
         def repeats(again, trial=trial):
             for _ in range(100):
@@ -815,7 +1188,8 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     """Go on from where ``trial`` stands in every way. ``ahead`` is what the other hand meant to do next."""
     demo, recorder = trial.demo, trial.demo.recorder
     command, tick = recording.command, state['tick']
-    own = command['phrase'], command['target_index'], None if command['goal_xy'] is None else [float(v) for v in command['goal_xy']]
+    goal = state.get('asked_goal', command['goal_xy'])  # A start of ``--starts`` may set its own: then the piece was to go there from the beginning.
+    own = command['phrase'], command['target_index'], None if goal is None else [float(v) for v in goal]
     pressed = both_jaws_press(recorder) and grips(recorder)
     lifted = pressed and bool(recorder.carriers()[1] < .1)
     moment, slot = Moment(trial), Slot()
@@ -828,14 +1202,27 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     pixels = planner.WristViewAside(arm, scene).seen(joints, scene.poses)
     state.update(own=own, pressed=pressed, lifted=lifted, touches=touched, hand=hand.tolist(), joints=joints.tolist(), rows=[])
     if 'asked' in state:
-        for state['replaces'], choice in state.pop('asked'):
-            state['rows'].append(dict(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice), replaces=state['replaces']))
-        del state['replaces']
+        before = state.pop('answered', 0)  # Of other answers that this state has already.
+        for replaces, choice in state.pop('asked'):
+            replaced = {} if replaces is None else dict(replaces=replaces)
+            state.update(replaced)
+            state['rows'].append(dict(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, before + len(state['rows']), *choice), **replaced))
+        state.pop('replaces', None)
         return state
     listed = [(1, [(*own, 'own')])] if args.own_only else variants(own, scene, pixels, directions(arm.site(joints, 'wrist_cam'), [scene.centre(i) for i in range(len(pixels))]), pressed or lifted, args.commands, rng, state.get('first_targets', ()), 0 if state.get('from_rest') else LEAST_PIXELS)  # From rest the wrist camera sees hardly any piece, in recordings too.
+    if args.above:  # Only what is asked for tells whether to go down onto the piece, or down on one side of it or the other.
+        goals = opposite_pushes(scene, own[1], rng, args.one_push)
+        for number, choice in enumerate([('grasp', own[1], None, 'other command')] + [('push', own[1], goal, 'opposite goal') for goal in goals] if goals else []):
+            state['rows'].append(answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, number, *choice))
+            if not state['rows'][-1].get('saved') and not (args.one_push and choice[0] == 'push' and 'too slow' not in str(state['rows'][-1].get('why'))):  # One push is enough: after a failed one the other is tried.
+                break
+        return state
     if args.lowering:
         number = int(hashlib.sha256(state['id'].encode()).hexdigest()[:6], 16)
         listed = [(3, [('place', own[1], goal, differs) for goal, differs in goals_around(scene, own[1], own[2], number, rng)])] if lifted else []
+    elif args.endings:
+        listed = [(1, [('place', own[1], goal, 'right below' if not side else 'close goal') for goal in goals]) for side, goals in enumerate(end_goals(scene, own[1], state['seed'], rng))] if lifted else []
+        listed = listed if listed and all(goals for _, goals in listed) else []  # Only states with room below the piece and on both sides, so that each gives all three.
     elif args.after_stroke:
         listed = [(1, [(*own, 'own')]), (1, [('push', own[1], there, 'close goal') for there in goals_ahead(recording, scene, own[1], tick, rng)])]
     elif args.beside_goal:
@@ -852,14 +1239,24 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     if args.around:
         listed = []
         pieces = [i for i in planner.target_order(scene.clouds, 'push', rng) if WITHIN[0] < np.hypot(*scene.centre(i)[:2]) < WITHIN[1] and not planner.covered(scene, i)]
-        if args.far:  # On its way: any piece that it is not down beside yet, the recording's own first. From rest the wrist camera sees hardly any, in recordings too.
+        if args.before_push:  # Only the recording's own piece, which the hand is about to come down at.
+            gap = float(np.linalg.norm(scene.clouds[own[1]] - blade(arm, joints), axis=1).min())
+            beside = not set(touched) - {own[1]} if args.after_strokes else not touched and CLOSE_BY[0] <= gap <= CLOSE_BY[1]  # Right after a stroke the hand still lies at its piece.
+            pieces = [i for i in pieces if i == own[1]] if beside and not pressed else []
+            for piece in pieces:
+                goals = several_goals(scene, piece, blade(arm, joints), own[2] if own[0] == 'push' else None, rng, args.go_round)
+                listed = [(len(goals), [('push', piece, goal, 'own' if goal == own[2] else 'opposite goal') for goal in goals])] if goals else []
+            pieces = []
+        elif args.far:  # On its way: any piece that it is not down beside yet, the recording's own first. From rest the wrist camera sees hardly any, in recordings too.
             unseen = pixels[own[1]] < LEAST_PIXELS
             pieces = sorted((i for i in pieces if (unseen or pixels[i] >= LEAST_PIXELS or i == own[1]) and not grasping.low_beside(hand, scene.clouds[i])), key=lambda i: i != own[1])
+            if args.crowded:
+                pieces = [i for i in pieces if neighbours(scene, i, args.crowded / 1e3) or len(neighbours(scene, i, args.crowded / 500)) > 1]
         else:  # Down beside a piece, which is the wrong side for at least one of the goals.
             pieces = [] if touched or pressed else [i for i in pieces if grasping.low_beside(hand, scene.clouds[i]) or np.linalg.norm(scene.centre(i)[:2] - hand[:2]) < BESIDE and hand[2] - planner.TABLE_Z < BESIDE_UP]
             pieces.sort(key=lambda i: np.linalg.norm(scene.centre(i)[:2] - hand[:2]))
         for piece in pieces:
-            if goals := continuation.pushes_around(scene, piece, rng):
+            if goals := continuation.pushes_around(scene, piece, rng, math.radians(60 if args.crowded else 110), behind=FINGER if args.crowded else 0.):  # A crowded piece hardly ever has room on opposite sides.
                 listed = [(3, [('push', piece, goal, 'opposite goal') for goal in goals])]
                 break
     room, began = args.answers, time.time()
@@ -867,9 +1264,11 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
         for choice in choices:
             if args.far and (touched or grasping.low_beside(hand, scene.clouds[choice[1]])):
                 continue
-            if wanted and room and time.time() - began < STATE_S:
+            if wanted and room and time.time() - began < STATE_S * args.patience:
                 row = answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, len(state['rows']), *choice)
                 state['rows'].append(row)
+                if args.before_push and args.around and 'too slow' in str(row.get('why')):
+                    return state  # A pile whose physics is too slow for one goal is so for the others.
                 wanted -= bool(row.get('saved'))
                 room -= bool(row.get('saved')) or choice[3] == 'own'  # The recording's own command takes its place even if it fails.
     return state
@@ -883,20 +1282,20 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     stage = 'holding' if lifted else 'gripped' if pressed else 'touching' if target in touched else 'touching others' if touched else 'near' if gap < NEAR else 'on the way'
     row = dict(variant=number, command=phrase, target=target, goal=goal, differs=differs, stage=stage, moment=state.get('moment') or ('early' if stage == 'on the way' else 'late'), target_pixels=int(pixels[target]),
                reach_m=float(np.hypot(*centre[:2])), azimuth_rad=math.atan2(centre[1], centre[0]), tries=[])
-    if args.close_goals or args.lowering:
+    if args.close_goals or args.lowering or args.endings:
         row['from_goal_mm'] = from_goal(scene.clouds[target], goal)
     toward, going = aim(arm, ahead) if differs == 'own' and phrase in ('grasp', 'place') else None, None
-    demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase]
+    demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase] * args.patience
     try:
         ends = rest_of_recording(lambda: continuation.start_command(begin_at(), phrase, target, goal, True), recording, state['tick']) if state.get('made') == 'moving' or state.get('made') == 'after a stroke' and differs == 'own' else None
-        for report, going in ends or continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted,
+        for report, going in ends or continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted, over_first=args.over_first,
                                                  closing=mine and state.get('made') not in ('missed', 'dropped') and (state.get('now') == 'close' or shut(ahead[:16]) is not None), toward=toward):
             row['tries'].append(report)
-            if time.time() - began > ANSWER_S[phrase]:
+            if time.time() - began > ANSWER_S[phrase] * args.patience:
                 break
     except demo_recorder.Failed as error:  # Even taking the order back can jam.
         row['tries'].append(dict(success=False, kind=None, why=str(error)))
-    demo_recorder.ATTEMPT_LIMIT = PATIENT_S
+    demo_recorder.ATTEMPT_LIMIT = PATIENT_S * args.patience
     last = row['tries'][-1] if row['tries'] else dict(success=False, no_plan=True, why='no plan: nothing to try', kind=None)
     row.update(success=last['success'], kind=last['kind'], why=last['why'], seconds=time.time() - began)
     if row['success']:
@@ -907,13 +1306,24 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
         rise = max(row['tries'][-1].get(key) or 0. for key in ('back_up_mm', 'bend_mm')) / 1e3 if row['kind'] in ('back up', 'small move') else 0.
         row['left_out'] = ('the order was too far ahead of the hand' if row['order_ahead'] > 1 else 'the answer changes too abruptly' if row['spreads'] > MOST_SPREADS
                            else 'rises too far' if rise > MOST_RISE else 'does not close at once' if state.get('now') == 'close' and row['kind'] != 'carry on'
-                           else f'stops above the goal first: {going.not_steered}' if (args.lowering or args.hanging) and getattr(going, 'not_steered', 'not carried') else None)
+                           else f'stops above the goal first: {going.not_steered}' if (args.lowering or args.hanging or args.endings and differs == 'right below' and row['kind'] != 'let go') and getattr(going, 'not_steered', 'not carried')
+                           else 'ends too far off its goal' if args.endings and last['goal_error_mm'] > END_ERROR_MM else 'let go and grasped again' if args.endings and row['kind'] not in ('carry', 'let go') else None)
         row['saved'] = None if row['left_out'] else keep(args, recording, going, row, state)
     return row
 
 
 def state_file(args, name, seed):
     return args.out / 'states' / f"{'-'.join(name.split('/')[-2:])}-{seed}.json"
+
+
+def begun_states(path):
+    """The finished states of a job that was cut off in the middle, None if it is not begun or done."""
+    result = json.loads(path.read_text()) if path.exists() else {}
+    return result['states'] if result.get('part') else None
+
+
+def is_done(path):
+    return path.exists() and begun_states(path) is None
 
 
 def tell(sender, function, job):
@@ -928,7 +1338,7 @@ def in_own_process(job, function=None, times=2):
     """
     args, name, seed = job
     path, codes = state_file(args, name, seed), []
-    if path.exists():
+    if is_done(path):
         return name, 'done before'
     context = multiprocessing.get_context('spawn')
     while len(codes) < times:
@@ -958,20 +1368,108 @@ def write_result(path, result):
 def work(job):
     args, name, seed = job
     path = state_file(args, name, seed)
-    began, states, words = time.time(), [], ''
+    began, states, words = time.time(), begun_states(path) or [], ''
+    finished = {state['id'] for state in states}  # The same states are found again, as ``seed`` draws them.
+    most = getattr(args, 'this_time', None)
     try:
-        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S
+        demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = PATIENT_S * args.patience
         demo_recorder.engine(wheels=args.data / 'engine')
         arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(seed)
+        arm.slanted = True  # Goals far out are beyond an upright hand.
         for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
+            if finished and found[2]['id'] in finished:
+                continue
+            if most and len(states) - len(finished) >= most:
+                return name, words + 'more later'  # What is done is written, as a part.
             states.append(explore(args, arm, *found, rng))
             words += ' '.join(f"{row['command']}:{row['kind'] if row['success'] else '-' if row['tries'] and not row['tries'][-1].get('no_plan') else 'x'}" for row in states[-1]['rows']) + ' | '
+            if args.live:  # A round may be cut off at any time: what is done counts.
+                write_result(path, dict(states=states, part=True, validation=args.validation, seconds=time.time() - began))
         result = dict(states=states)
     except Exception as error:
         result = dict(states=states, name=name, seed=seed, error=f'{type(error).__name__}: {error}', trace=traceback.format_exc()[-1500:])
         words += result['error']
     write_result(path, dict(result, validation=args.validation, seconds=time.time() - began))
     return name, words
+
+
+def arriving(args):
+    """Jobs for the attempts of a folder while it still grows, until the file ``--live`` is there and no attempt is left. An attempt is taken once its motion and decisions can be read."""
+    given = set()
+    while True:
+        closed, left = args.live.exists(), 0
+        path = args.attempts / 'attempts.jsonl'
+        for text in path.read_text().split('\n')[:-1] if path.exists() else ():  # The last line may still be on its way.
+            if not text.strip():
+                continue
+            line = json.loads(text)
+            name = f"{args.attempts}/{line['attempt']}"
+            if name in given or not line['motion'] or line['command'] not in args.from_commands or (args.near_goal or args.after_pick) and line['command'] != 'place' or (args.near_goal or args.after_pick or args.failed_only) and line['success']:
+                continue
+            try:
+                for kind in ('motion', 'decisions'):
+                    with np.load(args.attempts / kind / f"{line['attempt']}.npz", allow_pickle=False) as file:
+                        file['time_s']
+            except Exception:
+                left += 1
+                continue
+            given.add(name)
+            yield args, name, args.seed
+        if closed:
+            if left:
+                print(left, 'attempts whose files cannot be read', flush=True)
+            return
+        time.sleep(5)
+
+
+def each_once_first(jobs, processes, allowed, run=in_own_process):
+    """Work on live ``jobs`` so that every attempt gets one state answered before any gets its second. Yields what ``run`` returns.
+
+    ``allowed`` says how many may be worked on right now. A job that ends as a part comes back behind all fresh ones and is then finished.
+    """
+    waiting, results, lock, state = [], queue.Queue(), threading.Lock(), dict(busy=0, more=True)
+
+    def feed():
+        try:
+            for number, (args, name, seed) in enumerate(jobs):
+                with lock:
+                    heapq.heappush(waiting, (0, number, (argparse.Namespace(**{**vars(args), 'this_time': 1}), name, seed)))
+        except Exception as error:
+            results.put(error)
+        finally:
+            state['more'] = False
+
+    def serve():
+        while True:
+            with lock:
+                over = not state['more'] and not waiting and not state['busy']
+                turn, number, job = heapq.heappop(waiting) if waiting and state['busy'] < allowed() else (None, None, None)
+                state['busy'] += job is not None
+            if over:
+                return results.put(None)
+            if job is None:
+                time.sleep(.5)
+                continue
+            try:
+                result = run(job)
+            except Exception as error:
+                result = error
+            with lock:
+                state['busy'] -= 1
+                if turn == 0 and begun_states(state_file(*job)) is not None:
+                    heapq.heappush(waiting, (1, number, (argparse.Namespace(**{**vars(job[0]), 'this_time': None}), *job[1:])))
+            results.put(result)
+    for target in [feed] + [serve] * processes:
+        threading.Thread(target=target, daemon=True).start()
+    ended = 0
+    while ended < processes:
+        result = results.get()
+        if isinstance(result, Exception):
+            raise result
+        if result is None:
+            ended += 1
+        else:
+            yield result
 
 
 def main():
@@ -981,18 +1479,22 @@ def main():
     parser.add_argument('--states', type=int, default=100)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--patience', type=float, default=1., help='all limits in seconds times this: 3 for processes at nice 10 to 19, which the Mac runs at a third of the speed')
     parser.add_argument('--limit', type=Path, help='a file with the number of states to work on at once, up to --processes; read again before every state')
     parser.add_argument('--commands', nargs='+', choices=COMMANDS, default=list(COMMANDS))
     parser.add_argument('--from-commands', nargs='+', choices=COMMANDS, default=list(COMMANDS), help='recordings to take states from')
+    parser.add_argument('--over-first', action='store_true', help='pushes go to their next stroke over the piece where they can, and along the table only if that fails')
     parser.add_argument('--own-only', action='store_true', help='only go on with the recording\'s own command')
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
-    parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made')
+    parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made; with --after-strokes the hand may still touch the piece and goes on as recorded')
     parser.add_argument('--early', type=Path, help='a JSON list of early states that others have grasped from (id, pile, recording, late, decision_tick, folder, grasp_targets, from_rest): start there, and ask for their pieces first')
     parser.add_argument('--decisions', type=int, default=4, help='with --attempts: the most from one failed attempt')
+    parser.add_argument('--at', type=Path, help='with --attempts: a JSON file {attempt: [[seconds, what went wrong], ...]} in the attempt\'s own time. Takes the last decision by each of these moments, and only the attempts it names')
     parser.add_argument('--near-goal', type=float, help='only places, from when the piece is this close to its goal in millimetres. With --attempts failed ones: two thirds held up, one third set down and let go. Otherwise recordings, held up and the hand shifted')
     parser.add_argument('--close-goals', action='store_true', help='with --near-goal and recordings: ask only for goals right below the held piece and 5 to 30 mm away on all sides')
     parser.add_argument('--places-of', type=Path, nargs='+', help='with --close-goals and --validation: evaluation sets like OUT; take the states from their places, on piles that have no place among the recordings')
     parser.add_argument('--mid-stroke', action='store_true', help='pushes from the middle of a recorded stroke, the hand carried past the middle of the piece, to one side of it, or too high')
+    parser.add_argument('--recordings', type=Path, help='a file with the only recordings (pile/trajectory) to take states from')
     parser.add_argument('--not-piles', type=Path, help='a file with piles to take no recordings from')
     parser.add_argument('--near-push', action='store_true', help='states of push recordings during a stroke or shortly before one')
     parser.add_argument('--far', action='store_true', help='states of recordings before anything is grasped or pushed, and only pieces the hand is not low beside: these ways go to rest above the piece, as recordings do')
@@ -1011,6 +1513,22 @@ def main():
     parser.add_argument('--after-stroke', action='store_true', help='recorded pushes right after their last stroke, the piece at its goal: asked for that goal, where the recording itself ends, and for one farther ahead')
     parser.add_argument('--empty', action='store_true', help='pairs of states from one moment of a recorded place shortly after the jaws have closed: once they are shut on nothing, because they closed beside the piece or lost it on the way, once they hold it')
     parser.add_argument('--beside-goal', action='store_true', help='with --now release: the piece rests at its goal, and is asked for there and for a goal 10 to 30 mm away')
+    parser.add_argument('--endings', action='store_true', help='places with the piece in the hand 5 to 50 mm up: one goal right below it and one 5 to 35 mm away on each of two opposite sides; kept only if it ends within 4 mm')
+    parser.add_argument('--up-mm', type=float, nargs=2, default=END_UP_MM, help='with --endings: lowest and highest that the piece is held')
+    parser.add_argument('--after-pick', action='store_true', help='with --attempts: failed places, from what went wrong after the piece had been lifted, at most 3 decisions of each')
+    parser.add_argument('--before-push', action='store_true', help='with --attempts: failed pushes, from some seconds before the hand first meets the piece at a wrong place, from where it hesitates behind the piece, and from its wrong side. '
+                        'With recordings and --around: pushes shortly before the first touch, the hand carried aside. With --around the piece is asked for in up to four clearly different directions, one of which suits the hand')
+    parser.add_argument('--after-strokes', action='store_true', help='with --before-push and --attempts: instead right after every stroke that left the piece short of its goal, and right before one; none that the sets --unlike have')
+    parser.add_argument('--left', type=float, nargs=2, metavar=('MM', 'MM'), help='with --after-strokes and --attempts: only where the piece has so many millimetres to go, from .. to; otherwise 15 or more. A push must move its piece by 10')
+    parser.add_argument('--leaving', action='store_true', help='with --after-strokes and --attempts: right after a stroke, once the hand leaves the piece, and once it is gone from it, as if the push were done; instead of right before a stroke')
+    parser.add_argument('--go-round', type=float, default=0., help='with --before-push and --around: one goal lies at least so many degrees off the direction that suits the hand')
+    parser.add_argument('--crowded', type=float, default=0., metavar='MM', help='with --around and --far: only pieces with another one this close, or two within twice that')
+    parser.add_argument('--above', action='store_true', help='the hand stands still straight above a piece: it is asked to grasp it and to push it to two opposite sides')
+    parser.add_argument('--one-push', action='store_true', help='with --above: also pieces with room for a push to one side only')
+    parser.add_argument('--grasp-too', action='store_true', help='with --remake: from every state with two pushes or more also a grasp of the same piece, and nothing else')
+    parser.add_argument('--each-once-first', action='store_true', help='with --live: one state of every attempt before the second of any')
+    parser.add_argument('--live', type=Path, help='with --attempts: take attempts as they are written, until this file is there')
+    parser.add_argument('--failed-only', action='store_true', help='with --live: nothing from attempts that succeeded')
     parser.add_argument('--whole', type=Path, help='a file with recordings (pile/trajectory): do their own tasks again from the very start; needs --own-only')
     parser.add_argument('--answers', type=int, default=4, help='the most to save from one state')
     parser.add_argument('--validation', action='store_true', help='states on validation piles, marked "evaluation only"; give it an OUT of its own')
@@ -1036,7 +1554,15 @@ def main():
         parser.error('--now needs --from-commands place --commands place, and recordings')
     if args.low and (args.far or args.now or args.near_goal or args.near_push or args.attempts or args.starts or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--low needs --from-commands place --commands place, and recordings')
-    if bool(args.unlike) != bool(args.near_goal and args.attempts) and not args.lowering:
+    if args.at and not (args.attempts and args.own_only and (args.before_push or args.after_pick) and not args.after_strokes):
+        parser.error('--at needs --attempts, --own-only and either --before-push or --after-pick, without --after-strokes')
+    if args.left and not (args.after_strokes and args.attempts and 8 < args.left[0] < args.left[1]):
+        parser.error('--left belongs to --after-strokes with --attempts, and begins above the 8 mm within which a push has succeeded')
+    if args.after_strokes and not (args.before_push and (args.attempts or args.starts and args.around != args.own_only) and args.commands == ['push']):
+        parser.error('--after-strokes belongs to --before-push --commands push with --attempts, or with --starts and either --around or --own-only')
+    if args.leaving and not (args.after_strokes and args.attempts):
+        parser.error('--leaving belongs to --after-strokes with --attempts')
+    if bool(args.unlike) != bool(args.near_goal and args.attempts) and not args.lowering and not args.after_strokes:
         parser.error('--unlike belongs to --near-goal with --attempts')
     if (args.lowering or args.hanging) and (args.lowering and args.hanging or args.near_goal or args.near_push or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--lowering and --hanging need --from-commands place --commands place, and recordings or --attempts')
@@ -1045,6 +1571,22 @@ def main():
         parser.error('--missed (with --own-only) and --after-stroke (without) need --from-commands push --commands push, and recordings')
     if args.empty and (args.lowering or args.hanging or args.near_goal or args.near_push or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or not args.own_only or args.from_commands != ['place'] or args.commands != ['place']):
         parser.error('--empty needs --from-commands place --commands place --own-only, and recordings')
+    if args.endings and (args.lowering or args.hanging or args.empty or args.near_goal or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or args.own_only or args.from_commands != ['place'] or args.commands != ['place']):
+        parser.error('--endings needs --from-commands place --commands place, and recordings')
+    if args.after_pick and (not args.attempts or args.near_goal or args.lowering or args.hanging or args.from_commands != ['place'] or args.commands != ['place']):
+        parser.error('--after-pick needs --attempts, --from-commands place and --commands place')
+    if args.before_push and (args.after_pick or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts and not args.after_strokes or args.early or args.remake
+                             or args.commands != ['push'] and args.commands != ['push', 'view'] or not args.attempts and (not args.around and not args.starts or args.from_commands != ['push'])):
+        parser.error('--before-push needs --commands push (or push view), and --attempts, or recordings with --from-commands push and --around')
+    if args.above and (args.before_push or args.around or args.near_goal or args.near_push or args.mid_stroke or args.lowering or args.hanging or args.endings or args.empty or args.missed or args.after_stroke or args.far or args.now or args.low or args.close_goals or args.starts or args.early or args.remake or args.attempts or args.whole
+                       or args.own_only or set(args.from_commands) - {'grasp', 'place'} or set(args.commands) != {'grasp', 'push'}):
+        parser.error('--above needs --commands grasp push, --from-commands grasp and/or place, and recordings')
+    if args.crowded and not (args.around and args.far):
+        parser.error('--crowded belongs to --around --far')
+    if args.one_push and not args.above:
+        parser.error('--one-push belongs to --above')
+    if args.grasp_too and (not args.remake or args.only):
+        parser.error('--grasp-too belongs to --remake')
     if args.beside_goal and (args.now != 'release' or args.own_only):
         parser.error('--beside-goal needs --now release, without --own-only')
     if args.whole and not args.own_only:
@@ -1062,14 +1604,24 @@ def main():
         for row in sorted(json.loads(args.early.read_text()), key=lambda row: not row['from_rest']):
             shown.setdefault(row['pile'], []).append(row['id'])
         jobs = [(args, name, args.seed) for names in itertools.zip_longest(*(names[:2] for names in shown.values())) for name in names if name][:args.states]
+    elif args.attempts and args.live:
+        jobs = arriving(args)
     elif args.attempts:
         lines = [json.loads(line) for line in (args.attempts / 'attempts.jsonl').read_text().splitlines()]
         jobs = [(args, f"{args.attempts}/{line['attempt']}", args.seed) for line in lines if line['motion'] and line['command'] in args.from_commands]
-        if args.near_goal:
+        if args.at:
+            asked = json.loads(args.at.read_text())
+            if unknown := set(asked) - {line['attempt'] for line in lines}:
+                parser.error(f'--at names attempts that are not there: {sorted(unknown)}')
+            jobs = [job for job in jobs if job[1].rsplit('/', 1)[1] in asked]
+        if (args.near_goal or args.after_pick) and not args.at:  # With ``--at`` the file says which, also of those that succeeded.
             failed = {f"{args.attempts}/{line['attempt']}" for line in lines if line['command'] == 'place' and not line['success']}
             jobs = [job for job in jobs if job[1] in failed]
+        if args.before_push and not args.at:
+            failed = {f"{args.attempts}/{line['attempt']}" for line in lines if not line['success']}
+            jobs = [job for job in jobs if job[1] in failed]
     elif args.starts:
-        piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 1000, 0, list(COMMANDS), args.validation)}, {}
+        piles, shown = {name.split('/')[0] for name, _ in draw_states(args.data, 10000, 0, list(COMMANDS), args.validation)}, {}  # Many more than there are piles, as each round goes through all of them once.
         for row in json.loads(args.starts.read_text()):
             shown.setdefault(row['recording'].split('/')[0], []).append(row['name'])
         if wrong := set(shown) - piles:
@@ -1081,18 +1633,25 @@ def main():
         jobs = [(args, *state) for state in draw_places(args.data, args.places_of, args.states, args.seed)]
     else:
         jobs = [(args, *state) for state in draw_states(args.data, args.states, args.seed, args.from_commands, args.validation)]
+        if args.recordings:
+            only = set(args.recordings.read_text().split())
+            jobs = [job for job in jobs if job[1] in only]
         if args.not_piles:
             without = set(args.not_piles.read_text().split())
             jobs = [job for job in jobs if job[1].split('/')[0] not in without]
-        if args.lowering or args.mid_stroke or args.hanging or args.empty or args.missed:  # Numbered, so that their directions, heights, or the ways to be off, are even.
+        if args.lowering or args.mid_stroke or args.endings or args.hanging or args.empty or args.missed or args.above:  # Numbered, so that their directions, heights, or the ways to be off, are even.
             jobs = [(args, name, args.seed * 10000 + number) for number, (_, name, _) in enumerate(jobs)]
     if args.skip:  # Finished there already.
         jobs = [job for job in jobs if not any(state_file(argparse.Namespace(out=out), *job[1:]).exists() for out in args.skip)]
+    if args.each_once_first:
+        for name, words in each_once_first(jobs, args.processes, lambda: int(args.limit.read_text()) if args.limit else args.processes):
+            print(time.strftime('%H:%M:%S'), name, words, flush=True)
+        return
     busy, lock = [0], threading.Lock()
 
     def when_free(job):
         """Wait until fewer jobs run than the file ``--limit`` allows right now, so that a long run can make room and take it back."""
-        while args.limit and not state_file(*job).exists():
+        while args.limit and not is_done(state_file(*job)):
             with lock:
                 if busy[0] < int(args.limit.read_text()):
                     busy[0] += 1

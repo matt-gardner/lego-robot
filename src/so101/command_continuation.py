@@ -31,12 +31,13 @@ SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke wi
 CRUISE, SMALL_RISE = .006, .003  # Least height of a carried piece above the table, and metres that it rises while it goes across, not before.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
 TURNS_MORE, TURN_ROOM, TURN_MORE_RATE = tuple(math.radians(d) for d in (3, 6, 9, 13, 18, 25)), math.radians(3), 1.  # If the hand would jam against the arm: turned by the least of these more, by a little beyond that if it can be, at so many radians a second.
+JAMMED = 'hand would jam against the arm'
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
 RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little above the table: 2.1 mm at the median, 3.0 mm for 95% of 171.
 RELEASE_STILL = .005  # The same for a hand that has come to rest there: friction keeps it some millimetres above where it is told to be, and to be told again changes nothing.
-SET_DOWN_S, RESTS = .3, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
+SET_DOWN_S, RESTS = .05, .004  # Seconds that recordings wait on the table before the jaws open, and radians a joint may move in a hand at rest.
 OVER_GOAL = .005  # Metres. A piece held this near to over its goal is let down at once and put right on the way.
 SLANT_OFF, SLANT_LEAST, SLANT_PER, SINKS = .0165, .006, .4, .008  # Metres that a piece may be off its goal to be steered there on the way down, the height needed for that (so much, and so much more for each metre off), and metres a second that the hand must be sinking.
 ASIDE_S = .25, 18.  # Seconds in which that is put right, and more for each metre off.
@@ -178,7 +179,7 @@ class Going(grasping.Early):
         recorder, demo = self.recorder, self.demo
         try:
             success, measured = act()
-            report.update({key: value if isinstance(value, (bool, list)) else float(value) for key, value in measured.items()})
+            report.update({key: value if isinstance(value, (bool, list, str)) else float(value) for key, value in measured.items()})
             report.update(success=bool(success), why=None if success else measured.get('failure', 'the check did not pass'))
         except planner.NoPlan as error:
             return dict(report, kind=kind, success=False, no_plan=True, why=f'no plan: {error}')
@@ -350,6 +351,24 @@ class Place(Going):
 
     def carries(self):
         """Ways to bring the held piece over the goal, lowest first, as ``(rise, way, down, heading)``. Raises ``NoPlan``."""
+        found, why = self.ways_over()
+        if not found and why == JAMMED:  # Near its base the hand gets past the arm's shoulder only from some turns on; often a few degrees are missing.
+            for size in TURNS_MORE:
+                for extra in (size, -size):
+                    if found := self.ways_over(extra)[0]:
+                        found = self.ways_over(math.copysign(size + TURN_ROOM, extra))[0] or found
+                        break
+                if found:
+                    break
+        self.demo.lean = 0.
+        if not found and self.arm.slanted and (found := self.ways_over(slanted=True)[0]):
+            self.demo.lean = attitude(self.arm, np.asarray(self.demo.world.joints(), float))[1]
+        if not found:
+            raise planner.NoPlan(why)
+        return found
+
+    def ways_over(self, extra=0., slanted=False):
+        """``carries`` with the hand turned by ``extra`` radians more, or ``slanted`` to the end; and why there are none."""
         arm, demo, recorder = self.arm, self.demo, self.recorder
         real, start, goal = np.asarray(demo.world.joints(), float), recorder.request.copy(), np.asarray(self.trial.goal, float)
         site, piece = arm.site(real), demo.pose
@@ -363,60 +382,40 @@ class Place(Going):
         far = np.linalg.norm(demo.resting_centre()[:2] - goal)
         found, why, jammed = [], 'goal is out of reach with the piece as held', False
         least = max(0., TABLE_Z + CRUISE - low) if far > .015 else 0.
-
-        def ways(extra=0., slanted=False):
-            """The ways with the hand turned by ``extra`` more, or why there are none."""
-            nonlocal why, jammed
-            some = []
-            for rise in dict.fromkeys(max(rise, least) for rise in RISES):
-                up = np.r_[0., 0., rise]
-                path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra, slanted)
-                above = arm.ik(site[:3] + up, heading, start, pitch)
-                if path is None or above is None:
-                    continue
-                across, down, turned = path
-                level = np.vstack([np.r_[above, CLOSED], across])
-                length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1).sum()
-                seconds = max(LEAST_S, length / .05 if length > .1 else 2 * math.sqrt(length / .1), abs(extra) / TURN_MORE_RATE)
-                up_s = 1.5 * math.sqrt(rise / .05)
-                lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
-                lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
-                whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(np.maximum(lengths / .05, abs(extra) / TURN_MORE_RATE / len(lengths)), DT), ramps=self.ramps) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
-                whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
-                fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
-                way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
-                if lead:
-                    u = np.minimum(1., np.arange(1, len(way) + 1) * DT / .4)
-                    way += np.outer(.4 * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), self.speed)
-                way[:, 5] = CLOSED
-                way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
-                shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
-                if any(arm.hits(q, self.others, touch=True) or self.others.query(held(q))[0].min() < PIECE_ROOM for q in shown):
-                    why = 'a piece is in the way'
-                elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
-                    why, jammed = 'hand would jam against the arm', True
-                elif not arm.camera_clear([*shown, *down[-1:]], self.others):
-                    why = 'camera would pass through a piece'
-                elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.others.query(held(down[-1]))[0].min() < PIECE_ROOM):
-                    why = 'no room at the goal'
-                else:
-                    some.append((rise, way, down, turned))
-            return some
-        found = ways()
-        if not found and jammed:  # Near its base the hand gets past the arm's shoulder only from some turns on; often a few degrees are missing.
-            for size in TURNS_MORE:
-                for extra in (size, -size):
-                    if found := ways(extra):
-                        found = ways(math.copysign(size + TURN_ROOM, extra)) or found
-                        break
-                if found:
-                    break
-        demo.lean = 0.
-        if not found and arm.slanted and (found := ways(slanted=True)):
-            demo.lean = pitch
-        if not found:
-            raise planner.NoPlan(why)
-        return found
+        for rise in dict.fromkeys(max(rise, least) for rise in RISES):
+            up = np.r_[0., 0., rise]
+            path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra, slanted)
+            above = arm.ik(site[:3] + up, heading, start, pitch)
+            if path is None or above is None:
+                continue
+            across, down, turned = path
+            level = np.vstack([np.r_[above, CLOSED], across])
+            length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1).sum()
+            seconds = max(LEAST_S, length / .05 if length > .1 else 2 * math.sqrt(length / .1), abs(extra) / TURN_MORE_RATE)
+            up_s = 1.5 * math.sqrt(rise / .05)
+            lead = round(.5 * up_s / DT) if rise > SMALL_RISE else 0  # Upward first, then upward and across together. A hand on its way across does not stop for the last bit.
+            lengths = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1)
+            whole = quick_way(arm, level, np.zeros(6) if lead else self.speed, np.maximum(np.maximum(lengths / .05, abs(extra) / TURN_MORE_RATE / len(lengths)), DT), ramps=self.ramps) if self.stands else follow(level, np.zeros(6) if lead else self.speed, seconds)
+            whole = np.vstack([np.repeat(level[:1], lead, 0), whole]) if lead else whole
+            fade = np.minimum(1., np.arange(1, len(whole) + 1) * DT / min(len(whole) * DT, max(up_s, min(.5, seconds))))
+            way = whole + np.outer(1 - fade ** 3 * (10 - 15 * fade + 6 * fade * fade), start - level[0])
+            if lead:
+                u = np.minimum(1., np.arange(1, len(way) + 1) * DT / .4)
+                way += np.outer(.4 * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), self.speed)
+            way[:, 5] = CLOSED
+            way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
+            shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
+            if any(arm.hits(q, self.others, touch=True) or planner.any_within(self.others, held(q), PIECE_ROOM) for q in shown):
+                why = 'a piece is in the way'
+            elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
+                why = JAMMED
+            elif not arm.camera_clear([*shown, *down[-1:]], self.others):
+                why = 'camera would pass through a piece'
+            elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or planner.any_within(self.others, held(down[-1]), PIECE_ROOM)):
+                why = 'no room at the goal'
+            else:
+                found.append((rise, way, down, turned))
+        return found, why
 
     def way_down(self, down):
         """The orders to the table along ``down``, which begins above the goal. It sinks from the first moment, as in recordings; what the hand is off is put right meanwhile."""
@@ -445,7 +444,7 @@ class Place(Going):
         shown = way[np.unique(np.linspace(0, len(way) - 1, 25).astype(int))]
         sites = [arm.site(q) for q in shown]
         pieces = [in_hand @ rotation(there[3:]).T + there[:3] for there in sites]
-        if any(arm.hits(q, self.others, touch=True) for q in shown) or min(self.others.query(piece)[0].min() for piece in pieces) < PIECE_ROOM:
+        if any(arm.hits(q, self.others, touch=True) for q in shown) or any(planner.any_within(self.others, piece, PIECE_ROOM) for piece in pieces):
             return 'a piece is in the slanted way'
         return None if arm.camera_clear([*shown], self.others) else 'camera would pass through a piece'
 
@@ -461,7 +460,7 @@ class Place(Going):
         if self.not_steered:
             recorder.phase = 'transport'
             self.play(way)
-            recorder.hold(.3)
+            recorder.hold(.1)
             self.speed = np.zeros(6)
         if np.linalg.norm(demo.in_hand() - before) > .01:
             raise demo_recorder.Failed('piece was dropped')
@@ -496,6 +495,12 @@ class Place(Going):
         opening go on. Otherwise a policy that carries out the first half second of every plan would wait for ever.
         """
         recorder = self.recorder
+        if self.stuck:  # It presses the piece onto the table: the order comes back while the jaws open, not before.
+            recorder.phase = 'release'
+            left = min(1., (self.arm.opened - recorder.request[5]) / (self.arm.opened - CLOSED - .05))
+            recorder.move([np.r_[np.asarray(self.demo.world.joints(), float)[:5], max(self.arm.opened, recorder.request[5])]], max(.2, .8 * left))
+            self.stuck = False
+            return self.set_down(lambda stop: False, attitude(self.arm, recorder.request)[0], 0.)
         heading, _, _ = attitude(self.arm, recorder.request)
         if not self.rests:
             return self.set_down(lambda stop: self.play(follow([recorder.request], self.speed, .3)), heading, 0. if recorder.request[5] > CLOSED + .05 else SET_DOWN_S)
@@ -512,7 +517,7 @@ def at_goal(going, up=.001):
 
 
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
-    first = Place.ready(begin(), toward, pressed)
+    first = Place(begin(), toward, pressed)
     if at_goal(first, (RELEASE_STILL if first.rests else RELEASE_UP) if pressed else .001):
         if not first.recorder.touching and not pressed:
             yield dict(kind='let go', success=False, no_plan=True, why='no plan: the piece is at its goal already'), first
@@ -522,6 +527,9 @@ def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=No
         if report['success']:
             return
         first = Place.ready(begin(), toward, pressed)
+    elif first.stuck:
+        first.recorder.phase = 'let up'
+        first.let_up()
     if pressed:
         try:
             plans = first.carries()
@@ -554,8 +562,7 @@ class Push(Going):
 
     def stroke_height(self):
         """Height of the grasp site at which ``push_stroke`` pushes this piece."""
-        points = self.demo.points()
-        return max(points[:, 2].min() + max(.0015, .35 * np.ptp(points[:, 2])), TABLE_Z + .0015) + .007
+        return planner.stroke_height(self.demo.points())
 
     def low(self, points):
         """Whether the hand is down beside the piece. Strokes begin at its edge, which in a large piece is far from its middle: a hand on its way down there would be sent up again."""
@@ -585,7 +592,8 @@ class Push(Going):
         rows = demo.points()[:, :2] - face
         before = rows[np.abs(rows @ side) < (.01 if abs(math.sin(heading - way)) > .7 else .005)]  # What the jaws would meet: in a hollow that lies behind the piece's outermost edge.
         gap = ((before if len(before) else rows) @ ahead).min()
-        if not -.004 < gap < BEHIND or np.linalg.norm(left) < (demo_recorder.PUSH_DONE if stroke is None else .003):
+        room = -.004 if site[2] - z < .0015 else .001  # A hand too high must have room to come down behind the piece.
+        if not room < gap < BEHIND or np.linalg.norm(left) < (demo_recorder.PUSH_DONE if stroke is None else .003):
             return None
         there = arm.ik([*site[:2], z], heading, joints)
         return None if there is None else dict(aim=aim, heading=heading, path=[np.r_[there, CLOSED]])
@@ -598,7 +606,7 @@ class Push(Going):
             if stroke is None:
                 continue
             begin = dict(site=self.arm.site(stroke['path'][0])[:3], up=(0., 0., 1.), at=stroke['path'][0][:5], opened=CLOSED, heading=stroke['heading'], pitch=0.)
-            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
+            found = grasping.recorded_way(self.arm, obstacles, begin, start, self.speed, self.trial.limits, self.stands, self.near, self.ramps, room=planner.Room(self.pieces.data))
             if found is not None:
                 rows.append((far, 'as recorded', dict(stroke, first_part=found[1]), found[0]))
         if not rows:
@@ -616,15 +624,20 @@ class Push(Going):
         arm, demo, start, goal = self.arm, self.demo, self.recorder.request.copy(), np.asarray(self.trial.goal, float)
         points, centre = demo.points(), demo.centre()
         far, on_table, above = float(np.linalg.norm(goal - centre[:2])), [], []
-        if far <= demo_recorder.PUSH_DONE:
+        if far <= .008:  # As near as the recorder's check asks for.
             raise planner.NoPlan('the piece is at its goal already')
         if not self.touches and not self.low(points):
-            return self.strokes_from_above(points, centre, start, goal, far)
-        here = self.go_on()
+            try:
+                return self.strokes_from_above(points, centre, start, goal, far)
+            except planner.NoPlan:  # Not as recordings begin; perhaps from here.
+                pass
+        here, last = self.go_on(), []
         if start[5] < CLOSED + .05 and attitude(arm, start)[2] < UPRIGHT:
             stroke, shift = demo.again(goal)
             if stroke is not None and shift is not None:
                 on_table.append((hand_way(arm, [start, *shift]) + far, 'along the table', stroke, shift))
+            elif stroke is not None:  # As between two strokes of a recording: straight up and down again behind the piece. For when nothing smaller works.
+                last = [(far, 'up and down', stroke, None)]
         site_now, tight = arm.site(start)[:3], arm.hits(start, self.pieces, touch=True)  # As behind a piece it has just pushed.
 
         def free_to(end):
@@ -637,16 +650,18 @@ class Push(Going):
                 soft = np.linalg.norm(site - site_now) < SOFT_START or np.linalg.norm(site - there) < SOFT_END
                 return not arm.hits(q, self.pieces, touch=bool(soft)) and arm.camera_clear([q], self.pieces)
             return free
+        room = planner.Room(self.pieces.data)
         for quarter in (1, -1, 0, 2):
             stroke = planner.next_stroke(arm, points, centre, goal, (start, arm.home), self.pieces, quarters=(quarter,))
             if stroke is not None:
-                for length, rise, way in ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.stands, ramps=self.ramps)[:3]:
+                found = ways(arm, start, self.speed, stroke['path'][0], self.trial.limits, free_to(stroke['path'][0]), last=True, quick=self.stands, ramps=self.ramps)
+                for length, rise, way in [row for row in found if room.kept(arm, [start, *row[2][::25], stroke['path'][0]])][:3]:
                     (above if rise else on_table).append((length + far, 'from above' if rise else 'straight', stroke, way))
         slanted = lambda row: abs(turned_by(math.atan2(*(row[2]['aim'] - centre[:2])[::-1]), math.atan2(*(goal - centre[:2])[::-1]))) > SLANT
         if not self.touches and not all(slanted(row) for row in on_table + above):  # Recordings push straight at the goal wherever they can.
             on_table, above = ([row for row in rows if not slanted(row)] for rows in (on_table, above))
         here = here or next((begun for row in sorted(on_table + above, key=lambda row: row[0]) if (begun := self.go_on(row[2])) is not None), None)
-        groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above))]
+        groups = [[(far, 'go on', here, None)] if here else [], *(sorted(rows, key=lambda row: row[0]) for rows in (on_table, above)), last]
         if not any(groups):
             raise planner.NoPlan('no free way to a stroke')
         return [rows for rows in groups if rows]
@@ -669,6 +684,10 @@ class Push(Going):
             elif kind == 'go on':
                 if self.ahead.any():
                     self.play(np.repeat(recorder.request[None], round(LET_UP_QUICK_S / DT), 0))
+            elif kind == 'up and down':
+                demo.leave()
+                demo.phase('approach').move([stroke['above']], 1.5, run_on=.3)
+                demo.phase('descend').move(stroke['path'][:1], 1.5, run_on=.05)
             else:
                 recorder.phase = 'approach'
                 first_part = stroke.get('first_part', len(way))
@@ -676,12 +695,14 @@ class Push(Going):
                 if first_part < len(way):
                     recorder.phase = 'descend'
                     self.play(way[first_part:])
-                recorder.hold(.2)
         success, report = demo.push(reach, speed, self.trial.first)
+        if success and demo.first_idle:  # Coming back for it later does not make that a way to push, whether the hand passed the piece or got stuck on it.
+            success, report = False, dict(report, failure='the first stroke did not move the piece')
         return success, dict(report, **demo.surroundings())
 
 
-def pushes(begin, pressed=False, **_):
+def pushes(begin, pressed=False, over_first=False, **_):
+    """``over_first`` tries the ways over the piece before those along the table; else a hand rises only if nothing stays down."""
     first, why = Push.ready(begin()), None
     if pressed and first.recorder.request[5] > CLOSED + .05:
         why = 'the jaws hold the piece'
@@ -695,6 +716,9 @@ def pushes(begin, pressed=False, **_):
     if why:
         yield dict(kind='push', success=False, no_plan=True, why=f'no plan: {why}'), first
         return
+    if over_first:
+        rank = {'go on': 0, 'along the table': 2, 'straight': 2, 'up and down': 3}
+        groups = sorted(groups, key=lambda plans: rank.get(plans[0][1], 1))
     for plans in groups:
         worked = False
         for report, going in shortest(plans, lambda: Push.ready(begin()), lambda going, plan: going.carried_out(plan[1], lambda: going.go(*plan[1:]), way_s=0. if plan[3] is None else len(plan[3]) * DT)):
@@ -754,12 +778,18 @@ def places_free(scene, target, purpose, rng, count, apart_from=None, away=(.15, 
     return [goal.tolist() for goal in found]
 
 
-def pushes_around(scene, target, rng, apart=math.radians(110), between=math.radians(60)):
-    """Goals for pushing ``target`` to sides as different as there is room for: two that lie ``apart`` as seen from it, and a third at least ``between`` from both if there is one. None if there are no two."""
+def pushes_around(scene, target, rng, apart=math.radians(110), between=math.radians(60), behind=0.):
+    """Goals for pushing ``target`` to sides as different as there is room for: two that lie ``apart`` as seen from it, and a third at least ``between`` from both if there is one. None if there are no two.
+
+    With ``behind`` nothing may lie within so many metres of where a finger comes down for the stroke, so far behind the piece as well.
+    """
     cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
     tree, angles, goals = cKDTree(others[:, :2]), [], []
     for a, way in zip(rng.uniform(-math.pi, math.pi, 300), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR, 300)):
-        goal = centre + way * np.array([math.cos(a), math.sin(a)])
+        ahead = np.array([math.cos(a), math.sin(a)])
+        goal = centre + way * ahead
+        if behind and tree.query(centre - ahead * (((centre - cloud[:, :2]) @ ahead).max() + behind))[0] < behind:
+            continue
         if .15 <= np.linalg.norm(goal) <= .25 and abs(math.atan2(goal[1], goal[0])) < planner.AZIMUTH and tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP:
             angles.append(a)
             goals.append(goal.tolist())
@@ -774,6 +804,36 @@ def pushes_around(scene, target, rng, apart=math.radians(110), between=math.radi
     third = np.minimum(away[one], away[two])
     chosen = [one, two] + ([int(third.argmax())] if third.max() >= between else [])
     return [goals[i] for i in chosen]
+
+
+def pushes_apart(scene, target, hand, own, rng, most=4, between=math.radians(60), fits=math.radians(40)):
+    """Goals for pushing ``target`` in clearly different directions, at least ``between`` apart, one of which suits a hand at ``hand``: that lies behind the piece for it.
+
+    ``own`` is taken as well, or None. A hand right above the middle suits none better than another. [] if there are not two, or none that suits.
+    """
+    cloud, centre, others = scene.clouds[target], scene.centre(target)[:2], scene.others(target)
+    turned = lambda a, b: np.abs((np.asarray(a) - b + math.pi) % (2 * math.pi) - math.pi)
+    bearing = lambda way: math.atan2(way[1], way[0])
+    tree, angles, goals = cKDTree(others[:, :2]) if len(others) else None, [], []
+    for a, way in zip(rng.uniform(-math.pi, math.pi, 400), rng.uniform(planner.PUSH[0], planner.PUSH_NEAR, 400)):
+        goal = centre + way * np.array([math.cos(a), math.sin(a)])
+        if .15 <= np.linalg.norm(goal) <= .25 and abs(bearing(goal)) < planner.AZIMUTH and (tree is None or tree.query(cloud[::3, :2] + goal - centre)[0].min() >= planner.PUSH_GAP):
+            angles.append(a)
+            goals.append(goal.tolist())
+    chosen = [] if own is None else [(bearing(np.subtract(own, centre)), [float(v) for v in own])]
+    if np.linalg.norm(centre - hand[:2]) > .005:
+        ahead = bearing(centre - hand[:2])
+        if not any(turned(a, ahead) <= fits for a, _ in chosen):
+            suit = [i for i, a in enumerate(angles) if turned(a, ahead) <= fits and all(turned(a, b) >= between for b, _ in chosen)]
+            if not suit:
+                return []
+            chosen.append((angles[suit[0]], goals[suit[0]]))
+    while goals and len(chosen) < most:  # Then always the direction farthest from all that are taken.
+        room = np.min([turned(angles, b) for b, _ in chosen], 0) if chosen else np.full(len(angles), math.pi)
+        if room.max() < between:
+            break
+        chosen.append((angles[int(room.argmax())], goals[int(room.argmax())]))
+    return [goal for _, goal in chosen] if len(chosen) > 1 else []
 
 
 COMMANDS = dict(view=views, place=places, push=pushes, grasp=grasps)
