@@ -78,6 +78,8 @@ fn settings() -> &'static Settings {
             sure: true,
             loose: setting("LEGOPHYS_CONE_LOOSE", 30.),
             missed: setting("LEGOPHYS_CONE_MISSED", 5.),
+            // In newtons here.
+            neat: setting("LEGOPHYS_CONE_NEAT", 0.002),
             rounds: setting("LEGOPHYS_CONE_ROUNDS", 4.) as usize,
             agreed: setting("LEGOPHYS_CONE_AGREED", 3.),
         },
@@ -513,7 +515,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], me
     // the speed at which points close exceeds what their gaps allow.
     let closing = p.point_speeds(&u).iter().zip(&p.spots).map(|(v, s)| -crate::soft::dot(v, &s.normal) - s.gap.max(0.) / dt).fold(0., f64::max);
     let near = if o.calm > 0. { (changed.max(closing) / o.calm).clamp(1e-3, 1.) } else { 1. };
-    let path = Path { near: (o.path.begin * near).max(o.path.least), ..o.path };
+    let path = Path { near: (o.path.begin * near).max(o.path.least), neat: o.path.neat * 1e3 * dt / arm::coupled::BRICK_KG, ..o.path };
     // Dry friction of the joints within the solve: a joint is held (a drag so strong that it creeps by nothing that
     // matters) until that takes more than its friction, then its friction is a fixed pull against the motion. Which of
     // the two follows from the last tick.

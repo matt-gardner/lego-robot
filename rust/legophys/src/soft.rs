@@ -49,6 +49,8 @@ pub struct Path {
     pub sure: bool,
     pub loose: f64,
     pub missed: f64,
+    /// Impulse that no contact can give, from which on a solve that is near enough is finished the sure way.
+    pub neat: f64,
     /// Most solves with slips that stay, where slips that follow did not settle, and the speed (mm/s) by which contacts may
     /// still yield for a slip that is off.
     pub rounds: usize,
@@ -122,6 +124,8 @@ pub struct Cost {
     /// Largest change of a contact's speed in the last step, mm/s.
     pub change: f64,
     pub missed: f64,
+    /// The largest impulse in the speeds that its contact cannot give.
+    pub wrong: f64,
     /// Microseconds.
     pub assembly: f64,
     pub factor: f64,

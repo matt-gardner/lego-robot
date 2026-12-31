@@ -278,9 +278,10 @@ impl<const D: usize> Point<D> {
         (self.aim.0 * along + dot(&self.aim.1, &across), dp * along + dot(&df, &across))
     }
 
-    /// Take on the change `r` of the bodies' speeds; the squares of the change of speed at the point and of what of its
-    /// impulse no contact may give, as speed.
-    fn take(&mut self, r: &S, hold: f64) -> (f64, f64) {
+    /// Take on the change `r` of the bodies' speeds. Returns the squares of the change of speed at the point and of how far
+    /// its impulse is from the one it moves to in its cone, as speed; and by how much the impulse pulls, or its friction
+    /// exceeds what its load allows.
+    fn take(&mut self, r: &S, hold: f64) -> (f64, f64, f64) {
         let dv = self.felt(r);
         let (along, across) = self.split(&dv);
         let (dp, df) = self.stiff(along, &across);
@@ -289,7 +290,8 @@ impl<const D: usize> Point<D> {
         (0..D).for_each(|k| self.v[k] += dv[k]);
         self.advance(p, &f, hold);
         let left: [f64; D] = from_fn(|k| f[k] - self.f[k]);
-        (dot(&dv, &dv), (dot(&left, &left) + (p - self.p) * (p - self.p)) / (self.soft * self.soft))
+        let missed = dot(&left, &left) + (p - self.p) * (p - self.p);
+        (dot(&dv, &dv), missed / (self.soft * self.soft), (dot(&f, &f).sqrt() - self.mu * p).max(-p))
     }
 
     fn end(&self, s: &mut Spot) {
@@ -423,9 +425,11 @@ impl Problem {
                 }
                 (s, ds)
             };
-            let first = slope(0.).0.abs();
-            let (mut low, mut high, mut far) = (0f64, f64::INFINITY, 1f64);
+            // At the start of the way it is what is missing to balance, along du, and that is already known.
+            let first: f64 = (0..n).map(|i| dot(&du[i], &g[i])).sum::<f64>().abs();
+            let (mut low, mut high, mut far, mut at) = (0f64, f64::INFINITY, 1f64, f64::NAN);
             for _ in 0..30 {
+                at = far;
                 let (s, ds) = slope(far);
                 if s.abs() <= 0.1 * first {
                     break;
@@ -434,10 +438,12 @@ impl Problem {
                 let next = far - s / ds;
                 far = if next > low && next < high { next } else if high.is_finite() { 0.5 * (low + high) } else { 2. * far };
             }
-            slope(far);
+            if at != far {
+                slope(far);
+            }
             (0..n).for_each(|i| (0..6).for_each(|k| u[i][k] += far * du[i][k]));
             let largest = dv.iter().map(|v| dot(v, v)).fold(0., f64::max).sqrt();
-            (cost.change, cost.missed) = (largest * far, 0.);
+            (cost.change, cost.missed, cost.wrong) = (largest * far, 0., 0.);
             if largest < path.settled {
                 break;
             }
@@ -479,6 +485,11 @@ impl Problem {
                 }
             }
         }
+        if cost.wrong >= path.neat {
+            // Near enough for the speeds, but some contact pulls, or holds more than its load allows. From here the sure way
+            // is short, and its impulses are ones that contacts can give.
+            self.descend(&mut all, path, u, order, &mut cost);
+        }
         for (k, pair) in self.pairs.iter().enumerate() {
             of_pair!(all, k, points => points.iter().zip(&mut self.spots[pair.spots.clone()]).for_each(|(c, s)| c.end(s)));
         }
@@ -509,7 +520,7 @@ impl Problem {
             order.solve(&h, &mut x);
             (0..n).for_each(|i| du[i] = x[order.place(i)]);
             cost.factor += began.elapsed().as_secs_f64() * 1e6;
-            let (mut largest, mut missed) = (0f64, 0f64);
+            let (mut largest, mut missed, mut wrong) = (0f64, 0f64, 0f64);
             for i in 0..n {
                 (0..6).for_each(|k| u[i][k] += du[i][k]);
             }
@@ -518,8 +529,8 @@ impl Problem {
             for (k, pair) in self.pairs.iter().enumerate() {
                 let r = self.between(pair, &du);
                 of_pair!(all, k, points => for c in points {
-                    let (change, miss) = c.take(&r, path.hold);
-                    (largest, missed) = (largest.max(change), missed.max(miss));
+                    let (change, miss, excess) = c.take(&r, path.hold);
+                    (largest, missed, wrong) = (largest.max(change), missed.max(miss), wrong.max(excess));
                     // The speeds of the first steps are far off, and slips that go after them take long to return.
                     if follow && step > FAR_OFF {
                         c.follow(path.share);
@@ -527,7 +538,7 @@ impl Problem {
                 });
             }
             // What the speeds contain that no contact may give: a pull, or more friction than its load allows.
-            (cost.change, cost.missed) = (largest.sqrt(), missed.sqrt());
+            (cost.change, cost.missed, cost.wrong) = (largest.sqrt(), missed.sqrt(), wrong);
             if cost.change < path.settled && last && cost.missed < path.settled {
                 return true;
             }
@@ -565,7 +576,7 @@ mod tests {
     }
 
     const LAW: Law = Law { weight: 45., ease: 0.02, hair: 0.01, step: 0.002, keep: 1. };
-    const PATH: Path = Path { begin: 10., near: 10., least: 1e-4, shrink: 0.1, share: 0.5, hold: 0.05, steps: 200, settled: 1e-6, sure: false, loose: 30., missed: 0., rounds: 2, agreed: 0. };
+    const PATH: Path = Path { begin: 10., near: 10., least: 1e-4, shrink: 0.1, share: 0.5, hold: 0.05, steps: 200, settled: 1e-6, sure: false, loose: 30., missed: 0., neat: 1., rounds: 2, agreed: 0. };
 
     /// Solve for a body, with the arm at rest beside it.
     fn solved(free: S, inertia: Six, spots: Vec<Spot>, path: Path) -> (Problem, S, Cost) {
@@ -596,6 +607,26 @@ mod tests {
                 assert!((a - b).abs() < 3., "{quick:?} against {sure:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_solve_that_stops_early_leaves_no_contact_pulling() {
+        // The same landing, stopped after few steps: near enough for the speeds, but not for every contact's impulse.
+        let ends = |steps: usize, neat: f64| {
+            let spots = (0..4).map(|i| spot([if i % 2 == 0 { 8. } else { -8. }, if i < 2 { 4. } else { -4. }, -3.], [0., 0., 1.], 0.1 * i as f64)).collect();
+            let path = Path { steps, sure: true, loose: f64::INFINITY, missed: f64::INFINITY, neat, ..PATH };
+            let (p, _, cost) = solved([300., -200., -900., 20., -35., 10.], body(1., 30.), spots, path);
+            let outside = |s: &Spot| (s.impulse[0].hypot(s.impulse[1]) - 0.5 * s.impulse[2]).max(-s.impulse[2]);
+            (p.spots.iter().map(outside).fold(0., f64::max), cost.wrong)
+        };
+        let mut most = 0f64;
+        for steps in 1..8 {
+            let ((left, told), (none, _)) = (ends(steps, f64::INFINITY), ends(steps, 1e-3));
+            assert!((left - told.max(0.)).abs() < 1e-6, "{steps}: {left} {told}");
+            assert!(none < 1e-3 + 1e-9, "{steps}: {none}");
+            most = most.max(left);
+        }
+        assert!(most > 1., "{most}");
     }
 
     #[test]
