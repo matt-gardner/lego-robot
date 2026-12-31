@@ -173,8 +173,12 @@ class LookFirst(grasping.Continuation):
 
     def choose_recorded(self, skip=()):
         """Looks, and then chooses for what is seen: the hand moves in here."""
-        arm, demo, obstacles = self.arm, self.demo, grasping.Obstacles(self.demo.scene, self.demo.target)
+        obstacles = grasping.Obstacles(self.demo.scene, self.demo.target)
         self.look_until_seen(obstacles)
+        return self.choose_seen(obstacles, skip)
+
+    def choose_seen(self, obstacles, skip):
+        arm, demo = self.arm, self.demo
         joints, speed = self.recorder.request.copy(), self.moving()
         here = arm.site(joints)
         seed, options = grasping.recorded_grasps(arm, demo.scene, demo.target, here)

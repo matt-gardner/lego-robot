@@ -61,7 +61,8 @@ def firmness(cloud, option):
 
 def firmest_first(arm, scene, target, toward, usual=grasping.recorded_grasps):
     seed, options = usual(arm, scene, target, toward)
-    return seed, sorted(options, key=lambda option: -firmness(scene.clouds[target], option))
+    here = np.asarray(toward, float)[3:]
+    return seed, sorted(options, key=lambda option: (-round(firmness(scene.clouds[target], option), 1), grasping.turn_between(grasping.quaternion(option[2]), here)))  # Equally firm both ways round: the smaller turn.
 
 
 @contextlib.contextmanager
