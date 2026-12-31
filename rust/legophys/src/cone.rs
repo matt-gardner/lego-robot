@@ -14,8 +14,8 @@ use std::time::Instant;
 
 /// Friction coefficients below this count as this: the cone must have an inside.
 const LEAST_MU: f64 = 1e-3;
-/// Overlap (mm) from which on a contact's remembered load is limited.
-const DEEP: f64 = 0.3;
+/// Steps before the slips begin to follow.
+const FAR_OFF: usize = 3;
 
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -120,9 +120,11 @@ impl Point {
         walk(&mut self.s, &mut self.t, ds, &dt, 1. / mu, far);
     }
 
-    /// Prepare a step towards r o y = `product`.
-    fn prepare(&mut self, product: f64) {
+    /// Prepare a step towards r o y = `product`, or towards `shrink` of what this contact has if that is more: one that
+    /// lags behind the others would run into the side of its cone and stay there.
+    fn prepare(&mut self, product: f64, shrink: f64) {
         let mu = self.mu;
+        let product = product.max(shrink * (self.s * self.p + dot(&self.t, &self.f)));
         // In both, the cone is |b| <= a: a = mu p, b = f and a = s / mu, b = t. (Their product is that of r and y.)
         let (ra, ya) = (mu * self.p, self.s / mu);
         let inside = |a: f64, b: &T| { let b = dot(b, b).sqrt(); ((a - b) * (a + b)).max(1e-20 * a * a).max(1e-40) };
@@ -180,11 +182,7 @@ impl Problem {
             // A load that is remembered yields to a hair's gap as slowly as it grows from overlap: at the full pace the
             // load of a piece on few points jumps between them in every step, and it never comes to rest.
             let pace = if s.gap > 0. && !(along > 0. && s.gap < law.hair) { law.step } else { law.step + law.ease };
-            // Where bodies stand deep in each other, contacts may push against one another without end: there what is
-            // remembered may be no more than some times what the spring alone gives.
-            let most = if -s.gap > DEEP { 3. * w * -s.gap / law.step } else { f64::INFINITY };
-            let kept = law.keep * along.max(0.).min(most);
-            let push = kept - if s.gap > 0. { closing } else { w } * s.gap / pace;
+            let push = law.keep * along.max(0.) - if s.gap > 0. { closing } else { w } * s.gap / pace;
             let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
             let mut c = Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() };
             c.begin(w * speed);
@@ -200,7 +198,7 @@ impl Problem {
         for _ in 0..path.patience * path.steps {
             cost.steps += 1;
             let began = Instant::now();
-            points.iter_mut().for_each(|c| c.prepare(w * speed * speed));
+            points.iter_mut().for_each(|c| c.prepare(w * speed * speed, path.shrink));
             h.fill(ZERO);
             for i in 0..n {
                 let off: S = std::array::from_fn(|k| self.free[i][k] - u[i][k]);
@@ -240,7 +238,8 @@ impl Problem {
                     c.advance(p, &f, path.hold);
                     let left: T = std::array::from_fn(|k| f[k] - c.f[k]);
                     missed = missed.max(dot(&left, &left) + (p - c.p) * (p - c.p));
-                    if follow {
+                    // The speeds of the first steps are far off, and slips that go after them take long to return.
+                    if follow && cost.steps > FAR_OFF {
                         c.follow(path.share);
                     }
                 }
@@ -283,7 +282,7 @@ mod tests {
     fn settle(c: &mut Point) {
         c.begin(1.);
         for k in 0..40 {
-            c.prepare(10. * 0.3f64.powi(k));
+            c.prepare(10. * 0.3f64.powi(k), 0.1);
             let (p, f) = c.aim;
             c.advance(p, &f, 0.05);
             c.follow(1.);

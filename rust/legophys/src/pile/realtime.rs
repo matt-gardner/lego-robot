@@ -161,6 +161,19 @@ fn inherit(spots: &mut [Spot], fresh: &[bool], gone: impl Iterator<Item = V>) {
     }
 }
 
+/// Overlap (mm) from which on two contacts of a pair that push against each other count as stuck.
+const STUCK: f64 = 0.05;
+
+/// Two bodies that reach into each other from opposite sides cannot come free by any motion: what is remembered of
+/// their loads would grow against itself in every tick, until the piece is shot away. Their springs alone balance.
+fn forget_stuck(spots: &mut [Spot]) {
+    let deep = |s: &Spot| s.gap < -STUCK;
+    let stuck = |s: &Spot, all: &[Spot]| deep(s) && all.iter().any(|o| deep(o) && V::from(s.normal).dot(&V::from(o.normal)) < -0.5);
+    if spots.iter().any(|s| stuck(s, spots)) {
+        spots.iter_mut().for_each(|s| s.impulse = [0.; 3]);
+    }
+}
+
 /// Processor time of this thread, microseconds.
 pub(crate) fn busy() -> f64 {
     fast_contacts::busy() * 1e6
@@ -283,6 +296,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
         }
         inherit(&mut p.spots[begin..], &fresh, known.into_iter().map(|k| k.1));
+        forget_stuck(&mut p.spots[begin..]);
         first = end;
     }
     let mut keys: Vec<([u32; 2], u32)> = touches.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).collect();
@@ -477,4 +491,57 @@ fn log(every: usize, now: [f64; 15], deepest: f64) {
             *most = 0.;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Height (mm) and speeds of a stick after it has fallen on one end, the whole scene turned about the vertical.
+    fn fallen(turned: f64) -> [f64; 5] {
+        let shape = SharedShape::cuboid(16., 4., 2.);
+        let table = SharedShape::cuboid(2000., 2000., 10.);
+        let annuli = crate::collision::Annuli::new();
+        let mass = shape.mass_properties(1.);
+        let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(), inverse_inertia: inertia, friction: 0.5, rolling_resistance: 0., narrow_geometry: Default::default() }];
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let turn = UnitQuaternion::from_axis_angle(&V::z_axis(), turned);
+        let tilt = UnitQuaternion::from_axis_angle(&V::y_axis(), 0.4);
+        let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::from_parts(V::new(0., 0., 12.).into(), turn * tilt)];
+        // Bodies start with the inertia that their parts have in their own axes, as a world is built.
+        let mut bodies: Vec<_> = [(0., M::zeros()), (1., inertia)].map(|(inverse_mass, inverse_inertia)| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia }).into();
+        rest::with_realtime(|m| *m = Memory::default());
+        for k in 0..25 {
+            tick(&geometry, &mut poses, &mut bodies, 0.002, V::new(0., 0., -9810.), None, k as f64 * 0.002);
+        }
+        rest::with_realtime(|m| *m = Memory::default());
+        let (v, w) = (turn.inverse() * bodies[1].velocity, turn.inverse() * bodies[1].spin);
+        [poses[1].translation.z, v.x, v.z, w.x, w.y]
+    }
+
+    #[test]
+    fn a_piece_falls_the_same_whichever_way_it_is_turned() {
+        let straight = fallen(0.);
+        assert!(straight[4].abs() > 1., "the stick must have struck the table with one end: {straight:?}");
+        for turned in [0.7, 1.5707963, 2.9] {
+            let other = fallen(turned);
+            for (a, b) in straight.iter().zip(&other) {
+                assert!((a - b).abs() < 0.02 * (1. + a.abs()), "turned by {turned}: {other:?} instead of {straight:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_bodies_stuck_from_both_sides_forget_their_loads() {
+        let spot = |up: f64, gap: f64| Spot { at: [0.; 3], normal: [0., 0., up], gap, mu: 0.5, impulse: [0., 0., 10. * up], damp: 0., kept: [0.; 3] };
+        let loads = |mut spots: Vec<Spot>| {
+            forget_stuck(&mut spots);
+            spots.iter().map(|s| s.impulse[2].abs()).collect::<Vec<_>>()
+        };
+        assert_eq!(loads(vec![spot(1., -0.6), spot(-1., -0.4)]), [0., 0.]);
+        // Pressed deep from one side, or held in a slot that fits: every load stays.
+        assert_eq!(loads(vec![spot(1., -0.6), spot(1., -0.4)]), [10., 10.]);
+        assert_eq!(loads(vec![spot(1., -0.6), spot(-1., -0.001)]), [10., 10.]);
+    }
 }
