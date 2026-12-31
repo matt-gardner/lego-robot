@@ -8,13 +8,14 @@ import argparse, json, os, sys, time
 from pathlib import Path
 import numpy as np
 p = argparse.ArgumentParser(); p.add_argument('engine'); p.add_argument('--piles', type=int, default=12); p.add_argument('--seed', type=int, default=1)
-p.add_argument('--far', type=float, nargs=2, default=(0., 0.)); p.add_argument('--only', nargs='*'); p.add_argument('--set', nargs='*', default=[])
+p.add_argument('--far', type=float, nargs=2, default=(0., 0.)); p.add_argument('--only', nargs='*'); p.add_argument('--arm', action='store_true'); p.add_argument('--set', nargs='*', default=[])
 a = p.parse_args()
 os.environ.update(dict(x.split('=', 1) for x in a.set)); sys.path[:0] = [a.engine]
 from one_tick import SETTINGS
 for k, v in SETTINGS.items(): os.environ.setdefault(k, v)
 import legophys
-from so101 import arm_planner as planner
+from types import SimpleNamespace
+from so101 import arm_planner as planner, demo_recorder
 from so101.demo_recorder import rotation
 from so101.pile_state import load_pile
 D = Path('/mnt/dockyard/lego-robot-data/data')
@@ -22,6 +23,11 @@ report = json.loads((D / 'sft/revisions' / json.loads((D / 'sft/CURRENT.json').r
 kept_out = set(report.get('validation_piles', {})) | {x for s in json.loads((D / 'sft/held_piles.json').read_bytes()).values() for x in s}
 tuned = {f'pile_{x}' for x in ('0113', '0265', '0308', '0179', '0538', '1387', '1830', '1002', '1215', '1101', '0914', '0892', '1934', '0331', '0934')}
 trained = {r[0] for r in json.load(open('/tmp/slow/all.json'))} - kept_out - tuned
+if a.arm:
+    demo_recorder.engine = lambda *_, **__: legophys
+    wide = json.loads(sorted((D / 'robot').glob('robot-6d84*.json'))[0].read_bytes())
+    for thing in wide['description']['fixed']:
+        if thing['kind'] == 'plane': thing['size'][:2] = [2.5, 2.5]
 rng = np.random.default_rng(a.seed)
 names = a.only or list(rng.permutation(sorted(trained))[:a.piles])
 for name in names:
@@ -39,7 +45,9 @@ for name in names:
         level = (c[:, 2] + poses[i, 2]).max() + .002  # The next one starts above this one.
     poses[:, :2] += a.far
     w = None
-    for raw, q in zip(pile.part_bytes, poses.tolist()):
+    if a.arm:  # The robot at the origin on a table of 5 m, as on the simulator's open table.
+        w = demo_recorder.build_world(SimpleNamespace(doc=wide), pile.part_bytes, poses, [])
+    for raw, q in zip(pile.part_bytes, poses.tolist()) if w is None else ():
         if w is None: w = legophys.World.from_catalog_part(raw.decode(), xyz=q[:3], wxyz=q[3:])
         else: w.add_catalog_part(raw.decode(), q[:3], q[3:])
     low = lambda: min((c @ rotation(np.asarray(q)[3:]).T + np.asarray(q)[:3])[:, 2].min() for c, q in zip(clouds, w.poses())) + .003

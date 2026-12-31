@@ -562,6 +562,27 @@ impl Seen {
         crate::face_normal::correct_poly(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew);
         crate::face_clip::refine(first.as_ref(), second.as_ref(), &rel, prediction, &mut anew, &[]);
         crate::seam::fix(first.as_ref(), second.as_ref(), &rel, &mut anew);
+        // On the table every corner of a hull or box that is near its face counts. The search gives a single point where a
+        // large plate lies a little deep: its ends then sink in turn and it never comes to rest.
+        for m in anew.iter_mut().filter(|m| a == 0 && !m.points.is_empty() && nb.get(&m.subshape2).is_none() && nb.end_clips(m.subshape2).is_empty()) {
+            let (one, two) = (crate::collision::leaf(first, m.subshape1).unwrap(), crate::collision::leaf(second, m.subshape2).unwrap());
+            let Some(half) = one.as_cuboid().map(|c| c.half_extents) else { continue };
+            let k = m.local_n1.iamax();
+            let side = m.local_n1[k].signum();
+            let corners: Vec<Point3<f32>> = if let Some(h) = two.as_convex_polyhedron() { h.points().to_vec() } else if let Some(c) = two.as_cuboid() {
+                (0..8).map(|i| Point3::from(c.half_extents.zip_map(&Vector3::new(i & 1, i >> 1 & 1, i >> 2 & 1), |h, s| if s == 0 { h } else { -h }))).collect()
+            } else { continue };
+            let local = m.subshape_pos1.unwrap_or_default().inv_mul(&(rel * m.subshape_pos2.unwrap_or_default()));
+            let near: Vec<_> = corners.iter().map(|p| (local * p, p)).map(|(at, p)| (side * at[k] - half[k], at, p)).filter(|x| x.0 <= prediction).collect();
+            // Beyond the face's sides, or not facing it squarely, the search's answer stands.
+            if m.local_n1[k].abs() < PLANE as f32 || near.is_empty() || near.iter().any(|(_, at, _)| (0..3).any(|j| j != k && at[j].abs() > half[j])) {
+                continue;
+            }
+            let none = rapier3d::parry::shape::PackedFeatureId::UNKNOWN;
+            m.local_n1 = Vector3::ith(k, side);
+            m.local_n2 = local.inverse_transform_vector(&-m.local_n1);
+            m.points = near.iter().map(|&(gap, mut at, p)| { at[k] = side * half[k]; rapier3d::parry::query::TrackedContact::new(at, *p, none, none, gap) }).collect();
+        }
         // The box and hull search now and then answers with a far side of a shape, or with a point of neither. No two
         // sub-shapes can overlap by more than their boxes do; the one-shot query decides instead then. Where that fails too,
         // nothing is known: these are asked again in the next tick, not remembered as apart.
