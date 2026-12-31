@@ -13,6 +13,7 @@ from pathlib import Path
 import place_error
 import numpy as np
 
+from arrival import arrived
 from audit_table import family
 from turned_near_piece import between, closing_way
 from so101 import arm_planner as planner
@@ -26,6 +27,7 @@ def one(job):
     begin, target = doc['correction']['decision_tick'], doc['command']['target_index']
     with np.load(folder / 'motion.npz') as file:
         phases, joints, bodies, times = (file[key] for key in ('tick_phase', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s'))
+        phases = arrived(phases, file['requested_joint_targets_rad'])
     close = begin + int(np.flatnonzero(phases[begin:] == 'close')[0])
     hands = np.array([place_error.ARM.site(joints[t].astype(float)) for t in [*range(begin, close, STEP), close]])
     end, up = hands[-1], (hands[:, 2] - hands[-1, 2]) * 1e3
