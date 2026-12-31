@@ -361,6 +361,11 @@ const DESCENT: usize = 48;
 /// again takes longer.
 const LONGER: usize = 8;
 
+/// A step that is not finite must not be taken: the largest change of speed does not tell, for `max` passes over NaN.
+fn finite(du: &[S]) -> bool {
+    du.iter().flatten().all(|x| x.is_finite())
+}
+
 impl Problem {
     fn contacts(&self, u: &[S], law: &Law) -> Contacts {
         let mut all = Contacts { plain: Vec::with_capacity(self.spots.len()), wide: Vec::new(), runs: Vec::with_capacity(self.pairs.len()) };
@@ -409,6 +414,9 @@ impl Problem {
             (0..n).for_each(|i| x[order.place(i)] = g[i]);
             order.solve(&h, &mut x);
             (0..n).for_each(|i| du[i] = x[order.place(i)]);
+            if !finite(&du) {
+                break;
+            }
             // Slope of the function on the way along du: a line from the masses, and what the contacts give.
             let (mut a, mut b) = (0., 0.);
             for i in 0..n {
@@ -484,7 +492,9 @@ impl Problem {
             (0..n).for_each(|i| (0..6).for_each(|k| u[i][k] += far * du[i][k]));
             let largest = dv.iter().map(|v| dot(v, v)).fold(0., f64::max).sqrt();
             (cost.change, cost.missed, cost.wrong) = (largest * far, 0., 0.);
-            if largest < path.settled {
+            // Only where nothing moves any more: to end here, short of a whole step that will do, leaves the impulses out of
+            // balance, by most for light pieces.
+            if largest < 1e-3 * path.settled {
                 break;
             }
         }
@@ -560,6 +570,11 @@ impl Problem {
             order.solve(&h, &mut x);
             (0..n).for_each(|i| du[i] = x[order.place(i)]);
             cost.factor += began.elapsed().as_secs_f64() * 1e6;
+            if !finite(&du) {
+                // Contacts so near to the sides of their cones that the equations break down.
+                cost.change = f64::INFINITY;
+                return false;
+            }
             let (mut largest, mut missed, mut wrong) = (0f64, 0f64, 0f64);
             for i in 0..n {
                 (0..6).for_each(|k| u[i][k] += du[i][k]);
@@ -647,6 +662,16 @@ mod tests {
                 assert!((a - b).abs() < 3., "{quick:?} against {sure:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_solve_whose_equations_break_down_goes_the_sure_way() {
+        // A body whose mass is no longer positive in one direction of spin: no step of the quick way is finite.
+        let spots = || vec![spot([0.; 3], [0., 0., 1.], 0.)];
+        let mut mass = body(1., 30.);
+        mass[5][5] = -1e9;
+        let (p, u, cost) = solved([0., 0., -10., 0., 0., 0.], mass, spots(), Path { sure: true, ..PATH });
+        assert!(u.iter().all(|x| x.is_finite()) && p.spots[0].impulse.iter().all(|x| x.is_finite()), "{u:?} {cost:?}");
     }
 
     #[test]

@@ -60,7 +60,7 @@ free cores should set `LEGOPHYS_CONTACT_THREADS=4`. Those that are set appear in
 | `LEGOPHYS_SOFT_JOINTS` | 1 | 0: joint friction before the contacts instead of with them |
 | `LEGOPHYS_SOFT_SLEEP` | 1 | 0: no piece sleeps |
 | `LEGOPHYS_SOFT_CALM` | 20 | Change of speed (mm/s) in the last tick from which on the solver starts as far out as it can |
-| `LEGOPHYS_SOFT_STEPS`, `_SETTLED` | 12, 0.2 | Most solver steps, and the change of speed (mm/s) at which it stops earlier |
+| `LEGOPHYS_SOFT_STEPS`, `_SETTLED` | 12, 0.2 | Steps of the quick solver after which the sure one may finish, and the change of speed (mm/s) at which it stops earlier. With 8 a tick in a dragged pile takes a sixth less, but pressed tiles turn more wrongly |
 | `LEGOPHYS_CONE_BEGIN`, `_LEAST` | 10, 0.003 | How far from the exact law it starts at most, and how near it ends, mm/s |
 | `LEGOPHYS_CONE_SHRINK`, `_HOLD` | 0.1, 0.05 | Shrinking of that distance per step; how near a contact may come to its cone's side |
 | `LEGOPHYS_CONE_SHARE` | 0.5 | Part of the way that a slip goes per step. At 0.25, together with `CONTACT_NEAR_FIRST`, 17 of 18 tiles tipped |
