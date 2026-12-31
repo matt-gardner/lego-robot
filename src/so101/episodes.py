@@ -46,7 +46,8 @@ class PreparedStart:
         recorder.start = np.asarray(recorder.start, float)
         recorder.world = trial.demo.world = None
         self.trial = trial
-        if trial.own_build:
+        retold = str((trajectory.doc.get('correction') or {}).get('use', '')).startswith('start only')  # An old scene with another order: only the start is meant, its motion serves the old one.
+        if trial.own_build or retold:
             return
         if any(self.late['joint_offset']):  # The recording's targets do not fit a shifted start, so test the same start without the shift.
             PreparedStart(arm, trajectory, {name: value for name, value in late.items() if name != 'joint_offset'}, limit_s, True, build)
