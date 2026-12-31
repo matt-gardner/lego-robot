@@ -30,6 +30,7 @@ TRY_S, WHOLE_S, USE = 240., 600., 'measured only, not taught'
 SHOVES = .002, .006, .008, .010, .012, .015
 LADDER = json.loads(Path(__file__).with_name('hemmed_ladder.json').read_text())
 MOVED = .005  # Metres.
+MOST = 5  # Tries by the ladder: of 48 pieces, 9 got a fifth or sixth and one of these worked.
 
 
 def tries_of(rules, begin, toward):
@@ -45,7 +46,7 @@ def tries_of(rules, begin, toward):
     for name, limits in levels:
         skip = [] if again else skip
         for _ in range(each):
-            if time.process_time() - began > WHOLE_S:
+            if time.process_time() - began > WHOLE_S or rules == 'new' and len(skip) == MOST:
                 return
             thought = time.process_time()
             try:
