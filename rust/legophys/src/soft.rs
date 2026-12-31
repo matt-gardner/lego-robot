@@ -49,6 +49,10 @@ pub struct Path {
     pub sure: bool,
     pub loose: f64,
     pub missed: f64,
+    /// Most solves with slips that stay, where slips that follow did not settle, and the speed (mm/s) by which contacts may
+    /// still yield for a slip that is off.
+    pub rounds: usize,
+    pub agreed: f64,
 }
 
 #[derive(Clone, Debug)]

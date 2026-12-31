@@ -168,9 +168,12 @@ impl<const D: usize> Point<D> {
     /// or it swings back and forth between contacts.
     fn follow(&mut self, share: f64) {
         let last = self.slip;
-        self.slip = 0.;
-        let (x, q) = self.springs();
-        self.slip = last + share * ((dot(&q, &q).sqrt() - self.mu * x.max(0.)).max(0.) / self.soft - last);
+        self.slip = last + share * (self.slip_now() - last);
+    }
+    fn slip_now(&self) -> f64 {
+        let (along, v) = self.split(&self.v);
+        let q: [f64; D] = from_fn(|k| self.held[k] - self.soft * v[k]);
+        (dot(&q, &q).sqrt() - self.mu * (self.push - self.firm * along).max(0.)).max(0.) / self.soft
     }
     /// The dual speed that fits an impulse.
     fn dual(&self, p: f64, f: &[f64; D]) -> (f64, [f64; D]) {
@@ -204,7 +207,6 @@ impl<const D: usize> Point<D> {
 
     /// Begin at the nearest impulse in the cone, moved inside.
     fn begin(&mut self, inside: f64) {
-        self.follow(1.);
         self.project();
         (self.p, self.f) = self.aim;
         self.p += inside;
@@ -338,8 +340,6 @@ macro_rules! of_pair {
 
 /// Steps that Newton's method may take where the quick way has not settled.
 const DESCENT: usize = 48;
-/// Solves with slips that stay, where slips that follow did not settle.
-const ROUNDS: usize = 2;
 /// Further steps that slips which follow may take until the change is small enough: often it nearly is, and to begin
 /// again takes longer.
 const LONGER: usize = 8;
@@ -384,7 +384,7 @@ impl Problem {
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
         // Of every spot: speed at the start of a step, and its change.
         let (mut from, mut dv) = (vec![[0.; 6]; self.spots.len()], vec![[0.; 6]; self.spots.len()]);
-        each!(all, c => { c.follow(1.); c.project(); });
+        each!(all, c => c.project());
         for _ in 0..DESCENT {
             cost.steps += 1;
             self.assemble(u, all, order, &mut h, &mut g);
@@ -453,13 +453,16 @@ impl Problem {
         let clock = Instant::now();
         let mut cost = Cost::default();
         let mut all = self.contacts(u, law);
+        each!(all, c => c.follow(1.));
         let (first, begun) = (all.clone(), u.to_vec());
         if !self.approach(&mut all, path, path.near, true, u, order, &mut cost) && path.sure {
             // The slips have led each other round in circles. With slips that stay the problem is convex and settles:
             // first with those of the start, then with those that go with the answer.
             all = first;
             u.copy_from_slice(&begun);
-            for round in 0..ROUNDS {
+            for round in 0..path.rounds {
+                // Halfway only from the third on, or two contacts may swing against each other.
+                each!(all, c => c.follow(if round < 2 { 1. } else { 0.5 }));
                 let (from, before) = (all.clone(), u.to_vec());
                 let near = if round == 0 { path.begin } else { path.near.min(0.1 * path.begin) };
                 if !self.approach(&mut all, path, near, false, u, order, &mut cost) {
@@ -467,6 +470,12 @@ impl Problem {
                     all = from;
                     u.copy_from_slice(&before);
                     self.descend(&mut all, path, u, order, &mut cost);
+                }
+                // A slip that is off by this much lets its contact yield, or lifts it, with the speed `off`.
+                let mut off = 0f64;
+                each!(all, c => off = off.max(c.mu * (c.slip_now() - c.slip).abs()));
+                if round > 0 && off < path.agreed {
+                    break;
                 }
             }
         }
@@ -537,6 +546,7 @@ mod tests {
 
     /// Solve one contact at a fixed speed.
     fn settle(c: &mut Point<3>) {
+        c.follow(1.);
         c.begin(1.);
         for k in 0..40 {
             c.prepare(10. * 0.3f64.powi(k), 0.1);
@@ -555,7 +565,7 @@ mod tests {
     }
 
     const LAW: Law = Law { weight: 45., ease: 0.02, hair: 0.01, step: 0.002, keep: 1. };
-    const PATH: Path = Path { begin: 10., near: 10., least: 1e-4, shrink: 0.1, share: 0.5, hold: 0.05, steps: 200, settled: 1e-6, sure: false, loose: 30., missed: 0. };
+    const PATH: Path = Path { begin: 10., near: 10., least: 1e-4, shrink: 0.1, share: 0.5, hold: 0.05, steps: 200, settled: 1e-6, sure: false, loose: 30., missed: 0., rounds: 2, agreed: 0. };
 
     /// Solve for a body, with the arm at rest beside it.
     fn solved(free: S, inertia: Six, spots: Vec<Spot>, path: Path) -> (Problem, S, Cost) {
