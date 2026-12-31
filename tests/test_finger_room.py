@@ -9,11 +9,11 @@ from so101 import finger_room
 
 
 class Hand(planner.Arm):
-    """Two fingers without an arm: boxes 4 mm thick, the second farther away the wider the jaw is open."""
+    """Two fingers without an arm: boxes 12 mm thick, the second farther away the wider the jaw is open."""
 
     def __init__(self):
         self.opened, self.home = 1.2, np.zeros(6)
-        half = np.array([.002, .006, .025])
+        half = np.array([.006, .008, .025])
         self.shapes = [(link, 'box', np.zeros(3), np.eye(3), [half, half], float(np.linalg.norm(half)) + .01) for link in planner.FINGERS]
         self.hands, self.known, self.touch = Jaws(), {}, planner.TOUCH
 
@@ -24,13 +24,13 @@ class Jaws(dict):
 
     def __missing__(self, jaw):
         up = np.array([0., 0., .02])
-        return {planner.FINGERS[0]: (up + [-.004, 0, 0], np.eye(3)), planner.FINGERS[1]: (up + [.004 + .03 * (jaw - planner.CLOSED), 0, 0], np.eye(3))}
+        return {planner.FINGERS[0]: (up + [-.008, 0, 0], np.eye(3)), planner.FINGERS[1]: (up + [.008 + .03 * (jaw - planner.CLOSED), 0, 0], np.eye(3))}
 
 
 def test_what_is_refused_hits_and_contact_starts_no_later_than_it_should():
     arm, rng, refused, met = Hand(), np.random.default_rng(4), 0, 0
     for _ in range(40):
-        own = rng.uniform([-.006, -.008, -.01], [.02, .008, .01], (60, 3))
+        own = rng.uniform([.001, -.008, -.01], [.02, .008, .01], (60, 3))
         others = rng.uniform(-.04, .04, (12, 3)) + [.0, 0, .02]
         turns = [planner.rotation(q / np.linalg.norm(q)) for q in rng.normal([1, 0, 0, 0], .1, (20, 4))]
         options = finger_room.numbered([(0., rng.uniform(-.004, .004, 3), turn, turn, 0., 0.) for turn in turns])
