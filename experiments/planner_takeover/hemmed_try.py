@@ -80,6 +80,25 @@ def shifts(going):
     return np.sort(end[others])[::-1] * 1e3, np.sort(way[others])[::-1] * 1e3
 
 
+def held_longer(going, seconds=2.):
+    """Hold on after the check has passed: how far the piece slides (mm) and turns (degrees) in the hand meanwhile, and whether both jaws still press on it. The motion that is kept ends before."""
+    demo, recorder, arm = going.demo, going.recorder, going.arm
+
+    def in_hand():
+        hand = arm.site(np.asarray(demo.world.joints(), float))
+        back, pose = planner.rotation(hand[3:]).T, np.asarray(demo.pose, float)
+        middle = pose[:3] + planner.rotation(pose[3:]) @ planner.box_centre(demo.cloud)
+        return back @ (middle - hand[:3]), back @ planner.rotation(pose[3:])
+    (a, turn_a), high = in_hand(), float(demo.pose[2])
+    try:
+        recorder.hold(seconds)
+    except demo_recorder.Failed as error:
+        return dict(error=str(error))
+    b, turn_b = in_hand()
+    angle = np.degrees(np.arccos(np.clip((np.trace(turn_a.T @ turn_b) - 1) / 2, -1, 1)))
+    return dict(slides_mm=round(float(np.linalg.norm(b - a)) * 1e3, 2), turns_deg=round(float(angle), 2), sinks_mm=round((high - float(demo.pose[2])) * 1e3, 2), pressed=bool(grasping.both_jaws_press(recorder)))
+
+
 def study(job):
     args, piece, rules = job
     pile, target = piece['pile'], int(piece['target'])
@@ -105,6 +124,8 @@ def study(job):
             found['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'data'), dict(name=name, recording=f'{pile}/{folder.name}', late=new_starts.LATE, weights=None), trajectory,
                                                  dict(decision=0, tick=tick, tries=[found['tries'][-1]], kind='as recorded'), going, at_frames(going.recorder.requested, tick - 1, 50), start.late['tick'], target,
                                                  dict(state_repeats=True, policy_plan_rad=None, attempt=name, source_state='recording', use=USE)))
+            demo_recorder.ATTEMPT_LIMIT = 4 * TRY_S
+            found['held'] = held_longer(going)
     except Exception as error:
         found.update(error=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc())
     found['seconds'] = round(time.time() - began, 1)
