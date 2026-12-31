@@ -37,7 +37,7 @@ import turned_near_piece
 
 turning = side.turning
 BESIDE, HIGH, RIGHT = .025, .025, .06  # Metres, metres; share that stands right.
-TURNS = (.09, 0., 10.), (.29, 10., 30.), (.43, 30., 60.), (.19, 60., 90.)  # Shares of the others' turns, in degrees: asked for are 15, 30, 40 and 15% of all, and large ones fail more often.
+TURNS = (.03, 0., 10.), (.24, 10., 30.), (.46, 30., 60.), (.27, 60., 90.)  # Shares of the others' turns, in degrees: asked for are 15, 30, 40 and 15% of all, and large ones fail more often or end at a nearer grasp.
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
