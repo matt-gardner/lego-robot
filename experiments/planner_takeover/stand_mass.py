@@ -214,6 +214,8 @@ def main():
     parser.add_argument('--flow', choices=flowing.KINDS, default=FLOW)
     parser.add_argument('--panel', type=Path, help='only the piles named in this file, for measuring; never for training. All must be ask-only or guard piles')
     parser.add_argument('--first', type=Path, help='piles that come before all others')
+    parser.add_argument('--fewest', type=int, default=2, help='pieces a pile must have')
+    parser.add_argument('--not-again', type=Path, nargs='*', default=[], help='folders of earlier runs, whose piles are left out')
     args = parser.parse_args()
     assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel needs EVALUATION-ONLY in its folder name'
     vars(args).update(near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=bool(args.panel), corrections=args.out / 'all')
@@ -227,12 +229,13 @@ def main():
         only = set(args.panel.read_text().split())
         assert only <= asked | guard_piles(args.data), 'a panel pile that training may use'
         banned = everything - only | names
+    banned |= {path.name.split('-')[0] for folder in args.not_again for path in (folder / 'states').glob('*.json')}
     sizes = {'small': [], 'middle': [], 'large': []}
     for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
         if path.parent.name not in banned:
             doc = json.loads(path.read_text())
             count = len(doc['plan'])
-            if 1 < count <= 170 and planner_sha(path) not in hashes:
+            if args.fewest <= count <= 170 and planner_sha(path) not in hashes:
                 sizes['small' if count < 40 else 'middle' if count < 80 else 'large'].append(path.parent.name)
     order = np.random.default_rng(args.seed)
     lots = {key: iter(sorted((some[i] for i in order.permutation(len(some))), key=lambda name: name not in first)) for key, some in sizes.items()}
