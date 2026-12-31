@@ -296,7 +296,7 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
 
 
 def gentle(make, start):
-    """``make(longer)``, a way ``longer`` times as long as usual: by just as much as its targets need to stay within ``GENTLE`` usual changes of ``start``, up to ``MOST_LONGER``."""
+    """``make(longer)``, a short way ``longer`` times as long as usual: by just as much as its targets need to stay within ``GENTLE`` usual changes of ``start``, up to ``MOST_LONGER``."""
     shown = (np.arange(1, 51) / FPS / DT).round().astype(int) - 1
     for longer in np.arange(1., MOST_LONGER + .01, .1):
         way = make(longer)
@@ -305,13 +305,7 @@ def gentle(make, start):
     return way
 
 
-def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
-    """``quickest_way``, with a ``gentle`` start."""
-    first = len(quickest_way(arm, points, speed, seconds, least, peak, ramps)) * DT
-    return gentle(lambda longer: quickest_way(arm, points, speed, seconds, least if longer == 1 else first * longer, peak, ramps), points[0])
-
-
-def quickest_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
+def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK, longer=1.):
     """``smooth_way``'s path through ``points``, travelled so that a hand that stands gets going at once: it speeds up within
     ``ramps[0]`` s, goes on at the greatest speed that recordings have on their way down (or turn at), and brakes over ``ramps[1]`` s.
 
@@ -327,7 +321,7 @@ def quickest_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
     top = min(1., math.sqrt(gone[-1] / ramps_s)) if gone[-1] > 0 else 1.
     up, brake = ramps[0] * top, ramps[1] * top
     whole = max(gone[-1] / top + (up + brake) / 2, 1e-6)
-    count = max(1, round(max(whole, least, LEAST_S) / DT))
+    count = max(1, round(longer * max(whole, least, LEAST_S) / DT))
     t = np.arange(0, count + 1) / count * whole
     ease = lambda u: np.clip(u, 0., 1.) ** 2 * (3 - 2 * np.clip(u, 0., 1.))
     pace = top * np.minimum(ease(t / up) if top else 1., ease((whole - t) / brake))
@@ -359,7 +353,7 @@ def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False):
         sites = [arm.site(q)[:3] for q in points]
         turns, moves = [np.abs(b - a)[:5].max() for a, b in zip(points, points[1:])], [np.linalg.norm(b - a) for a, b in zip(sites, sites[1:])]
         seconds = [leg_seconds(turn, move, last=i == len(turns) - 1) for i, (turn, move) in enumerate(zip(turns, moves))]
-        way = quick_way(arm, points, speed, seconds, OPEN_S * abs(end[5] - joints[5])) if quick else gentle(lambda longer: smooth_way(points, speed, longer * np.asarray(seconds)), joints)
+        way = gentle(lambda longer: quick_way(arm, points, speed, seconds, OPEN_S * abs(end[5] - joints[5]), longer=longer) if quick else smooth_way(points, speed, longer * np.asarray(seconds)), joints)
         way = np.clip(way, limits[:, 0], limits[:, 1])
         shown = way[::max(1, min(25, len(way) // 12))]
         if not any(blocked(arm, obstacles, q, start, sites[-1]) for q in shown) and arm.camera_clear(shown, obstacles.others) and arm.passes_itself([joints, *shown, end]):
@@ -388,7 +382,8 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
     share = np.maximum(np.maximum(turns, .02) / sum(turns) if sum(turns) > .02 else np.ones(len(turns)), .15)
     opening = OPEN_S * abs(end[5] - joints[5])
     seconds = max(0. if quick else opening, leg_seconds(sum(turns), sum(np.linalg.norm(b[:3] - a[:3]) for a, b in zip(sites, sites[1:]))))
-    way = quick_way(arm, points, speed, seconds * share / share.sum(), opening) if quick else gentle(lambda longer: smooth_way(points, speed, longer * seconds * share / share.sum()), joints)
+    legs = seconds * share / share.sum()
+    way = gentle(lambda longer: quick_way(arm, points, speed, legs, opening, longer=longer) if quick else smooth_way(points, speed, longer * legs), joints)
     u = np.minimum(1., np.arange(1, len(way) + 1) * DT / min(.3, len(way) * DT / 2))
     way[:, 5] = joints[5] + (end[5] - joints[5]) * u ** 3 * (10 - 15 * u + 6 * u * u)
     way = np.clip(way, limits[:, 0], limits[:, 1])
