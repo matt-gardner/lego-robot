@@ -21,6 +21,7 @@ from so101 import arm_planner as planner
 from so101.pile_state import load_pile
 
 DT, SHUT, BESIDE, OVER, STOOD, APART, STEP = .002, -.1, .030, .035, 2., 1., 25
+ONLY_CLOSE = False  # "stands ready" is not used: in ways-a closing on the spot failed 11 times of 11 (31 Dec), such hands stand a little wrong. "right already" closes there too if the grasp is right, and otherwise corrects.
 
 
 def look(arm, folder, line, part):
@@ -51,7 +52,7 @@ def look(arm, folder, line, part):
             ready = meets is not None and joints[tick][5] >= meets
         found.append((k, tick, ready))
     chosen = [next((row for row in found if row[2]), None)]
-    chosen = [(chosen[0][0], chosen[0][1], 'stands ready')] if chosen[0] else []
+    chosen = [(chosen[0][0], chosen[0][1], 'stands ready' if ONLY_CLOSE else 'right already')] if chosen[0] else []
     for k, tick, _ in found:
         if len(chosen) < 2 and all(abs(tick - other) * DT >= APART for _, other, _ in chosen):
             chosen.append((k, tick, 'right already'))

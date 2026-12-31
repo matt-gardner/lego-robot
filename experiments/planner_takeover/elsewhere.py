@@ -43,6 +43,7 @@ MADE_BY = dict(name='planner start')  # No policy brought the arm to its start; 
 STARTS = {'after a grasp': .25, 'after a place': .2, 'after a push': .15, 'after a view': .15, 'anywhere free': .25}
 RISES, HIGH = (.03, .06, .10, .15), (.03, .25)  # Metres straight up before looking, the least that will do; and of a free start over what lies below.
 PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 60.  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles; processor's seconds to look for a grasp that fits.
+MORE_ROLL = math.radians(5)
 FEWEST_BIG = 40
 
 
@@ -70,7 +71,28 @@ class FreeTrial(PolicyTrial):
         self.begin(30.)
 
 
-class Elsewhere(LadderLook):
+class SmallerTurn:
+    """Leaves out a grasp to which the wrist would roll farther than to the same one with the jaws the other way round, if that lies within its limits. ``recorded_grasps`` compares the turns of the hand in space, which says little about
+    a wrist that is far from its middle already."""
+
+    def fit(self, obstacles, option, joints, as_recorded=False):
+        grasp = super().fit(obstacles, option, joints, as_recorded)
+        if grasp is None:
+            return None
+        now, roll, (low, high) = self.recorder.request[4], grasp['at'][4], self.trial.limits[4]
+        others = [other for other in (roll - math.pi, roll + math.pi) if low <= other <= high]
+        return None if any(abs(other - now) < abs(roll - now) - MORE_ROLL for other in others) else grasp
+
+
+class GraspFit(SmallerTurn, grasping.Continuation):
+    pass
+
+
+class PlaceFit(SmallerTurn, command_continuation.Place):
+    pass
+
+
+class Elsewhere(SmallerTurn, LadderLook):
     """Rises first where the hand stands too low to look; needs no look where the camera has the piece already."""
 
     def way_to_look(self, obstacles):
@@ -211,7 +233,7 @@ def study(job):
                 except planner.NoPlan as error:
                     row['refused'].append(str(error))
                     continue
-            look = (command_continuation.Place if goal else grasping.Continuation)(trial, arm.site(trial.demo.world.joints()))
+            look = (PlaceFit if goal else GraspFit)(trial, arm.site(trial.demo.world.joints()))
             look.look()
             level = fits(look)
             if level is None:
