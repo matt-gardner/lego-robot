@@ -40,8 +40,9 @@ ENGINES = {
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6', 'LEGOPHYS_STICK_FILTER': '0'}),
     '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9': dict(commit='96bd3280', defaults={}),
+    'f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e': dict(commit='c8403e0e', defaults={}),
 }
-ENGINE_SHA256 = '3b4176af7d51086c387ac938f50bc87a35b082c0f6f3fb60261b3506b93fd5b9'  # 0.7.0rc5, the real-time step, for tests and practice.
+ENGINE_SHA256 = 'f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e'  # 0.7.0rc6, the real-time step, for tests and practice.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact'}
 # What the builds before the real-time step (those with ``defaults``) ran with.
 OLD_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',

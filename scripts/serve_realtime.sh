@@ -12,4 +12,4 @@ export LEGOPHYS_CONTACT_THREADS=1
 case "$2" in /*) exchange=$2 ;; *) exchange=/mnt/dockyard/lego-robot-data/data/collection-logs/episode-tests/$2 ;; esac
 cache=${CACHE:-/home/claude/start-cache-realtime}
 mkdir -p "$cache" "$exchange"
-exec nice -n "${NICE:-0}" "${PYTHON:-/home/claude/.dockyard-venvs/lego-readers/bin/python}" scripts/serve_episodes.py "$1" "$exchange" --mode "$3" --processes "$4" --slots "$5" --preparers "${6:-4}" --touches ${STATES:+--states} --cache "$cache" --wheels "${WHEELS:-/mnt/dockyard/lego-robot-data/data/engine/rc5}" --time-limit "${LIMIT:-3600}" --idle-limit 86400
+exec nice -n "${NICE:-0}" "${PYTHON:-/home/claude/.dockyard-venvs/lego-readers/bin/python}" scripts/serve_episodes.py "$1" "$exchange" --mode "$3" --processes "$4" --slots "$5" --preparers "${6:-4}" --touches ${STATES:+--states} --cache "$cache" --wheels "${WHEELS:-/mnt/dockyard/lego-robot-data/data/engine/rc6}" --time-limit "${LIMIT:-3600}" --idle-limit 86400
