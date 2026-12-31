@@ -257,7 +257,7 @@ fn links_of<'a>(robot: Option<&'a arm::coupled::Robot>, frames: &'a [Isometry3<f
 pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Option<&arm::coupled::Robot>) -> Vec<([usize; 2], f64)> {
     let frames = robot.map_or([Isometry3::identity(); 6], |r| r.frames());
     let mut touches = Vec::new();
-    fast_contacts::Finder::new(0.).find(geometry, poses, &links_of(robot, &frames), None, &mut touches);
+    fast_contacts::Finder::query(geometry, poses, &links_of(robot, &frames), robot.is_some(), &mut touches);
     let mut deepest = std::collections::BTreeMap::<[usize; 2], f64>::new();
     for t in &touches {
         for p in t.points[..t.count as usize].iter().filter(|p| p.gap < 0.) {

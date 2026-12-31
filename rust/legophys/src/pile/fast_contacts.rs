@@ -173,6 +173,8 @@ pub(crate) struct Finder {
     /// Largest relative motion (mm) before a pair is searched again.
     pub bound: f64,
     pub count: Count,
+    /// Only what overlaps is asked for (true: and only of the arm's links): the other pairs are left out.
+    overlaps_of: Option<bool>,
 }
 
 /// How much of a printed part (mm) its thinned hull may leave out (LEGOPHYS_CONTACT_THIN; 0: whole hulls).
@@ -272,6 +274,26 @@ impl Finder {
         Finder { bound, ..Default::default() }
     }
 
+    /// What reaches into what at these poses, searched from nothing: of pieces and links, or only of the links with the rest.
+    /// Kept from the query before are only the boxes and thinned hulls, which follow from the shapes; building them for 130
+    /// pieces took 6 ms, more than the step.
+    pub fn query(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, only_links: bool, out: &mut Vec<Touch>) {
+        thread_local! { static LAST: std::cell::RefCell<(Vec<SharedShape>, Finder)> = std::cell::RefCell::default(); }
+        LAST.with(|last| {
+            let (shapes, finder) = &mut *last.borrow_mut();
+            let now = || (0..poses.len()).map(|i| geometry.shape(i)).chain(links.shapes);
+            // The shapes are held here, so an equal address is the same shape.
+            if shapes.len() != now().count() || !shapes.iter().zip(now()).all(|(a, b)| std::sync::Arc::ptr_eq(&a.0, &b.0)) {
+                *finder = Finder::new(0.);
+                *shapes = now().cloned().collect();
+            }
+            finder.last.clear();
+            finder.seen.clear();
+            finder.overlaps_of = Some(only_links);
+            finder.find(geometry, poses, links, None, out);
+        });
+    }
+
     /// `ways`: the search is done again within the tick, for bodies that were found to move farther than it looked: how far each
     /// goes in this tick (mm; 0 or missing: as before). It only widens: what the first search handed over is handed over again.
     pub fn find(&mut self, geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, ways: Option<&[f64]>, out: &mut Vec<Touch>) {
@@ -321,6 +343,9 @@ impl Finder {
                     near.push((a.min(b), a.max(b)));
                 }
             }
+        }
+        if let Some(of_links) = self.overlaps_of {
+            near.retain(|&(a, b)| (b >= pieces || !of_links) && boxes[a].intersects(&boxes[b]));
         }
         near.sort_unstable();
         let mut count = Count { near: near.len(), sweep_s: busy() - clock, ..Default::default() };
