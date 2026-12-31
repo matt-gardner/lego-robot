@@ -1,0 +1,294 @@
+//! The step of soft.rs with load and friction in one cone, by an interior point method: a jam, where each of the two
+//! needs the other, comes about within one solve.
+//!
+//! A contact's impulse is r = (load p, friction f) with |f| <= mu p. Its springs give z = (push - w v along the normal,
+//! held - w v across it), and r - z = W y, where W holds the springs' weights and y, a speed, lies in the dual cone:
+//! y along the normal >= mu |y across|, with r . y = 0. Taken alone that law lifts a sliding contact by mu times its
+//! slip. The push is therefore lowered by just that much (de Saxce), with the slip of the step before.
+//!
+//! In each step every contact moves its r and its y as far as their cones allow, so that only the speeds are shared and
+//! no contact holds up another. What is then missing from r - z = W y is part of the next step.
+use crate::inner::{gather, Path, Push};
+use crate::newton::{Six, Symbolic};
+use crate::soft::{cross, dot, times, Cost, Law, Problem, S, T};
+use std::time::Instant;
+
+const ZERO: Six = [[0.; 6]; 6];
+/// Friction coefficients below this count as this: the cone must have an inside.
+const LEAST_MU: f64 = 1e-3;
+
+#[derive(Clone, Copy, Default)]
+struct Point {
+    at: T,
+    n: T,
+    mu: f64,
+    firm: f64,
+    soft: f64,
+    push: f64,
+    held: T,
+    v: T,
+    slip: f64,
+    /// Impulse, and the dual speed.
+    p: f64,
+    f: T,
+    s: f64,
+    t: T,
+    /// Of this step: impulse at no change of speed, and the stiffness as in `Push`.
+    aim: (f64, T),
+    d: T,
+    along: f64,
+    slide: f64,
+    twist: f64,
+    across: f64,
+    given: T,
+}
+
+/// Share of the way from inside the cone |b| <= a along (da, db) at which it is left; infinite if it is not.
+fn room(a: f64, b: &T, da: f64, db: &T) -> f64 {
+    // x t^2 + 2 y t + z = 0 with z > 0: the smallest root above 0.
+    let (x, y, z) = (da * da - dot(db, db), a * da - dot(b, db), (a * a - dot(b, b)).max(0.));
+    let inner = y * y - x * z;
+    if inner < 0. || (y >= 0. && x >= 0.) {
+        return f64::INFINITY;
+    }
+    let root = inner.sqrt();
+    let t = if y <= 0. { z / (root - y) } else { (y + root) / -x };
+    if t >= 0. { t } else { f64::INFINITY }
+}
+
+/// Move by `far` of the way, at most the whole, and never by rounding across the side of the cone |b| <= scale a.
+fn walk(a: &mut f64, b: &mut T, da: f64, db: &T, scale: f64, far: f64) {
+    let mut far = far.min(1.);
+    for _ in 0..60 {
+        let (x, y) = (*a + far * da, std::array::from_fn(|k| b[k] + far * db[k]));
+        if x * scale > dot(&y, &y).sqrt() {
+            (*a, *b) = (x, y);
+            return;
+        }
+        far *= 0.5;
+    }
+}
+
+impl Point {
+    /// What the springs give at the present speed, less the lift that the slip would add.
+    fn springs(&self) -> (f64, T) {
+        let along = dot(&self.n, &self.v);
+        let q: T = std::array::from_fn(|k| self.held[k] - self.soft * (self.v[k] - along * self.n[k]));
+        (self.push - self.firm * (along + self.mu * self.slip), q)
+    }
+    /// The slip that goes with the load: what of the springs' pull friction cannot hold.
+    fn follow(&mut self) {
+        self.slip = 0.;
+        let (x, q) = self.springs();
+        self.slip = (dot(&q, &q).sqrt() - self.mu * x.max(0.)).max(0.) / self.soft;
+    }
+    /// The dual speed that fits an impulse.
+    fn dual(&self, p: f64, f: &T) -> (f64, T) {
+        let (x, q) = self.springs();
+        ((p - x) / self.firm, std::array::from_fn(|k| (f[k] - q[k]) / self.soft))
+    }
+
+    /// Begin at the nearest impulse in the cone, moved inside.
+    fn begin(&mut self, inside: f64) {
+        self.follow();
+        let (x, q) = self.springs();
+        let (mu, firm, soft) = (self.mu, self.firm, self.soft);
+        let size = dot(&q, &q).sqrt();
+        (self.p, self.f) = if size <= mu * x {
+            (x, q)
+        } else if -x / firm >= mu * size / soft {
+            (0., [0.; 3])
+        } else {
+            let load = (x / firm + mu * size / soft) / (1. / firm + mu * mu / soft);
+            (load, q.map(|k| k * mu * load / size))
+        };
+        self.p += inside;
+        (self.s, self.t) = self.dual(self.p, &self.f);
+    }
+
+    /// Move towards the forecast (p, f) and the dual speed that fits it, `hold` short of the cones' sides.
+    fn advance(&mut self, p: f64, f: &T, hold: f64) {
+        let mu = self.mu;
+        let (s, t) = self.dual(p, f);
+        let (dp, df): (f64, T) = (p - self.p, std::array::from_fn(|k| f[k] - self.f[k]));
+        let (ds, dt): (f64, T) = (s - self.s, std::array::from_fn(|k| t[k] - self.t[k]));
+        // Both by the same share, or one reaches its side while the other is still far from it.
+        let far = (1. - hold) * room(self.p * mu, &self.f, dp * mu, &df).min(room(self.s / mu, &self.t, ds / mu, &dt));
+        walk(&mut self.p, &mut self.f, dp, &df, mu, far);
+        walk(&mut self.s, &mut self.t, ds, &dt, 1. / mu, far);
+    }
+
+    /// Prepare a step towards r o y = `product`.
+    fn prepare(&mut self, product: f64) {
+        let mu = self.mu;
+        // In both, the cone is |b| <= a: a = mu p, b = f and a = s / mu, b = t. (Their product is that of r and y.)
+        let (ra, ya) = (mu * self.p, self.s / mu);
+        let inside = |a: f64, b: &T| { let b = dot(b, b).sqrt(); ((a - b) * (a + b)).max(1e-20 * a * a).max(1e-40) };
+        let (rr, yy) = (inside(ra, &self.f), inside(ya, &self.t));
+        let (r, y) = (rr.sqrt(), yy.sqrt());
+        let size = y / r;
+        // Nesterov and Todd's H = size (2 g g' - J) with H r = y.
+        let both = (ya * ra + dot(&self.t, &self.f)) / (r * y);
+        let half = 1. / (2. * (1. + both.max(0.))).sqrt();
+        let across: T = std::array::from_fn(|k| (self.t[k] / y - self.f[k] / r) * half);
+        let g = dot(&across, &across).sqrt();
+        self.d = if g > 1e-12 { across.map(|k| k / g) } else { [0.; 3] };
+        let g = if g > 1e-12 { g } else { 0. };
+        // 1/W + H in the plane of the normal and d, and inverted.
+        let a = 1. / self.firm + size * mu * mu * (1. + 2. * g * g);
+        let b = 2. * size * mu * (1. + g * g).sqrt() * g;
+        let side = 1. / self.soft + size;
+        let c = side + 2. * size * g * g;
+        // a c - b b without its cancelling part.
+        let det = c / self.firm + size * mu * mu * ((1. + 2. * g * g) / self.soft + size);
+        self.along = c / det;
+        self.twist = -b / det;
+        self.across = 1. / side;
+        self.slide = a / det - self.across;
+        // Aim of the step where no speed changes: towards the product, and what is missing from r - z = W y.
+        let (s, t) = self.dual(self.p, &self.f);
+        let x = mu * (product * ra / rr - ya) + self.s - s;
+        let z: T = std::array::from_fn(|k| -product * self.f[k] / rr - t[k]);
+        let (dp, df) = self.stiff(x, &z);
+        self.aim = (self.p + dp, std::array::from_fn(|k| self.f[k] + df[k]));
+    }
+
+    /// Stiffness times a speed (along, across).
+    fn stiff(&self, x: f64, z: &T) -> (f64, T) {
+        let d = dot(&self.d, z);
+        (self.along * x + self.twist * d, std::array::from_fn(|k| self.across * z[k] + (self.slide * d + self.twist * x) * self.d[k]))
+    }
+}
+
+impl Problem {
+    pub fn cone(&mut self, law: &Law, path: &Path, u: &mut [S], order: &Symbolic, limit: usize, settled: f64) -> Cost {
+        let (n, w) = (self.mass.len(), law.weight);
+        let arm = n - 1;
+        let clock = Instant::now();
+        let mut cost = Cost::default();
+        let start = self.point_speeds(u);
+        // Speed, mm/s: load and dual speed of a point come to its square times w.
+        let mut speed = path.begin;
+        let mut points: Vec<Point> = self.spots.iter().zip(start).map(|(s, v)| {
+            let along = dot(&s.normal, &s.impulse);
+            // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
+            let firm = w + s.damp;
+            let closing = if along > 0. { w } else { firm };
+            let push = law.keep * along.max(0.) - if s.gap > 0. { closing * s.gap / law.step } else { w * s.gap / (law.step + law.ease) };
+            let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
+            let mut c = Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() };
+            c.begin(w * speed);
+            c
+        }).collect();
+        let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
+        let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
+        for _ in 0..limit {
+            cost.steps += 1;
+            let began = Instant::now();
+            points.iter_mut().for_each(|c| c.prepare(w * speed * speed));
+            h.fill(ZERO);
+            for i in 0..n {
+                let off: S = std::array::from_fn(|k| self.free[i][k] - u[i][k]);
+                g[i] = times(&self.mass[i], &off);
+                h[order.at(i, i).0] = self.mass[i];
+            }
+            for pair in &self.pairs {
+                gather(pair, |i| points[i].at, arm, order, &mut h, &mut g, |i| {
+                    let c = &points[i];
+                    Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: c.along - c.across, d: c.d, slide: c.slide, twist: c.twist, across: c.across }
+                });
+            }
+            cost.assembly += began.elapsed().as_secs_f64() * 1e6;
+            let began = Instant::now();
+            order.factor(&mut h);
+            (0..n).for_each(|i| x[order.place(i)] = g[i]);
+            order.solve(&h, &mut x);
+            (0..n).for_each(|i| du[i] = x[order.place(i)]);
+            cost.factor += began.elapsed().as_secs_f64() * 1e6;
+            let mut largest = 0f64;
+            for i in 0..n {
+                (0..6).for_each(|k| u[i][k] += du[i][k]);
+            }
+            let last = speed <= path.least;
+            speed = (speed * path.shrink.sqrt()).max(path.least);
+            for pair in &self.pairs {
+                let r = self.between(pair, &du);
+                for c in &mut points[pair.spots.clone()] {
+                    let t = cross(&[r[3], r[4], r[5]], &c.at);
+                    let dv = [r[0] + t[0], r[1] + t[1], r[2] + t[2]];
+                    largest = largest.max(dot(&dv, &dv));
+                    let along = dot(&c.n, &dv);
+                    let (dp, df) = c.stiff(along, &std::array::from_fn(|k| dv[k] - along * c.n[k]));
+                    let (p, f): (f64, T) = (c.aim.0 - dp, std::array::from_fn(|k| c.aim.1[k] - df[k]));
+                    c.given = std::array::from_fn(|k| p * c.n[k] + f[k]);
+                    (0..3).for_each(|k| c.v[k] += dv[k]);
+                    c.advance(p, &f, path.hold);
+                    if cost.steps <= law.follow {
+                        c.follow();
+                    }
+                }
+            }
+            cost.change = largest.sqrt();
+            if cost.change < settled && last {
+                break;
+            }
+        }
+        for (s, c) in self.spots.iter_mut().zip(&points) {
+            // What damping gives is not remembered: it would add up instead of calming anything.
+            let load = (c.p + s.damp * dot(&c.n, &c.v)).clamp(0., 2. * c.p);
+            s.kept = std::array::from_fn(|k| load * c.n[k] + c.f[k]);
+            s.impulse = c.given;
+        }
+        cost.rest = clock.elapsed().as_secs_f64() * 1e6 - cost.assembly - cost.factor;
+        cost
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(push: f64, held: T, v: T) -> Point {
+        Point { n: [0., 0., 1.], mu: 0.5, firm: 3., soft: 2., push, held, v, ..Point::default() }
+    }
+
+    /// Solve one contact at a fixed speed.
+    fn settle(c: &mut Point) {
+        c.begin(1.);
+        for k in 0..40 {
+            c.prepare(10. * 0.3f64.powi(k));
+            let (p, f) = c.aim;
+            c.advance(p, &f, 0.05);
+            c.follow();
+        }
+    }
+
+    #[test]
+    fn sliding_contact_keeps_the_load_of_its_spring() {
+        let mut c = point(4., [0.; 3], [-10., 0., 0.]);
+        settle(&mut c);
+        assert!((c.p - 4.).abs() < 1e-6 && (c.f[0] - 2.).abs() < 1e-6, "{} {:?}", c.p, c.f);
+    }
+
+    #[test]
+    fn sticking_contact_gives_what_its_springs_ask() {
+        let mut c = point(4., [0.5, 0.2, 0.], [-0.1, 0., 0.]);
+        settle(&mut c);
+        assert!((c.p - 4.).abs() < 1e-6 && (c.f[0] - 0.7).abs() < 1e-6 && (c.f[1] - 0.2).abs() < 1e-6, "{} {:?}", c.p, c.f);
+    }
+
+    #[test]
+    fn parting_contact_gives_nothing() {
+        let mut c = point(-1., [0.; 3], [3., 0., 2.]);
+        settle(&mut c);
+        assert!(c.p.abs() < 1e-6 && dot(&c.f, &c.f) < 1e-10, "{} {:?}", c.p, c.f);
+    }
+
+    #[test]
+    fn way_out_of_a_cone() {
+        assert!((room(1., &[0.; 3], -1., &[0.; 3]) - 1.).abs() < 1e-12);
+        assert!((room(1., &[0.; 3], 0., &[2., 0., 0.]) - 0.5).abs() < 1e-12);
+        assert!((room(1., &[0.5, 0., 0.], 1., &[2., 0., 0.]) - 0.5).abs() < 1e-12);
+        assert!(room(1., &[0.5, 0., 0.], 1., &[0.5, 0., 0.]).is_infinite());
+    }
+}

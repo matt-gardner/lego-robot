@@ -8,6 +8,7 @@ mod depen;
 mod fast_rows;
 mod newton;
 mod inner;
+mod cone;
 mod soft;
 mod spin_predict;
 pub mod collision;

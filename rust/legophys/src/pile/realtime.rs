@@ -29,6 +29,11 @@ struct Settings {
     dump: Option<String>,
     /// Interior point steps instead of Newton's.
     inner: bool,
+    /// The same with load and friction in one cone.
+    cone: bool,
+    /// Its path, and steps in which the slip follows.
+    cone_path: crate::inner::Path,
+    follow: usize,
     /// Change of speed (mm/s) in the last tick from which on the solver starts with loose bounds; 0: always.
     calm: f64,
     path: crate::inner::Path,
@@ -53,6 +58,15 @@ fn settings() -> &'static Settings {
         watch: setting("LEGOPHYS_SOFT_WATCH", 0.) as usize,
         dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
         inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
+        cone: setting("LEGOPHYS_SOFT_CONE", 0.) > 0.,
+        cone_path: crate::inner::Path {
+            begin: setting("LEGOPHYS_CONE_BEGIN", 10.),
+            rub: 0.,
+            shrink: setting("LEGOPHYS_CONE_SHRINK", 0.1),
+            least: setting("LEGOPHYS_CONE_LEAST", 0.003),
+            hold: setting("LEGOPHYS_CONE_HOLD", 0.05),
+        },
+        follow: setting("LEGOPHYS_CONE_FOLLOW", 0.) as usize,
         calm: setting("LEGOPHYS_SOFT_CALM", 20.),
         path: crate::inner::Path {
             begin: setting("LEGOPHYS_SOFT_BEGIN", 1.),
@@ -238,7 +252,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             deep = (s.gap, i);
         }
     }
-    if o.log > 0 && deep.0 < -2. {
+    if o.log > 0 && deep.0 < -2. && p.pairs[..touches.len()].last().is_some_and(|c| deep.1 < c.spots.end) {
         let k = p.pairs.iter().position(|c| c.spots.contains(&deep.1)).unwrap();
         let (t, i) = (&touches[k], deep.1 - p.pairs[k].spots.start);
         let place = |b: u32| if (b as usize) < n { poses[b as usize] } else { frames[b as usize - n] };
@@ -249,12 +263,14 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     if let Some(folder) = &o.dump {
         dump(folder, (t_now / dt).round() as usize, &p, &u);
     }
-    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: o.follow, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
     let start = u.clone();
     // The less the last tick changed, the nearer to its answer this one starts.
     let near = if o.calm > 0. { (*changed / o.calm).clamp(1e-3, 1.) } else { 1. };
     let path = crate::inner::Path { begin: (o.path.begin * near).max(o.path.least), rub: o.path.rub * near, ..o.path };
-    let cost = if o.inner {
+    let cost = if o.cone {
+        p.cone(&law, &crate::inner::Path { begin: (o.cone_path.begin * near).max(o.cone_path.least), ..o.cone_path }, &mut u, &order, o.steps, o.settled)
+    } else if o.inner {
         p.inner(&law, &path, &mut u, &order, o.steps, o.settled)
     } else {
         p.solve(&law, &mut u, &order, o.steps, o.settled)

@@ -10,29 +10,31 @@ use std::time::Instant;
 
 const ZERO: Six = [[0.; 6]; 6];
 
-/// A point: its pull on the second body, and its stiffness along n n' + slide d d' + across.
-struct Push {
-    pull: T,
-    n: T,
-    along: f64,
-    d: T,
-    slide: f64,
-    across: f64,
+/// A point: its pull on the second body, and its stiffness along n n' + slide d d' + twist (n d' + d n') + across.
+pub(crate) struct Push {
+    pub pull: T,
+    pub n: T,
+    pub along: f64,
+    pub d: T,
+    pub slide: f64,
+    pub twist: f64,
+    pub across: f64,
 }
 
+/// Add a pair's stiffness and pull to the equations.
 #[inline(always)]
-fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic, h: &mut [Six], g: &mut [S], mut push: impl FnMut(usize) -> Push) {
+pub(crate) fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic, h: &mut [Six], g: &mut [S], mut push: impl FnMut(usize) -> Push) {
     // Lower half: (0,0), (1,0) and (1,1) blocks of the pair's stiffness, and its pull.
     let (mut a, mut b, mut c, mut pull) = ([[0.; 3]; 3], [[0.; 3]; 3], [[0.; 3]; 3], [0.; 6]);
     for i in pair.spots.clone() {
-        let Push { pull: p, n, along, d, slide, across } = push(i);
+        let Push { pull: p, n, along, d, slide, twist, across } = push(i);
         let e = at(i);
         let t = cross(&e, &p);
         (0..3).for_each(|k| { pull[k] += p[k]; pull[k + 3] += t[k]; });
         let mut s = [[0.; 3]; 3];
         for r in 0..3 {
             for k in 0..3 {
-                s[r][k] = along * n[r] * n[k] + slide * d[r] * d[k];
+                s[r][k] = along * n[r] * n[k] + slide * d[r] * d[k] + twist * (n[r] * d[k] + d[r] * n[k]);
             }
             s[r][r] += across;
         }
@@ -203,7 +205,7 @@ impl Problem {
             for pair in &self.pairs {
                 gather(pair, |i| points[i].at, arm, order, &mut h, &mut g, |i| {
                     let c = &points[i];
-                    Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: c.firm * c.share - w * c.part, d: c.f, slide: -w * c.bend, across: w * c.part }
+                    Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: c.firm * c.share - w * c.part, d: c.f, slide: -w * c.bend, twist: 0., across: w * c.part }
                 });
             }
             cost.assembly += began.elapsed().as_secs_f64() * 1e6;
