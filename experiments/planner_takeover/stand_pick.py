@@ -24,8 +24,8 @@ DT, SHUT, BESIDE, OVER, STOOD, APART, STEP = .002, -.1, .030, .035, 2., 1., 25
 ONLY_CLOSE = False  # "stands ready" is not used: in ways-a closing on the spot failed 11 times of 11 (31 Dec), such hands stand a little wrong. "right already" closes there too if the grasp is right, and otherwise corrects.
 
 
-def look(arm, folder, line, part):
-    """``(seconds stood free, seconds stood touching, moments)`` of one failed try."""
+def look(arm, folder, line, part, skip=0):
+    """``(seconds stood free, seconds stood touching, moments)`` of one failed try. ``skip``: so many decisions at its start are not the policy's."""
     name, target, rows = line['attempt'], line['target'], line['outcome']['touches']['rows']
     with np.load(folder / 'motion' / f'{name}.npz') as file:
         motion = {key: file[key] for key in ('tick_joint_positions_rad', 'requested_joint_targets_rad', 'body_poses_xyz_wxyz', 'time_s')}
@@ -38,6 +38,7 @@ def look(arm, folder, line, part):
     def there(tick):
         hand, piece = arm.site(joints[tick])[:3], body(tick)[:3]
         return told[max(0, tick - 1), 5] >= SHUT and np.linalg.norm(hand[:2] - piece[:2]) < BESIDE and hand[2] - piece[2] < OVER
+    first = max(first, ticks[skip]) if skip < len(ticks) else len(joints)
     held = lambda tick: any(piece != target for _, piece, *_ in last(rows, tick))  # Touching the told piece itself is no hindrance.
     known = [tick for tick in range(first, min(len(joints), lifted or len(joints)), STEP) if there(tick)]
     stood = np.array([tick for tick in known if not held(tick)])
@@ -66,6 +67,7 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--not-piles', type=Path, nargs='*', default=[])
     parser.add_argument('--most', type=int, default=4)
+    parser.add_argument('--skip', type=int, default=0, help='decisions at the start of every try that are not the policy\'s, 2 in any-n3')
     args = parser.parse_args()
     arm, tasks, chosen, times, rows = new_starts.begin(args.data), defaultdict(list), {}, {}, []
     other = args.data.parent / 'other-commands'
@@ -77,7 +79,7 @@ def main():
     for (pile, target), lines in sorted(tasks.items()):
         part, some = load_pile(args.data / 'piles' / pile).part_bytes[target], []
         for line in lines:
-            free, touching, moments = look(arm, args.attempts, line, part)
+            free, touching, moments = look(arm, args.attempts, line, part, args.skip)
             times[line['attempt']] = dict(free_s=free, touching_s=touching, moments=moments)
             if moments:
                 chosen[line['attempt']] = moments
