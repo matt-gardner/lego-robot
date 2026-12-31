@@ -10,6 +10,7 @@ grasped there, so that far ones are not lost. OUT/states/NUMBER.json tells every
 """
 import argparse
 import copy
+import hashlib
 import json
 import math
 import multiprocessing
@@ -137,8 +138,24 @@ class ElsewherePlace(Elsewhere, command_continuation.Place):
     """The same, and then on to the goal: only grasps with which it can be reached, and put down with a slanted hand where an upright one does not get to."""
 
 
-def drawn_radius(rng):
-    return float(rng.uniform(*RADII[int(rng.choice(len(RADII), p=[share for share, *_ in RADII]))][1:]))
+FAR_RADII = ((.04, .13, .15), (.26, .15, .24), (.25, .24, .30), (.45, .30, .36))  # With --far: doors 345 mm away on the play page were missed by 5 to 6 cm (Matt's plays of 31 Dec).
+THIN, STANDS, THIN_SHARE = .010, .022, .3  # Metres: a panel, door or window no thicker than this that stands at least so high; share of the tries that take one, if the pile has any.
+
+
+def thin_standing(scene):
+    """Pieces that stand upright on a narrow edge."""
+    found = []
+    for i, cloud in enumerate(scene.clouds):
+        if np.ptp(cloud[:, 2]) >= STANDS:
+            level = cloud[:, :2] - cloud[:, :2].mean(0)
+            if np.ptp(level @ np.linalg.eigh(np.cov(level.T))[1][:, 0]) <= THIN:
+                found.append(i)
+    return found
+
+
+def drawn_radius(rng, far=False):
+    radii = FAR_RADII if far else RADII
+    return float(rng.uniform(*radii[int(rng.choice(len(radii), p=[share for share, *_ in radii]))][1:]))
 
 
 def under_foot(points):
@@ -213,10 +230,11 @@ def one_number(job):
         names = args.big if big else args.small
         name = names[(number if big and number >= args.more_big_from else number // 2) % len(names)]  # No pile twice.
         pile, kind = load_pile(args.data / 'piles' / name), str(rng.choice(list(STARTS), p=list(STARTS.values())))
-        radius = drawn_radius(rng)
+        radius = drawn_radius(rng, args.far)
         if args.command == 'place':
             arm.slanted = True
-            row['goal_radius_m'] = goal_radius = drawn_radius(rng)
+            row['goal_radius_m'] = goal_radius = drawn_radius(rng, args.far)
+        thin = args.far and rng.random() < THIN_SHARE
         row.update(pile=name, pieces=len(pile.poses), start=kind, radius_m=radius)
         for _ in range(PLACES):
             if time.process_time() - began > SEARCH_S:
@@ -225,6 +243,9 @@ def one_number(job):
             targets = [i for i in planner.target_order(resting.clouds, 'grasp', rng) if not planner.covered(resting, i)]
             if not targets:
                 break
+            if thin and (upright := set(thin_standing(resting))):
+                targets = [i for i in targets if i in upright] or targets
+                row['thin'] = targets[0] in upright
             target, azimuth, turn = int(targets[0]), float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), float(rng.uniform(-math.pi, math.pi))
             scene = planner.place_scene(pile.part_bytes, pile.poses, [], target, azimuth, radius, turn)
             if any(under_foot(cloud) for cloud in scene.clouds):
@@ -331,6 +352,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=1200)
     parser.add_argument('--numbers', type=int, nargs='*', help='only these')
+    parser.add_argument('--far', action='store_true', help='nearly half of the pieces and goals 30 to 36 cm away, and more thin pieces that stand upright')
     parser.add_argument('--more-big-from', type=int, default=10 ** 6, help='from this number on three of four piles have 40 pieces or more')
     args = parser.parse_args()
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
@@ -338,7 +360,7 @@ def main():
     banned = names | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
     small, big = [], []
     for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
-        if path.parent.name not in banned and (args.data / 'trajectories' / path.parent.name).is_dir():  # Only piles that training has already.
+        if path.parent.name not in banned and not int(hashlib.sha256(path.parent.name.encode()).hexdigest(), 16) % 5 == 0 and ((args.data / 'trajectories' / path.parent.name).is_dir() or args.far and int(path.parent.name.split('_')[1]) > 5000):  # Only piles that training has already, or those built for it.
             count = len(json.loads(path.read_text())['plan'])
             if count > 1 and load_pile(path).sha256 not in hashes:
                 (big if FEWEST_BIG <= count <= 170 else small).append(path.parent.name)
