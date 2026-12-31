@@ -67,10 +67,12 @@ fn settings() -> &'static Settings {
         cone: setting("LEGOPHYS_SOFT_CONE", 1.) > 0.,
         cone_path: crate::inner::Path {
             begin: setting("LEGOPHYS_CONE_BEGIN", 10.),
-            rub: 0.,
+            rub: setting("LEGOPHYS_CONE_SHARE", 0.5),
             shrink: setting("LEGOPHYS_CONE_SHRINK", 0.1),
             least: setting("LEGOPHYS_CONE_LEAST", 0.003),
             hold: setting("LEGOPHYS_CONE_HOLD", 0.05),
+            patience: 4,
+            loose: setting("LEGOPHYS_CONE_LOOSE", 30.),
         },
         follow: setting("LEGOPHYS_CONE_FOLLOW", 1000.) as usize,
         calm: setting("LEGOPHYS_SOFT_CALM", 20.),
@@ -80,6 +82,8 @@ fn settings() -> &'static Settings {
             shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
             least: setting("LEGOPHYS_SOFT_LEAST", 0.01),
             hold: 0.1,
+            patience: 1,
+            loose: 0.,
         },
     })
 }

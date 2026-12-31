@@ -16,10 +16,6 @@ use std::time::Instant;
 const ZERO: Six = [[0.; 6]; 6];
 /// Friction coefficients below this count as this: the cone must have an inside.
 const LEAST_MU: f64 = 1e-3;
-/// A solve goes on past its limit of steps, up to so many times that, while a step still changes a speed by more than
-/// this, mm/s: such speeds would throw pieces about.
-const LOOSE: f64 = 10.;
-const PATIENCE: usize = 4;
 
 #[derive(Clone, Copy, Default)]
 struct Point {
@@ -80,11 +76,13 @@ impl Point {
         let q: T = std::array::from_fn(|k| self.held[k] - self.soft * (self.v[k] - along * self.n[k]));
         (self.push - self.firm * (along + self.mu * self.slip), q)
     }
-    /// The slip that goes with the load: what of the springs' pull friction cannot hold.
-    fn follow(&mut self) {
+    /// The slip that goes with the load: what of the springs' pull friction cannot hold. Only `share` of the way there,
+    /// or it swings back and forth between contacts.
+    fn follow(&mut self, share: f64) {
+        let last = self.slip;
         self.slip = 0.;
         let (x, q) = self.springs();
-        self.slip = (dot(&q, &q).sqrt() - self.mu * x.max(0.)).max(0.) / self.soft;
+        self.slip = last + share * ((dot(&q, &q).sqrt() - self.mu * x.max(0.)).max(0.) / self.soft - last);
     }
     /// The dual speed that fits an impulse.
     fn dual(&self, p: f64, f: &T) -> (f64, T) {
@@ -94,7 +92,7 @@ impl Point {
 
     /// Begin at the nearest impulse in the cone, moved inside.
     fn begin(&mut self, inside: f64) {
-        self.follow();
+        self.follow(1.);
         let (x, q) = self.springs();
         let (mu, firm, soft) = (self.mu, self.firm, self.soft);
         let size = dot(&q, &q).sqrt();
@@ -191,7 +189,7 @@ impl Problem {
         // slide in just this step may lift a little.
         let (first, begun) = (points.clone(), u.to_vec());
         let mut follow = law.follow > 0;
-        for _ in 0..PATIENCE * limit {
+        for _ in 0..path.patience * limit {
             cost.steps += 1;
             let began = Instant::now();
             points.iter_mut().for_each(|c| c.prepare(w * speed * speed));
@@ -233,15 +231,15 @@ impl Problem {
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     c.advance(p, &f, path.hold);
                     if follow && cost.steps <= law.follow {
-                        c.follow();
+                        c.follow(path.rub);
                     }
                 }
             }
             cost.change = largest.sqrt();
-            if cost.change < settled && last || cost.steps >= limit && cost.change < LOOSE && (follow || cost.steps >= limit + limit / 2) {
+            if cost.change < settled && last || cost.steps >= limit && cost.change < path.loose && (follow || cost.steps >= limit + limit / 2) {
                 break;
             }
-            if follow && cost.steps >= limit {
+            if follow && cost.steps >= limit && path.patience > 1 {
                 follow = false;
                 points.copy_from_slice(&first);
                 u.copy_from_slice(&begun);
@@ -274,7 +272,7 @@ mod tests {
             c.prepare(10. * 0.3f64.powi(k));
             let (p, f) = c.aim;
             c.advance(p, &f, 0.05);
-            c.follow();
+            c.follow(1.);
         }
     }
 

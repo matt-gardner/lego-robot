@@ -144,6 +144,10 @@ pub struct Path {
     pub least: f64,
     /// How near to its bounds a contact may come, relative to the products.
     pub hold: f64,
+    /// How many times its limit of steps a solve may take while a step still changes a speed by more than `loose`, mm/s:
+    /// such speeds would throw pieces about.
+    pub patience: usize,
+    pub loose: f64,
 }
 
 impl Problem {
