@@ -249,17 +249,23 @@ fn links_of<'a>(robot: Option<&'a arm::coupled::Robot>, frames: &'a [Isometry3<f
     }
 }
 
+/// How far apart (mm) a link of the arm and a piece may be and still count as touching. A firm grip presses in by only 0.02 um,
+/// less than the search is exact to: a brick held with 17 N was told as not touched in two of three ticks. In steady grips the
+/// gap was up to 0.6 um; with 3 um hardly anything is told that is not pressed.
+const TOUCHING: f64 = 3e-3;
+
 /// Which bodies reach into each other at these poses, by how much (mm, deepest point of each pair; bodies, or body and link
-/// numbered after the bodies): what the step itself would find, but searched from nothing, so that it changes and
-/// inherits nothing.
+/// numbered after the bodies; with an arm only its links, and also what they touch without a depth, then below 0): what the step
+/// itself would find, but searched from nothing, so that it changes and inherits nothing.
 pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Option<&arm::coupled::Robot>) -> Vec<([usize; 2], f64)> {
     let frames = robot.map_or([Isometry3::identity(); 6], |r| r.frames());
+    let within = if robot.is_some() { TOUCHING } else { 0. };
     let mut touches = Vec::new();
     fast_contacts::Finder::query(geometry, poses, &links_of(robot, &frames), robot.is_some(), &mut touches);
     let mut deepest = std::collections::BTreeMap::<[usize; 2], f64>::new();
     for t in &touches {
-        for p in t.points[..t.count as usize].iter().filter(|p| p.gap < 0.) {
-            let d = deepest.entry(t.pair.map(|b| b as usize)).or_insert(0.);
+        for p in t.points[..t.count as usize].iter().filter(|p| p.gap < within) {
+            let d = deepest.entry(t.pair.map(|b| b as usize)).or_insert(f64::NEG_INFINITY);
             *d = d.max(-p.gap);
         }
     }

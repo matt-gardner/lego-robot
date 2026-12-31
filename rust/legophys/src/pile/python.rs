@@ -1031,6 +1031,8 @@ impl World {
         }
         hits
     }
+    /// Which links touch which bodies (0: the table) at exactly the current poses; signed gaps in metres, below 0 where
+    /// they overlap. In the real-time step up to 3 um apart counts as touching, for even a firm grip overlaps by far less.
     fn current_arm_contacts(&self) -> Vec<(usize, usize, f64)> {
         if let Some(found) = self.step_overlaps(true) {
             return found;
