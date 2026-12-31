@@ -96,6 +96,18 @@ pub(crate) struct Memory {
     /// The pull of each joint's dry friction while it moves; 0: the joint is held.
     pull: [f64; 6],
     rest: Vec<Rest>,
+    /// What touched in the last tick, for those who ask; not saved.
+    pub held: Vec<Held>,
+}
+
+/// A point at which two bodies touched in the last tick, and what it gave the second.
+#[derive(Clone, Copy)]
+pub(crate) struct Held {
+    pub pair: [usize; 2],
+    /// On the first body, mm in the world.
+    pub at: V,
+    pub gap: f64,
+    pub impulse: V,
 }
 
 /// How long a piece has stayed near one place.
@@ -163,7 +175,7 @@ impl Memory {
     }
     #[cfg(feature = "python")]
     pub fn load((finder, impulses, (changed, pull, rest)): Saved) -> Self {
-        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed, pull, rest }
+        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed, pull, rest, held: Vec::new() }
     }
 }
 
@@ -251,21 +263,19 @@ fn links_of<'a>(robot: Option<&'a arm::coupled::Robot>, frames: &'a [Isometry3<f
     }
 }
 
-/// Which bodies reach into each other at these poses, by how much (mm, deepest point of each pair; bodies, or body and link
-/// numbered after the bodies): what the step itself would find, but searched from nothing, so that it changes and
-/// inherits nothing.
-pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Option<&arm::coupled::Robot>) -> Vec<([usize; 2], f64)> {
+/// Where bodies reach into each other at these poses (bodies, or body and link numbered after the bodies): what the step
+/// itself would find, but searched from nothing, so that it changes and inherits nothing.
+pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Option<&arm::coupled::Robot>) -> Vec<Held> {
     let frames = robot.map_or([Isometry3::identity(); 6], |r| r.frames());
     let mut touches = Vec::new();
     fast_contacts::Finder::query(geometry, poses, &links_of(robot, &frames), robot.is_some(), &mut touches);
-    let mut deepest = std::collections::BTreeMap::<[usize; 2], f64>::new();
+    let mut found = Vec::new();
     for t in &touches {
-        for p in t.points[..t.count as usize].iter().filter(|p| p.gap < 0.) {
-            let d = deepest.entry(t.pair.map(|b| b as usize)).or_insert(0.);
-            *d = d.max(-p.gap);
-        }
+        let pair = t.pair.map(|b| b as usize);
+        let com = (poses[pair[0]] * geometry.center(pair[0])).coords;
+        found.extend(t.points[..t.count as usize].iter().filter(|p| p.gap < 0.).map(|p| Held { pair, at: com + p.arms[0], gap: p.gap, impulse: V::zeros() }));
     }
-    deepest.into_iter().collect()
+    found
 }
 
 /// How far (mm) a piece may end inside another for want of a contact before the tick is done again.
@@ -300,7 +310,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
         body.inverse_inertia = turn * geometry.inertia(b) * turn.transpose();
     }
     let mut memory = rest::with_realtime(std::mem::take);
-    let Memory { finder, touches, impulses, changed, pull, rest } = &mut memory;
+    let Memory { finder, touches, impulses, changed, pull, rest, held } = &mut memory;
     let frames = robot.as_ref().map_or([Isometry3::identity(); 6], |r| r.frames());
     let links = links_of(robot.as_deref(), &frames);
     static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -520,7 +530,18 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
     impulses.clear();
     impulses.extend(carried);
     impulses.extend(keys.into_iter().zip(&p.spots).map(|(id, s)| (id, [V::from(s.kept), V::from(s.kept_couple)])));
-    // For those who ask what pushed whom. The solver leaves a trace of load on every point that is near.
+    // For those who ask what touches. The solver leaves a trace of load on every point that is near.
+    held.clear();
+    let place = |t: &Touch, s: &crate::fast_touch::Spot, impulse: V| {
+        let pair = t.pair.map(|b| b as usize);
+        Held { pair, at: com[pair[0]] + s.arms[0] + origin, gap: s.gap, impulse: if impulse.norm() > TRACE { impulse } else { V::zeros() } }
+    };
+    for t in &still {
+        held.extend(t.points[..t.count as usize].iter().map(|s| place(t, s, impulses.get(&(t.pair, s.id)).map_or(V::zeros(), |x| x[0]))));
+    }
+    for (t, c) in touches.iter().zip(&p.pairs) {
+        held.extend(t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]).map(|(s, x)| place(t, s, V::from(x.impulse))));
+    }
     let led = crate::impulse_ledger::active();
     if led {
         use crate::impulse_ledger::Endpoint;

@@ -246,46 +246,12 @@ impl World {
             }
         }
     }
-    /// Collision semantics of table leaf `k` as a standalone shape (key 0).
-    fn table_leaf_annuli(&self, k: u32) -> crate::collision::Annuli {
-        let mut out = crate::collision::Annuli::new();
-        if let Some(&inner) = self.table_annuli.get(&k) {
-            out.insert(0, inner);
-        }
-        let clips = self.table_annuli.end_clips(k);
-        if !clips.is_empty() {
-            out.set_end_clips(0, clips.to_vec());
-        }
-        out
-    }
     fn has_statics(&self) -> bool {
         !self.statics.is_empty() || !self.static_parts.is_empty()
     }
     /// Reported id of body-0 leaf `sub` (0 = table, else its static's id).
     fn table_leaf_id(&self, sub: u32) -> usize {
         if sub == 0 { 0 } else { self.table_leaves.get(sub as usize - 1).map_or(0, |l| l.0) }
-    }
-    /// Cached pairs with body-0 manifolds split by reported id (table / each
-    /// static box). Without statics this is exactly the cache, in order.
-    fn reported_pairs(&self) -> Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> {
-        let mut out: Vec<((usize, usize), bool, Vec<&ContactManifold<(), V>>)> = Vec::new();
-        for (&(a, b), pair) in &self.cache {
-            if a != 0 || !self.has_statics() {
-                out.push(((a, b), pair.static_face_rows, pair.manifolds.iter().collect()));
-                continue;
-            }
-            let mut groups: BTreeMap<usize, Vec<&ContactManifold<(), V>>> = BTreeMap::new();
-            for m in &pair.manifolds {
-                groups.entry(self.table_leaf_id(m.subshape1)).or_default().push(m);
-            }
-            if groups.is_empty() {
-                groups.insert(0, Vec::new());
-            }
-            for (id, ms) in groups {
-                out.push(((id, b), pair.static_face_rows, ms));
-            }
-        }
-        out
     }
     fn static_frictions(&self) -> Vec<f64> {
         self.table_leaves.iter().map(|l| l.1).collect()
@@ -924,126 +890,11 @@ impl World {
     /// Cold geometry query at exactly the current poses, without changing caches.
     /// Negative signed gaps in metres; overlaps only (no positive near contacts).
     fn current_contacts(&self) -> Vec<(usize, usize, f64)> {
-        self.current_contacts_with_methods()
-            .into_iter()
-            .map(|(a, b, gap, _)| (a, b, gap))
-            .collect()
+        self.step_overlaps(false)
     }
-    /// Same cold query with explicit algorithm identity; all depths are proxies.
-    fn current_contacts_with_methods(&self) -> Vec<(usize, usize, f64, &'static str)> {
-        if let Some(found) = self.step_overlaps(false) {
-            return found.into_iter().map(|(a, b, gap)| (a, b, gap, "step-search")).collect();
-        }
-        let shape = |i: usize| {
-            if i == 0 {
-                &self.table
-            } else if self.parts.is_empty() {
-                &self.shape
-            } else {
-                &self.parts[i - 1].shape
-            }
-        };
-        let boxes: Vec<_> = self
-            .poses
-            .iter()
-            .enumerate()
-            .map(|(i, p)| shape(i).compute_aabb(&p.cast()))
-            .collect();
-        let mut hits = vec![];
-        for b in 1..self.poses.len() {
-            for a in 0..b {
-                if !boxes[a].intersects(&boxes[b]) {
-                    continue;
-                }
-                let rel = self.poses[a].inv_mul(&self.poses[b]);
-                let narrow = || {
-                    deepest_contact_with_annuli(
-                        shape(a),
-                        shape(b),
-                        self.body_annuli(a),
-                        self.body_annuli(b),
-                        &rel,
-                    )
-                    .map(|h| h.0)
-                };
-                let method = if self.body_annuli(a).has_end_clips() || self.body_annuli(b).has_end_clips() {
-                    "native-clipped-round-support"
-                } else if !self.body_annuli(a).is_empty() || !self.body_annuli(b).is_empty() {
-                    "native-annular-finite-search"
-                } else {
-                    "f32-parry-manifold"
-                };
-                let (depth, method) = if a == 0 && self.parts.is_empty() {
-                    (
-                        table_overlap(shape(a), shape(b), &rel).map(|h| h.0),
-                        "benchmark-table-support",
-                    )
-                } else if a == 0 && self.has_statics() {
-                    // Table and each static separately, reported under their own ids
-                    // (a static catalog part: its deepest leaf).
-                    let leaves = self.table.as_compound().map(|c| c.shapes().to_vec()).unwrap_or_default();
-                    let mut deepest: BTreeMap<usize, f64> = BTreeMap::new();
-                    for (k, (leaf_pose, leaf)) in leaves.iter().enumerate() {
-                        let leaf_rel = leaf_pose.cast::<f64>().inv_mul(&rel);
-                        let leaf_annuli = self.table_leaf_annuli(k as u32);
-                        let d = if !leaf_annuli.is_empty() {
-                            deepest_contact_with_annuli(leaf, shape(b), &leaf_annuli, self.body_annuli(b), &leaf_rel).map(|h| h.0)
-                        } else {
-                            match crate::cold_static::depth(leaf, shape(b), &leaf_rel) {
-                                Ok(d) => d,
-                                Err(()) => {
-                                    // Exact SAT on the polyhedral leaves; parry (with tube
-                                    // refinement) only for the round leaves it cannot do
-                                    // (s1715 r3: parry's hull-vs-box manifold reported a
-                                    // 3.35 mm phantom for a wall hull resting on the table).
-                                    match crate::cold_static::depth_partial(leaf, shape(b), &leaf_rel) {
-                                        Ok((poly, round)) if !crate::env_on("LEGOPHYS_NO_COLD_PARTIAL") => {
-                                            let round_depth = crate::deepest_contacts_per_leaf(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel)
-                                                .into_iter().filter(|c| round.contains(&c.1)).map(|c| c.2).fold(None, |m: Option<f64>, d| Some(m.map_or(d, |x| x.max(d))));
-                                            match (poly, round_depth) { (Some(a), Some(r)) => Some(a.max(r)), (a, r) => a.or(r) }
-                                        }
-                                        _ => deepest_contact_with_annuli(leaf, shape(b), &crate::collision::SOLID, self.body_annuli(b), &leaf_rel).map(|h| h.0),
-                                    }
-                                }
-                            }
-                        };
-                        if let Some(d) = d {
-                            let e = deepest.entry(self.table_leaf_id(k as u32)).or_insert(d);
-                            *e = e.max(d);
-                        }
-                    }
-                    for (id, d) in deepest {
-                        hits.push((id, b, -d * 0.001, "f64-static-polyhedral-sat"));
-                    }
-                    continue;
-                } else if a == 0 {
-                    match crate::cold_static::depth(shape(a), shape(b), &rel) {
-                        Ok(depth) => (depth, "f64-static-polyhedral-sat"),
-                        Err(()) => (narrow(), method),
-                    }
-                } else {
-                    (narrow(), method)
-                };
-                if let Some(depth) = depth {
-                    hits.push((a, b, -depth * 0.001, method));
-                }
-            }
-        }
-        hits
-    }
+    /// The same query for links (first) with bodies; the table and everything fixed is body 0.
     fn current_arm_contacts(&self) -> Vec<(usize, usize, f64)> {
-        if let Some(found) = self.step_overlaps(true) {
-            return found;
-        }
-        self.robot.as_ref().map_or_else(Vec::new, |r| {
-            r.current_contacts(
-                &self.poses,
-                &self.table,
-                &self.shape,
-                &self.annuli,
-                &self.parts,
-            )
-        })
+        self.step_overlaps(true)
     }
     fn current_self_contacts(&self) -> Vec<(usize, usize, f64)> {
         self.robot
@@ -1308,93 +1159,9 @@ impl World {
             .map(|&(link, b, d)| (link, b, d / 1000.))
             .collect()
     }
-    /// Last solve's PRE-integration pile witnesses, not fresh terminal geometry.
-    /// Points/normals are in each body frame; callers need pre-step poses.
-    /// Impulses are last-solver world Ns estimates, not a validated force sensor.
-    fn cached_pile_contact_geometry<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let mut rows = Vec::new();
-        for ((a, b), _, manifolds) in self.reported_pairs() {
-            for manifold in manifolds {
-                let first = manifold.subshape_pos1.unwrap_or_default();
-                let second = manifold.subshape_pos2.unwrap_or_default();
-                let n1: [f64; 3] = (first.rotation * manifold.local_n1).cast::<f64>().into();
-                let n2: [f64; 3] = (second.rotation * manifold.local_n2).cast::<f64>().into();
-                for point in &manifold.points {
-                    let p1: [f64; 3] = (first * point.local_p1)
-                        .coords
-                        .map(|v| v as f64 * 0.001)
-                        .into();
-                    let p2: [f64; 3] = (second * point.local_p2)
-                        .coords
-                        .map(|v| v as f64 * 0.001)
-                        .into();
-                    let impulse: [f64; 3] = (point.data * (arm::coupled::BRICK_KG * 0.001)).into();
-                    let row = PyDict::new(py);
-                    row.set_item("pair", [a, b])?;
-                    row.set_item("subshapes", [manifold.subshape1, manifold.subshape2])?;
-                    row.set_item("point_body1_m", p1)?;
-                    row.set_item("point_body2_m", p2)?;
-                    row.set_item("normal_body1", n1)?;
-                    row.set_item("normal_body2", n2)?;
-                    row.set_item("signed_gap_m", point.dist as f64 * 0.001)?;
-                    row.set_item("solver_eligible", point.dist <= 0.005)?;
-                    row.set_item("solver_impulse_world_ns", impulse)?;
-                    rows.push(row);
-                }
-            }
-        }
-        Ok(rows)
-    }
-    /// Producer identity for cached pile/static rows, not arm/self rows.
-    fn solver_contact_methods(&self) -> Vec<(usize, usize, &'static str)> {
-        self.reported_pairs()
-            .into_iter()
-            .filter(|(_, _, ms)| ms.iter().any(|m| !m.points.is_empty()))
-            .map(|((a, b), static_face_rows, _)| {
-                let a0 = if a >= STATIC_ID_BASE { 0 } else { a };
-                (
-                    a,
-                    b,
-                    if static_face_rows {
-                        "f64-static-face-clipping"
-                    } else if !self.body_annuli(a0).is_empty() || !self.body_annuli(b).is_empty() {
-                        "native-annular-finite-search"
-                    } else {
-                        "f32-parry-manifold"
-                    },
-                )
-            })
-            .collect()
-    }
-    fn contacts(&self) -> Vec<(usize, usize, f32)> {
-        self.reported_pairs()
-            .into_iter()
-            .filter_map(|((a, b), _, ms)| {
-                ms.iter()
-                    .flat_map(|m| m.points.iter())
-                    .map(|p| p.dist)
-                    .filter(|d| *d <= 0.005)
-                    .min_by(f32::total_cmp)
-                    .map(|d| (a, b, d / 1000.))
-            })
-            .collect()
-    }
-    fn deepest_feature(&self, a: usize, b: usize) -> Option<(u32, u32, f32, [f32; 3])> {
-        self.reported_pairs()
-            .into_iter()
-            .find(|(p, _, _)| *p == (a, b))?
-            .2
-            .into_iter()
-            .flat_map(|m| {
-                let normal = m.subshape_pos1.unwrap_or_default().rotation * m.local_n1;
-                m.points
-                    .iter()
-                    .map(move |p| (m.subshape1, m.subshape2, p.dist * 0.001, normal.into()))
-            })
-            .min_by(|a, b| a.2.total_cmp(&b.2))
+    /// Pairs that touched in the last tick (gap up to 5 um) and their least gap in metres; none until a restored world steps.
+    fn contacts(&self) -> Vec<(usize, usize, f64)> {
+        deepest(self.held().filter(|(_, h)| h.gap <= 0.005).map(|(pair, h)| (pair, h.gap)))
     }
     // Current COM, velocity (mm, s), rotational plus linear energy (J).
     fn pile_motion(&self) -> PyResult<Vec<[f64; 7]>> {
@@ -1444,11 +1211,7 @@ impl World {
                     continue;
                 }
                 let relative = self.poses[a].inv_mul(&self.poses[b]);
-                let hit = if a == 0 {
-                    table_overlap(shape(a), shape(b), &relative)
-                } else {
-                    deepest_contact(shape(a), shape(b), &relative)
-                };
+                let hit = deepest_contact(shape(a), shape(b), &relative);
                 if let Some((depth, _, _)) = hit {
                     if depth > best.0 {
                         best = (depth, a, b);
@@ -1458,21 +1221,14 @@ impl World {
         }
         Ok(best)
     }
+    /// How much each neighbour lifted a body in the last tick, in units of BRICK_KG * mm/s.
     fn support_impulses(&self, id: usize) -> Vec<(usize, f64)> {
-        self.reported_pairs()
-            .into_iter()
-            .filter_map(|((a, b), _, ms)| {
-                if id != a && id != b {
-                    return None;
-                }
-                let z = ms
-                    .iter()
-                    .flat_map(|m| &m.points)
-                    .map(|p| p.data.z)
-                    .sum::<f64>();
-                Some(if id == a { (b, -z) } else { (a, z) })
-            })
-            .collect()
+        let mut lifted = BTreeMap::new();
+        for ((a, b), h) in self.held().filter(|((a, b), _)| id == *a || id == *b) {
+            let (other, z) = if id == a { (b, -h.impulse.z) } else { (a, h.impulse.z) };
+            *lifted.entry(other).or_insert(0.) += z;
+        }
+        lifted.into_iter().collect()
     }
     fn save<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         Ok(PyBytes::new(py, &self.snapshot_bytes()?))
@@ -1586,6 +1342,16 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<World>()
 }
 
+/// The least gap (given in mm, returned in metres) of each pair.
+fn deepest(gaps: impl Iterator<Item = ((usize, usize), f64)>) -> Vec<(usize, usize, f64)> {
+    let mut least = BTreeMap::new();
+    for (pair, gap) in gaps {
+        let x = least.entry(pair).or_insert(gap);
+        *x = gap.min(*x);
+    }
+    least.into_iter().map(|((a, b), gap)| (a, b, gap * 0.001)).collect()
+}
+
 fn local_pose(xyz_m: [f64; 3], wxyz: [f64; 4]) -> Isometry3<f64> {
     let [w, x, y, z] = wxyz;
     Isometry3::from_parts(
@@ -1596,11 +1362,8 @@ fn local_pose(xyz_m: [f64; 3], wxyz: [f64; 4]) -> Isometry3<f64> {
 
 impl World {
     /// Overlaps as the step's own search finds them at these poses: of bodies with each other, or of links (first) with
-    /// bodies; signed gaps in metres. None where the step is not made for the world, or static parts need their own ids.
-    fn step_overlaps(&self, of_arm: bool) -> Option<Vec<(usize, usize, f64)>> {
-        if self.parts.is_empty() || self.has_statics() {
-            return None;
-        }
+    /// bodies; signed gaps in metres.
+    fn step_overlaps(&self, of_arm: bool) -> Vec<(usize, usize, f64)> {
         let static_friction = self.static_frictions();
         let geometry = Geometry {
             table: &self.table,
@@ -1613,9 +1376,30 @@ impl World {
             table_annuli: &self.table_annuli,
             static_parts: self.static_leaves.as_ref(),
         };
-        let (n, robot) = (self.poses.len(), self.robot.as_ref().filter(|_| of_arm));
-        Some(crate::pile::realtime::overlaps(&geometry, &self.poses, robot).into_iter().filter(|([_, b], _)| (*b >= n) == of_arm)
-            .map(|([a, b], depth)| if of_arm { (b - n, a, -depth * 0.001) } else { (a, b, -depth * 0.001) }).collect())
+        let n = self.poses.len();
+        let found = crate::pile::realtime::overlaps(&geometry, &self.poses, self.robot.as_ref().filter(|_| of_arm));
+        if of_arm {
+            let at_arm = found.iter().filter(|h| h.pair[1] >= n);
+            return deepest(at_arm.map(|h| ((h.pair[1] - n, h.pair[0]), h.gap)));
+        }
+        deepest(found.iter().filter(|h| h.pair[1] < n).map(|h| (self.reported(h), h.gap)))
+    }
+
+    /// The two bodies of a contact between pieces, with what is fixed under the id of its own.
+    fn reported(&self, held: &crate::pile::realtime::Held) -> (usize, usize) {
+        let [a, b] = held.pair;
+        let Some(leaves) = self.table.as_compound().filter(|_| a == 0 && self.has_statics()) else { return (a, b) };
+        // The point lies on the surface of the one that is touched.
+        let at = Point3::from(self.poses[0].inverse_transform_vector(&(held.at - self.poses[0].translation.vector))).cast::<f32>();
+        let far = |(pose, leaf): &(Isometry3<f32>, SharedShape)| leaf.distance_to_point(pose, &at, false).abs();
+        let leaf = (0..leaves.shapes().len()).min_by(|&i, &j| far(&leaves.shapes()[i]).total_cmp(&far(&leaves.shapes()[j]))).unwrap_or(0);
+        (self.table_leaf_id(leaf as u32), b)
+    }
+
+    /// What touched between pieces and fixed things in the last tick, by reported ids.
+    fn held(&self) -> impl Iterator<Item = ((usize, usize), &crate::pile::realtime::Held)> {
+        let n = self.poses.len();
+        self.rest.realtime.held.iter().filter(move |h| h.pair[1] < n).map(|h| (self.reported(h), h))
     }
 
     fn step_inner(&mut self, count: usize) -> f32 {
