@@ -424,15 +424,15 @@ class Demonstration:
 
     def pick(self):
         plan = self.plan
-        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
+        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5, run_on=.3)
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
         lead = self.recorder.request[:5] - plan['at']
         near = min(plan['opened'], plan['meets'] + .05)  # Come down over the last few millimetres of closing.
         self.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
-        self.recorder.hold(.3)
+        self.recorder.hold(.15)  # The jaws' force must build up before they carry anything.
         self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
-        self.recorder.hold(.3)
+        self.recorder.hold(.1)
         if self.pose[2] - self.start[2] < .01:
             raise Failed('piece was not picked up')
 
@@ -481,13 +481,12 @@ class Demonstration:
             raise Failed('goal is out of reach with the piece as held')
         across, down, heading = path
         held = self.in_hand()
-        self.phase('transport').move(across, max(2., len(across) * .005 / .05))
-        recorder.hold(.3)
+        self.phase('transport').move(across, max(2., len(across) * .005 / .05), run_on=.3)
         if np.linalg.norm(self.in_hand() - held) > .01:
             raise Failed('piece was dropped')
         return self.set_down(lambda stop: recorder.move(down, 2., stop=stop), heading)
 
-    def set_down(self, lower, heading, wait=.3):
+    def set_down(self, lower, heading, wait=.05):
         """Bring the held piece down onto the table with ``lower(stop)``, let go of it after ``wait`` seconds, and go home. The hand is turned to ``heading``."""
         arm, recorder = self.arm, self.recorder
         on_table = lambda: any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
@@ -500,7 +499,6 @@ class Demonstration:
         left = min(1., (arm.opened - recorder.request[5]) / (arm.opened - CLOSED - .05))
         if left > .02:
             recorder.move([np.r_[recorder.request[:5], arm.opened]], .8 * left)
-            recorder.hold(.2)
         if recorder.touching and (left := min(1., (arm.fully_open - recorder.request[5]) / (arm.fully_open - arm.opened))) > .02:
             recorder.move([np.r_[recorder.request[:5], arm.fully_open]], .4 * left)
         away = -np.array([math.cos(heading), math.sin(heading)])  # Backs the fixed jaw off the piece.
@@ -514,7 +512,7 @@ class Demonstration:
         q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request)) is not None), None)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
-        self.phase('retract').move([np.r_[q, opening]], 1.2)
+        self.phase('retract').move([np.r_[q, opening]], 1.2, run_on=.3)
         recorder.move([np.r_[arm.home[:5], opening]], 2.)
         first = self.pose
         self.phase('rest').hold(1.)
