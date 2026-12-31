@@ -35,7 +35,7 @@ def test_staging_takes_new_names_and_leaves_out_known_starts(tmp_path):
     assert [path.name for path in (data / 'piles').iterdir()] == ['pile_0007']
 
 
-@pytest.mark.parametrize('wrong', (dict(passed=False), dict(count=70)))
+@pytest.mark.parametrize('wrong', (dict(passed=False), dict(count=131)))
 def test_staging_refuses_failed_and_big_piles(tmp_path, wrong):
     write_pile(tmp_path / 'run/seed_1/pile_0001', .1, **wrong)
     accept(tmp_path / 'run', 'seed_1/pile_0001')
