@@ -142,6 +142,38 @@ def play_job(args, arm, part, rows):
     if not exact:
         print(f'{part}: the pile does not lie as in the recording: {np.linalg.norm(motion["body_poses_xyz_wxyz"][0][:, :3] - recording["body_poses_xyz_wxyz"][0][:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
     trial = None if late else FromRest(arm, scene, target, goal, told[:round(SETTLE_S / DT)], exact)
+    posed = np.abs(told[0][:5] - arm.home[:5]).max() > SAME[0]  # He had put the arm somewhere first.
+    if posed and kind == 'rest':
+        trial = FromRest(arm, scene, target, goal, None, exact)
+        recorder, pose, before = trial.demo.recorder, np.asarray(told[round(SETTLE_S / DT) - 1], float), np.asarray(trial.demo.world.poses(), float)
+        recorder.phase, tree = 'move', cKDTree(np.vstack(scene.clouds))
+        inside = np.asarray(arm.world.arm_limits(), float) + [[.002, -.002]]  # The practice server clips what lies beyond the limits.
+        ups = [np.clip(np.r_[up[:5], pose[5]], *inside.T) for rise in (.12, .10, .08, .06, .04, .02) if (up := grasping.move_hand(arm, pose, (0., 0., rise))) is not None]
+        above = next((up for up in ups if arm.clear([np.r_[arm.home[:5], pose[5]], up], tree) and arm.clear([up, pose], tree, touch=True) and arm.passes_itself([np.r_[arm.home[:5], pose[5]], up, pose])), None)
+        if above is None:
+            raise RuntimeError('no free way from home to where he had put the arm')
+        recorder.move([above], 2.5)
+        recorder.move([pose], 1.5)
+        recorder.hold(1.)
+        wanted = motion['tick_joint_positions_rad'][round(SETTLE_S / DT)].astype(float)
+        for more in (1.5, 1.5, 1.):  # Friction keeps a joint on the side from which it came.
+            off = np.r_[(wanted - np.asarray(recorder.q[-1], float))[:5], 0.]
+            if np.abs(off).max() < .002:
+                break
+            recorder.move([np.clip(pose + more * off + np.sign(off) * .005 * (np.abs(off) > .002), *inside.T)], .4)
+            recorder.move([pose], .4)
+            recorder.hold(.3)
+        print(f'{part}: joints off by', np.round(wanted - np.asarray(recorder.q[-1], float), 4), flush=True)
+        recorder.hold(.5)
+        while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+            recorder.tick()
+        trial.begin(60.)
+        there, now = int(np.flatnonzero(ticks == round(SETTLE_S / DT))[0]), np.asarray(trial.demo.world.poses(), float)
+        joints = float(np.abs(np.asarray(recorder.q[-1]) - motion['tick_joint_positions_rad'][round(SETTLE_S / DT)]).max())
+        pieces = float(np.linalg.norm(now[:, :3] - motion['body_poses_xyz_wxyz'][there][:, :3], axis=1).max())
+        print(f'{part}: brought to his start: {joints:.5f} rad and {pieces * 1e3:.3f} mm off; pieces moved on the way there {np.linalg.norm(now[:, :3] - before[:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
+        if joints > SAME[1] or pieces > .001:
+            raise RuntimeError(f'not his start: {joints:.4f} rad, a piece {pieces * 1e3:.2f} mm off')
     demo, recorder = (None, None) if late else (trial.demo, trial.demo.recorder)
 
     def same(offset=0):
@@ -156,12 +188,12 @@ def play_job(args, arm, part, rows):
     if kind == 'at':
         begins = (end - LAST) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
         if late:  # Small differences have grown too large by then: begin with what the page kept of one moment, and repeat only what came after it.
-            posed, robot = copy.copy(arm), copy.copy(arm.robot)
+            posed_arm, robot = copy.copy(arm), copy.copy(arm.robot)
             robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in motion['joint_positions_rad'][begins]]))
-            posed.robot = robot
+            posed_arm.robot = robot
             trial = object.__new__(FromRest)
             trial.own_build, trial.command, trial.goal = True, 'place', list(map(float, goal))
-            trial.start(Demonstration(posed, planner.Scene(scene.parts, np.asarray(motion['body_poses_xyz_wxyz'][begins], float), scene.walls), 'place', target, dict(goal=np.asarray(goal, float))), np.asarray(arm.world.arm_limits(), float))
+            trial.start(Demonstration(posed_arm, planner.Scene(scene.parts, np.asarray(motion['body_poses_xyz_wxyz'][begins], float), scene.walls), 'place', target, dict(goal=np.asarray(goal, float))), np.asarray(arm.world.arm_limits(), float))
             trial.demo.arm = arm
             demo, recorder = trial.demo, trial.demo.recorder
         else:
@@ -180,7 +212,7 @@ def play_job(args, arm, part, rows):
         for number, there in enumerate([own, *continuation.places_free(now, target, 'place', rng, getattr(args, 'others', 2), own)]):
             rows.append(answer(args, slot, moment, target, there, number, state_of(f'{name}-at{rest}', tick, play['recording'], target, goal, 'play: went wrong', policy=dict(attempt=name, weights=weights), source_state='play'), whole, stage, pressed, own=not number, wrong=wrong))
     elif kind == 'rest':
-        tick, moment, own = same(), Moment(trial), [float(v) for v in goal]
+        tick, moment, own = len(recorder.requested) if posed else same(), Moment(trial), [float(v) for v in goal]
         goals = [own, *continuation.places_free(scene, target, 'place', np.random.default_rng([args.seed, 81]), args.goals, own)]
         for number in range(len(goals))[int(rest)::3]:
             rows.append(answer(args, slot, moment, target, goals[number], number, state_of(f'{name}-rest', tick, play['recording'], target, goal, 'play: from rest', **(dict(source_state='recording') if exact else {}), from_rest=True), whole, 'on the way', own=not number))
