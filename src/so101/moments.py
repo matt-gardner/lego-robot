@@ -7,6 +7,7 @@ import copy
 import io
 import json
 import os
+import tempfile
 import zlib
 
 import numpy as np
@@ -18,8 +19,10 @@ MOST_MB = 400  # Of one attempt, packed. Beyond it the oldest states stay and no
 
 
 class Moments:
-    def __init__(self, arm, start):
+    def __init__(self, arm, start, folder=None):
+        """States wait in a nameless file in ``folder``, on a local disk: a hundred of a big pile would take 400 MB of memory in every process."""
         self.arm, self.start, self.kept, self.bytes, self.error = arm, start, [], 0, None
+        self.file = tempfile.TemporaryFile(dir=folder)  # Gone with this object, also if the process is killed.
 
     def keep(self, trial):
         """Call when the policy is about to be asked."""
@@ -30,19 +33,28 @@ class Moments:
             if self.kept and self.kept[-1][0] == tick:  # Asked again after a refused request.
                 return
             packed = zlib.compress(frozen(self.arm, self.start, trial, tick), 1)
+            self.file.seek(self.bytes)  # Where the last complete one ends.
+            self.file.write(packed)
+            self.file.flush()
         except Exception as error:  # Notes are never worth an episode.
             self.error = f'{type(error).__name__}: {error}'
             return
-        self.kept.append((tick, packed))
+        self.kept.append((tick, len(packed)))
         self.bytes += len(packed)
 
     def write(self, path):
         """``path``: one line of JSON with the ticks and lengths, then the packed states one after the other. Complete as soon as it has its name."""
         part = path.with_name(path.name + '.part')
         with part.open('wb') as file:
-            file.write(json.dumps(dict(ticks=[tick for tick, _ in self.kept], bytes=[len(packed) for _, packed in self.kept], error=self.error)).encode() + b'\n')
-            for _, packed in self.kept:
-                file.write(packed)
+            file.write(json.dumps(dict(ticks=[tick for tick, _ in self.kept], bytes=[size for _, size in self.kept], error=self.error)).encode() + b'\n')
+            self.file.seek(0)
+            left = self.bytes
+            while left:
+                piece = self.file.read(min(left, 1 << 20))
+                if not piece:
+                    raise OSError('the kept states are cut short')
+                file.write(piece)
+                left -= len(piece)
         os.replace(part, path)
 
 

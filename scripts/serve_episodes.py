@@ -98,8 +98,9 @@ def prepare(args, arm, store, info):
 class Place:
     """One slot: its world and the episode running in it."""
 
-    def __init__(self, number, touches=False, arm=None):
-        """With ``arm`` the state at every decision is noted, see ``so101.moments``."""
+    def __init__(self, number, touches=False, arm=None, folder=None):
+        """With ``arm`` the state at every decision is noted, see ``so101.moments``; they wait on disk in ``folder``."""
+        self.folder = folder
         self.number, self.slot, self.trial, self.episode, self.busy = number, Slot(), None, None, 0.
         self.note, self.touches = touches, None
         self.arm, self.moments = arm, None
@@ -108,7 +109,7 @@ class Place:
         start = find(wanted['start'])
         self.trial = self.slot.begin(start)
         self.touches = Touches(self.trial.demo.recorder) if self.note else None
-        self.moments = None if self.arm is None or not wanted['keep_motion'] else Moments(self.arm, start)
+        self.moments = None if self.arm is None or not wanted['keep_motion'] else Moments(self.arm, start, self.folder)
         self.episode, self.start, self.keep = wanted['episode'], wanted['start'], wanted['keep_motion']
         self.tick, self.began, self.busy = start.late['tick'], time.time(), 0.
         self.best, self.best_tick = None, self.tick
@@ -155,7 +156,7 @@ def answer(place, info, targets, find, motion):
                         place.moments.write(motion.parent / 'states' / f'{episode}.states')
                     motion.mkdir(exist_ok=True)
                     send(motion, episode, reply['ended'], **{key: np.asarray(value) for key, value in place.trial.demo.recorder.channels().items()})
-                place.trial = place.episode = None
+                place.trial = place.episode = place.moments = None
         except Exception as error:  # Reported as an error, never as a policy failure. The world may be broken, so it goes too.
             reply.update(ended=dict(episode=episode, start=place.start, error=f'{type(error).__name__}: {error}'))
             traceback.print_exc()
@@ -183,7 +184,7 @@ def answer(place, info, targets, find, motion):
 
 def work(args, arm, store, numbers):
     """Runs in a process of its own: serve these slots until the parent is gone."""
-    parent, places, starts = os.getppid(), [Place(number, args.touches, arm if args.states else None) for number in numbers], OrderedDict()
+    parent, places, starts = os.getppid(), [Place(number, args.touches, arm if args.states else None, store) for number in numbers], OrderedDict()
 
     def find(name):
         path = store / f'{name}.start'
