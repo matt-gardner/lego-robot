@@ -47,6 +47,7 @@ from turned_near_piece import fitting
 turning = side.turning
 NEAR, STAYS, FITS, AIMS, APART, ONE_IN, MOST, EMPTIES = .04, (.004, 6.), (.006, 12.), (.010, 15.), 1., 5, 4, 3
 DATA = Path('/mnt/data/lego-planner-takeover')
+AFTER = False  # Set by --after in every process: the decisions right after empty closings, at most two a play.
 
 
 class FlowingPlace(flowing.Flow, command_continuation.Place):
@@ -80,6 +81,22 @@ def look(arm, line, recording, motion, taken):
         return known[tick]
     rows = line['outcome']['touches']['rows']
     clear = lambda tick: not any(piece != target for _, piece, *_ in last_touch(rows, tick)) and not (last_touch(rows, tick) and held_up(arm, told, joints, tick))  # Later ones can only be answered by going up and over.
+    if AFTER:  # The decision right after an empty closing: jaws shut or just opening, the hand still down.
+        for tick in [tick for tick in range(ticks[0] + 1, min(until, len(told))) if told[tick, 5] < grasping.SHUT <= told[tick - 1, 5]]:
+            later = next((k for k, at_tick in enumerate(ticks) if at_tick >= tick + round(.15 / DT) and at_tick < min(until, len(joints))), None)
+            if later is None:
+                break
+            site, now, there = arm.site(joints[ticks[later]]), body(ticks[later]), planner.rotation(body(ticks[later])[target, 3:])
+            meets = arm.contact(site[:3], planner.rotation(site[3:]), cKDTree(cloud @ there.T + now[target, :3]))
+            holds = target in {piece for _, piece, *_ in last_touch(rows, ticks[later])}
+            seen.append(dict(tick=tick, after=later, jaws=float(joints[ticks[later], 5]), holds=holds))
+            if holds or joints[ticks[later], 5] > .12 or at(ticks[later])[1] >= NEAR or not clear(ticks[later]):
+                continue  # It has it, or is open again already, or away, or something else is in the way.
+            if all(abs(ticks[later] - ticks[k]) * DT >= APART for k, *_ in chosen) and (fits := right(ticks[later])):
+                chosen.append((later, 'after an empty closing', fits))
+            if len(chosen) == 2:
+                break
+        return chosen, seen
     near = [k for k, tick in enumerate(ticks) if 0 < tick < min(until, len(joints)) and told[tick - 1, 5] >= grasping.SHUT and at(tick)[1] < NEAR and clear(tick)]
     place, empties = line['command'] == 'place', 0
     if line['success'] and not place:
@@ -150,11 +167,11 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     demo_recorder.ATTEMPT_LIMIT, place = (180., True) if line['command'] == 'place' else (90., False)
     for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=FlowingPlace if place else flowing.Flowing):
         tries.append(report)
-        if report['success'] or report['kind'] == 'back up':
+        if report['success'] or report['kind'] == 'back up' and not AFTER:
             break
     demo_recorder.ATTEMPT_LIMIT = turning.PATIENT_S
     last = tries[-1] if tries else dict(success=False, why='nothing tried', kind=None)
-    if not last['success'] or last['kind'] == 'back up':
+    if not last['success'] or last['kind'] == 'back up' and not AFTER:
         return dict(row, result='planner fails: ' + ('only by backing up' if last['success'] else str(last['why'])[:60]))
     label = f"{folder.parent.name}-{attempt}-{k}"
     facts, = judged(dict(name=label, decision=0, tick=tick, time_s=0., target=target, success=True, kind=last['kind'], why=None, tries=tries, stage='before contact', moved_mm=0.), going, arm)
@@ -173,7 +190,9 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
 
 
 def study(job):
+    global AFTER
     args, line = job
+    AFTER = args.after
     began, rows, seen, folder = time.process_time(), [], [], args.attempts
     try:
         arm = new_starts.begin(DATA / 'data')
@@ -206,7 +225,9 @@ def main():
     parser.add_argument('--processes', type=int, default=6)
     parser.add_argument('--watch', action='store_true')
     parser.add_argument('--places', action='store_true', help='the places instead of the grasps: up to EMPTIES of their empty closings, of those that succeeded only where there were two or more')
+    parser.add_argument('--after', action='store_true', help='grasps and places, failed or not: the decision after every empty closing, jaws still shut')
     args = parser.parse_args()
+    assert not args.attempts.parent.name.startswith('standard'), 'the measure is never taught'
     (args.out / 'looked').mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         if not (args.out / name).is_symlink():
@@ -224,9 +245,9 @@ def main():
                 if key in asked:
                     continue
                 asked.add(key)
-                if line['command'] != ('place' if args.places else 'grasp') or not line.get('motion', True) or line['pile'] in barred or ask_only(line['pile']):
+                if line['command'] not in (('grasp', 'place') if args.after else ('place',) if args.places else ('grasp',)) or not line.get('motion', True) or line['pile'] in barred or ask_only(line['pile']):
                     words['not for this'] += 1
-                elif not args.places and line['success'] and int(hashlib.sha256(key.encode()).hexdigest(), 16) % ONE_IN:
+                elif not args.places and not args.after and line['success'] and int(hashlib.sha256(key.encode()).hexdigest(), 16) % ONE_IN:
                     words['succeeded, not drawn'] += 1
                 elif not (args.out / 'looked' / f'{key}.json').exists():
                     yield args, line
