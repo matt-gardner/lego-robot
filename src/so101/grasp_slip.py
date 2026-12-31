@@ -6,7 +6,7 @@ Definition reproduced exactly from rust/legophys/src/arm/coupled.rs (pick path):
     if t >= 1.9 { held = hold.get_or_insert(relative);     # first sample at/after anchor
                   slip = max(slip, |held.inv_mul(&relative).translation|) }
 
-and its unchanged gate (rust/legophys/qualify_impulse_ledger.py):
+and the gate it was made for:
     lift_m >= 0.060 and slip_m < 0.0001 and arm_depth_m < 0.00005
 
 Poses are (x, y, z, qw, qx, qy, qz) in metres. The engine stores millimetres

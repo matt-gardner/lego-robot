@@ -452,8 +452,11 @@ def test_the_engine_reuses_pieces_at_rest_while_the_recorder_measures(arm):
     world = demo_recorder.build_world(arm.robot, scene.parts, scene.poses, [])
     recorder = demo_recorder.Recorder(world, 0, 'grasp')  # Turns the impulse ledger on, which once switched reuse off.
     recorder.hold(.5)
-    reused, solved = world.rest_counts()
-    assert reused > solved
+    if hasattr(world, 'rest_counts'):  # Builds before 0.7.
+        reused, solved = world.rest_counts()
+        assert reused > solved
+    else:
+        assert world.pieces_left_out() == 2
 
 
 @pytest.mark.parametrize('settings, solver', ((None, '0'), ({'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1'}, '30')))

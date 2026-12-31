@@ -35,7 +35,6 @@ fn pure_static_catalog_part_is_table_leaves_with_annuli_and_snapshot_trailer() {
     assert!(world.table_annuli.get(&2).is_none());
     assert_eq!(world.table_leaf_id(0), 0);
     assert_eq!(world.table_leaf_id(2), STATIC_PART_ID_BASE);
-    assert!(world.static_leaves.as_ref().is_some_and(|s| s.prefix.as_compound().is_none() && s.bounds.len() == 2));
     // The dynamic tube lands on the static tube's rim (bores hollow, rims
     // solid) and stays there: centre 1.6 mm above the static's.
     world.step(400).unwrap();

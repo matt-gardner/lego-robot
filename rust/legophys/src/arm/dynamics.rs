@@ -3,9 +3,6 @@ use rapier3d::na::{SMatrix, SVector};
 pub type Q = SVector<f64, 6>;
 pub type Mass = SMatrix<f64, 6, 6>;
 pub type Jacobian = SMatrix<f64, 3, 6>;
-#[cfg(test)]
-#[path = "reference_hinge_n6.rs"]
-mod reference_hinge_n6;
 
 #[cfg_attr(feature = "python", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone)]
@@ -172,31 +169,6 @@ pub(super) fn coordinate_drift(q: f64, dq: f64, dt: f64, shift: f64) -> f64 {
 }
 
 impl Arm {
-    #[cfg(test)]
-    pub(crate) fn reference_with_friction(mut self, bound:f64) -> Self {
-        assert!(bound.is_finite() && bound>=0.);self.frictionloss=bound;self
-    }
-    #[cfg(test)]
-    pub(crate) fn reference_friction_bound(&self)->f64 {self.frictionloss}
-    // Legacy authored ZERO-friction fixture metadata, not current engine scope
-    // or a native World snapshot. Callers must explicitly author zero friction.
-    #[cfg(test)]
-    pub(crate) fn reference_fixture(&self) -> serde_json::Value {
-        assert_eq!(self.frictionloss,0.,"legacy fixture excludes dry friction; explicit test-only selection required");
-        serde_json::json!({
-            "links": self.inertials.iter().zip(self.links.iter()).map(|(i,p)| {
-                let q = p.rotation.quaternion();
-                serde_json::json!({"mass_kg":i.mass,"com_m":i.center.as_slice(),
-                    "tensor_kg_m2":(0..3).map(|r|(0..3).map(|c|i.tensor[(r,c)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
-                    "pos_m":(p.translation.vector*0.001).as_slice(),"quat_wxyz":[q.w,q.i,q.j,q.k]})
-            }).collect::<Vec<_>>(),
-            "limits_rad":self.limits,"kp_Nm_per_rad":self.kp,
-            "damping_Nm_s_per_rad":self.kv,"torque_limit_Nm":self.torque,
-            "armature_kg_m2":self.armature,"frictionloss_Nm":0.0,
-            "canonical_dry_friction_unsupported_Nm":0.052,
-            "proxy_sphere_radius_m":0.001})
-    }
-
     #[cfg(feature = "python")]
     pub(crate) fn validate_compiled_inertials(
         &self,

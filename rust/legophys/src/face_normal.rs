@@ -82,6 +82,10 @@ impl<K: std::hash::Hash + Eq, T> ByAddress<K, T> {
         }
         self.facts.get(key)
     }
+    /// To change what is remembered; call after `get` as well.
+    pub fn get_mut(&mut self, key: &K) -> Option<&mut T> {
+        self.facts.get_mut(key)
+    }
     /// Call after `get`, which decides whether older facts still hold.
     pub fn insert(&mut self, key: K, fact: T) {
         self.facts.insert(key, fact);
@@ -160,7 +164,7 @@ pub(crate) struct FaceHit {
 }
 
 fn face_side(face: &dyn Shape, other: &dyn Shape, pos: &Isometry3<f32>) -> Option<(f32, usize, Vector3<f32>)> {
-    let sm = other.as_support_map()?;
+    let sm = crate::hull_support::support_map(other)?;
     let fs = faces(face)?;
     let support = |dir: &Vector3<f32>| pos * sm.local_support_point(&pos.inverse_transform_vector(dir));
     if fs.len() <= 6 {
@@ -304,7 +308,7 @@ pub(crate) fn correct<D: Copy + Default>(
         // Scope: a solid cylinder's SIDE on a planar face (the measured
         // parry defect). Caps are cap_contact's; polyhedral pairs keep
         // parry + face_clip.
-        let poly = crate::env_on("LEGOPHYS_FACE_NORMAL_POLY");
+        let poly = crate::env_flag!("LEGOPHYS_FACE_NORMAL_POLY");
         let face_is_1 = match (l1.as_cylinder().is_some(), l2.as_cylinder().is_some()) {
             (false, true) => true,
             (true, false) => false,
@@ -324,7 +328,7 @@ pub(crate) fn correct<D: Copy + Default>(
             continue;
         }
         let hit = face_contact(face, cyl, pos, band);
-        if crate::env_on("LEGOPHYS_DIAG_FACE_NORMAL") {
+        if crate::env_flag!("LEGOPHYS_DIAG_FACE_NORMAL") {
             eprintln!(
                 "FN ({},{}) face_is_1 {face_is_1} band {band:.4} parry_pts {} -> {:?}",
                 m.subshape1, m.subshape2, m.points.len(),
@@ -406,7 +410,7 @@ pub(crate) fn correct_poly<D>(
         if !(gap >= -SHALLOW && gap <= band) {
             continue;
         }
-        let Some(sm) = other.as_support_map() else { continue };
+        let Some(sm) = crate::hull_support::support_map(other) else { continue };
         let s = pos * sm.local_support_point(&pos.inverse_transform_vector(&-n));
         if !in_face(face, k, &(s - n * gap)) {
             continue;
@@ -435,124 +439,6 @@ pub(crate) fn correct_poly<D>(
             m.local_n2 = n;
             m.local_n1 = pos12 * -n;
         }
-    }
-}
-
-/// T1v: speculative vertex rows for a polyhedral leaf falling onto a face.
-///
-/// parry builds a polyhedral manifold from the incident FEATURE: a plate
-/// tilted by ~1 deg onto the table touches with an edge, so the manifold
-/// only carries points along that edge, however large the swept prediction
-/// band is. s1133: a 3867p02 baseplate (174 mm hull, 40 vertices) lands on
-/// one edge, rotates flat at 13 rad/s, and the far edge (3.0 mm above the
-/// table at tick 55, closing 3.7 mm/tick, band 5.8 mm) has no row: 0.73 mm
-/// deep in one tick (1.64 mm in the pile). Every partner vertex within the
-/// band above the contact face, over the face interior and not already
-/// carried by a row (MERGE_V), becomes a speculative row (bias gap/h, the
-/// existing speculative rule). Returns one manifold per leaf manifold in
-/// body frames (subshapes MARK), to be appended for this tick only.
-/// Off: LEGOPHYS_NO_T1_VERTICES=1.
-/// DIAG A/B: LEGOPHYS_T1V_OLD=1 runs the original (recomputing) selection.
-fn t1v_old() -> bool {
-    crate::env_flag!("LEGOPHYS_T1V_OLD")
-}
-thread_local! {
-    pub(crate) static T1V_T: std::cell::Cell<(u64, f64)> = const { std::cell::Cell::new((0, 0.)) };
-}
-pub(crate) fn speculative_vertices<D: Copy + Default>(
-    first: &dyn Shape,
-    second: &dyn Shape,
-    relative: &Isometry3<f32>,
-    band: f32,
-    manifolds: &[ContactManifold<(), D>],
-) -> Vec<ContactManifold<(), D>> {
-    let t = std::time::Instant::now();
-    let out = speculative_vertices_inner(first, second, relative, band, manifolds);
-    if crate::env_flag!("LEGOPHYS_DIAG_T1V_TIME") {
-        T1V_T.with(|c| {
-            let (n, s) = c.get();
-            let v = (n + 1, s + t.elapsed().as_secs_f64());
-            c.set(v);
-            if v.0 % 20000 == 0 { eprintln!("T1VTIME calls {} s {:.4}", v.0, v.1); }
-        });
-    }
-    out
-}
-fn speculative_vertices_inner<D: Copy + Default>(
-    first: &dyn Shape,
-    second: &dyn Shape,
-    relative: &Isometry3<f32>,
-    band: f32,
-    manifolds: &[ContactManifold<(), D>],
-) -> Vec<ContactManifold<(), D>> {
-    use std::sync::OnceLock;
-    static ON: OnceLock<bool> = OnceLock::new();
-    if !*ON.get_or_init(|| !crate::env_on("LEGOPHYS_NO_T1_VERTICES")) {
-        return Vec::new();
-    }
-    const MERGE_V: f32 = 0.5;
-    let mut out = Vec::new();
-    for m in manifolds {
-        if m.points.is_empty() || m.subshape1 == crate::spin_predict::MARK {
-            continue;
-        }
-        let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
-        let pos12 = m.subshape_pos1.unwrap_or_default().inverse() * relative * m.subshape_pos2.unwrap_or_default();
-        let pos21 = pos12.inverse();
-        // Exact reuse: the partner must be polyhedral (cheap type test, no
-        // vertex allocation) before its face_side SAT is run, and the chosen
-        // side's (gap, k, n) is kept instead of recomputing face_side.
-        let poly = |s: &dyn Shape| s.as_cuboid().is_some() || s.as_convex_polyhedron().is_some();
-        let f1 = if poly(l2) || t1v_old() { face_side(l1, l2, &pos12).filter(|_| poly(l2)) } else { None };
-        let f2 = if poly(l1) || t1v_old() { face_side(l2, l1, &pos21).filter(|_| poly(l1)) } else { None };
-        let face_is_1 = match (f1.map(|s| s.0), f2.map(|s| s.0)) {
-            (Some(a), Some(b)) => a >= b,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => continue,
-        };
-        let (face, other, pos) = if face_is_1 { (l1, l2, pos12) } else { (l2, l1, pos21) };
-        let Some((_, k, n)) = (if t1v_old() { face_side(face, other, &pos) } else if face_is_1 { f1 } else { f2 }) else { continue };
-        let d = faces(face).unwrap()[k].1;
-        // Existing rows, as points on the partner (its leaf frame).
-        let existing: Vec<Point3<f32>> = m.points.iter().map(|p| if face_is_1 { p.local_p2 } else { p.local_p1 }).collect();
-        let mut mk = ContactManifold::<(), D>::with_data(crate::spin_predict::MARK, crate::spin_predict::MARK, ());
-        let (sp1, sp2) = (m.subshape_pos1.unwrap_or_default(), m.subshape_pos2.unwrap_or_default());
-        for q in vertices(other).unwrap() {
-            let s = pos * q;
-            let g = n.dot(&s.coords) - d;
-            if !(g > -SHALLOW && g <= band) || existing.iter().any(|e| (e - q).norm() < MERGE_V) {
-                continue;
-            }
-            let foot = s - n * g;
-            if !in_face(face, k, &foot) {
-                continue;
-            }
-            let (p1, p2) = if face_is_1 { (sp1 * foot, sp2 * q) } else { (sp1 * q, sp2 * foot) };
-            mk.points.push(TrackedContact::new(p1, p2, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, g));
-        }
-        if mk.points.is_empty() {
-            continue;
-        }
-        if face_is_1 {
-            mk.local_n1 = sp1 * n;
-            mk.local_n2 = sp2 * (pos21 * -n);
-        } else {
-            mk.local_n2 = sp2 * n;
-            mk.local_n1 = sp1 * (pos12 * -n);
-        }
-        out.push(mk);
-    }
-    out
-}
-
-/// Vertices of a polyhedral leaf (hull points, cuboid corners).
-fn vertices(shape: &dyn Shape) -> Option<Vec<Point3<f32>>> {
-    if let Some(c) = shape.as_cuboid() {
-        let h = c.half_extents;
-        Some((0..8).map(|i| Point3::new(if i & 1 == 0 { -h.x } else { h.x }, if i & 2 == 0 { -h.y } else { h.y }, if i & 4 == 0 { -h.z } else { h.z })).collect())
-    } else {
-        shape.as_convex_polyhedron().map(|p| p.points().to_vec())
     }
 }
 
@@ -627,35 +513,6 @@ mod tests {
             let d = (hit.points[0].1 - hit.points[1].1).norm();
             assert!((d - 32.8).abs() < 0.01, "yaw {deg}: ends {d}");
         }
-    }
-
-    /// T1v PURE: a 174 mm plate tilted 1 deg about x, touching the table
-    /// with its -y edge (manifold rows only there, as parry builds them):
-    /// the far +y corners, 3 mm up, get speculative rows inside a 5.8 mm
-    /// band and none outside a 1 mm band; touching corners are not doubled.
-    #[test]
-    fn t1v_tilted_plate_far_edge_gets_speculative_vertex_rows() {
-        let table = Cuboid::new(Vector3::new(400., 400., 5.));
-        let plate = Cuboid::new(Vector3::new(87., 87., 1.6));
-        let tilt = UnitQuaternion::from_axis_angle(&Vector3::x_axis(), 1f32.to_radians());
-        let lift = 1.6 * tilt.angle().cos() + 87. * tilt.angle().sin();
-        let pos = Isometry3::from_parts(Vector3::new(0., 0., 5. + lift + 0.001).into(), tilt);
-        let mut m = ContactManifold::<(), f32>::with_data(0, 0, ());
-        for x in [-87f32, 87.] {
-            let q = Point3::new(x, -87., -1.6);
-            let s = pos * q;
-            m.points.push(TrackedContact::new(Point3::new(s.x, s.y, 5.), q, PackedFeatureId::UNKNOWN, PackedFeatureId::UNKNOWN, s.z - 5.));
-        }
-        m.local_n1 = Vector3::z();
-        let out = speculative_vertices(&table, &plate, &pos, 5.8, std::slice::from_ref(&m));
-        assert_eq!(out.len(), 1);
-        let mut g: Vec<f32> = out[0].points.iter().map(|p| p.dist).collect();
-        g.sort_by(f32::total_cmp);
-        // far bottom corners (2) + far top corners (2, 3.2 mm: also in band)
-        assert_eq!(g.len(), 4, "{g:?}");
-        assert!(g[..2].iter().all(|g| (g - 2. * 87. * 1f32.to_radians().sin() - 0.001).abs() < 0.01), "{g:?}");
-        assert!((out[0].local_n1 - Vector3::z()).norm() < 1e-6);
-        assert!(speculative_vertices(&table, &plate, &pos, 1.0, std::slice::from_ref(&m)).is_empty());
     }
 
     /// FN2 PURE: a box 1e-7 mm above a table face, its parry manifold

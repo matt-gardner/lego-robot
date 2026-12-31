@@ -153,8 +153,8 @@ pub(crate) fn solid_contact(first:&SharedShape,first_clips:&[ClipPlane],second:&
     second_clips:&[ClipPlane],pose:&Isometry3<f32>,prediction:f32)->Vec<Contact> {
     let a=if first_clips.is_empty(){None}else{first.as_cylinder().and_then(|c|SolidClip::new(c,first_clips))};
     let b=if second_clips.is_empty(){None}else{second.as_cylinder().and_then(|c|SolidClip::new(c,second_clips))};
-    let asupport=a.as_ref().map(|s|s as &dyn SupportMap).or_else(||if first_clips.is_empty(){first.as_support_map()}else{None});
-    let bsupport=b.as_ref().map(|s|s as &dyn SupportMap).or_else(||if second_clips.is_empty(){second.as_support_map()}else{None});
+    let asupport=a.as_ref().map(|s|s as &dyn SupportMap).or_else(||if first_clips.is_empty(){crate::hull_support::support_map(first.as_ref())}else{None});
+    let bsupport=b.as_ref().map(|s|s as &dyn SupportMap).or_else(||if second_clips.is_empty(){crate::hull_support::support_map(second.as_ref())}else{None});
     let single:Vec<Contact>=match (asupport,bsupport) {(Some(a),Some(b))=>contact_support_map_support_map(pose,a,b,prediction).into_iter().collect(),_=>Vec::new()};
     // Flat face of a clipped cylinder on a polygonal face (s1092: 24246p09's half-height
     // cylinder cap 0.24 mm deep in a 3069bpx0 box): the support of a flat face is a tie,
@@ -230,6 +230,20 @@ fn angles(t:&Tube,clips:&[ClipPlane],center:Vector3<f32>)->Vec<f32> {
 
 pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn SupportMap,
     other_tube:Option<(&Tube,&[ClipPlane])>,prediction:f32)->Vec<Contact> {
+    if QUICK.with(|q|q.get()) {
+        // The tube is part of its clipped solid cylinder (see `tilted`). A flat face keeps the search below, for its patch.
+        let solid=|t:&Tube,clips:&[ClipPlane]|if clips.is_empty() {Some(None)} else {
+            ConvexCylinder::new(t.outer.radius as f64,t.outer.half_height as f64,clips).map(|s|Some(CapShape::Clipped(s)))
+        };
+        let Some(first)=solid(t,clips) else {return Vec::new();};
+        let one:&dyn SupportMap=first.as_ref().map_or(&t.outer as &dyn SupportMap,|s|s);
+        let second=match other_tube {None=>None,Some((b,c))=>{let Some(s)=solid(b,c) else {return Vec::new();};s}};
+        let two:&dyn SupportMap=second.as_ref().map_or(other,|s|s);
+        if let Some(c)=contact_support_map_support_map(pose,one,two,prediction) {
+            let flat=c.normal1.y.abs()>0.999 || clips.iter().any(|p|n(p).dot(&c.normal1.cast::<f64>())>0.999);
+            if !flat && t.shows(&c.point1,c.dist) && other_tube.is_none_or(|(b,_)|b.shows(&c.point2,c.dist)) {return vec![c];}
+        } else if surely_apart(pose,one,two,prediction) {return Vec::new();}
+    }
     let first_angles=angles(t,clips,pose.translation.vector);
     let second_angles=other_tube.map(|(b,c)|angles(b,c,pose.inverse().translation.vector)).unwrap_or_else(||vec![0.]);
     let mut best:Option<Contact>=None;let mut selected=(0f32,0f32);
@@ -237,32 +251,58 @@ pub(crate) fn contact(t:&Tube,clips:&[ClipPlane],pose:&Isometry3<f32>,other:&dyn
     // end face resting on a surface gets a face manifold (clip4 wall cell on
     // the table had ONE witness at a clip corner and pivoted/sank 3.5 mm).
     let mut seeds:Vec<(Contact,(f32,f32))>=Vec::new();
-    let mut consider=|a:f32,b:f32,margin:f32| {
-        let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};
+    let quick=QUICK.with(|q|q.get());
+    let back=pose.inverse();
+    // A cap lies beyond the bore along its axis: a partner that ends before it is out of its reach.
+    let reaches=|a:f32,margin:f32| {
+        let axis=Vector3::new(a.cos(),0.,a.sin());
+        (pose*other.local_support_point(&back.transform_vector(&axis))).coords.dot(&axis)>=t.bore as f32-margin
+    };
+    let reached=|b:f32,margin:f32| other_tube.is_none_or(|(tube,_)| {
+        let axis=Vector3::new(b.cos(),0.,b.sin());
+        (back*t.outer.local_support_point(&pose.transform_vector(&axis))).coords.dot(&axis)>=tube.bore as f32-margin
+    });
+    let mut consider=|a:f32,b:f32,margin:f32,built:Option<(&CapShape,Option<&CapShape>)>| {
+        let fresh=if built.is_none() {let Some(s)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {return;};Some(s)} else {None};
+        let first=built.map_or_else(||fresh.as_ref().unwrap(),|x|x.0);
         let found=if let Some((tube,planes))=other_tube {
-            let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {return;};
-            contact_support_map_support_map(pose,&first,&second,margin)
-        }else{contact_support_map_support_map(pose,&first,other,margin)};
+            if let Some((_,Some(second)))=built {contact_support_map_support_map(pose,first,second,margin)} else {
+                let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {return;};
+                contact_support_map_support_map(pose,first,&second,margin)
+            }
+        }else{contact_support_map_support_map(pose,first,other,margin)};
         if let Some(c)=found {
             seeds.push((c,(a,b)));
             if best.as_ref().is_none_or(|old|c.dist<old.dist) {best=Some(c);selected=(a,b);}
         }
     };
     let initial_margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(std::f32::consts::TAU/24.).cos());
-    for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin);}}
+    if quick {
+        let axis=|a:f32|Vector3::new(a.cos(),0.,a.sin());
+        let ours:Vec<(f32,CapShape)>=first_angles.iter().filter(|&&a|reaches(a,initial_margin)).filter_map(|&a|Some((a,CapShape::new(t,clips,axis(a))?))).collect();
+        if let Some((tube,planes))=other_tube {
+            let theirs:Vec<(f32,CapShape)>=second_angles.iter().filter(|&&b|reached(b,initial_margin)).filter_map(|&b|Some((b,CapShape::new(tube,planes,axis(b))?))).collect();
+            for (a,first) in &ours {for (b,second) in &theirs {consider(*a,*b,initial_margin,Some((first,Some(second))));}}
+        } else {
+            for (a,first) in &ours {consider(*a,0.,initial_margin,Some((first,None)));}
+        }
+    } else {
+        for &a in &first_angles {for &b in &second_angles {consider(a,b,initial_margin,None);}}
+    }
     drop(consider);
     // Local refinement of a seed (the deepest, and under ANNULAR_REGIONS each
     // separate seed region).
     let refine=|start:Contact,origin:(f32,f32)|->Contact {
         let (mut best,mut selected)=(start,origin);
         let mut step=std::f32::consts::TAU/12.;
-        for _ in 0..8 {
+        for _ in 0..if quick {4} else {8} {
             let origin=selected;step*=0.5;
             for i in -1..=1 {for j in if other_tube.is_some(){-1..=1}else{0..=0} {
                 if i==0 && j==0 {continue;}
                 let a=origin.0+i as f32*step;let b=origin.1+j as f32*step;
-                let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
                 let margin=prediction+(t.bore as f32+other_tube.map_or(0.,|(t,_)|t.bore as f32))*(1.-(step*0.5).cos());
+                if quick && !(reaches(a,margin) && reached(b,margin)) {continue;}
+                let Some(first)=CapShape::new(t,clips,Vector3::new(a.cos(),0.,a.sin())) else {continue;};
                 let found=if let Some((tube,planes))=other_tube {
                     let Some(second)=CapShape::new(tube,planes,Vector3::new(b.cos(),0.,b.sin())) else {continue;};
                     contact_support_map_support_map(pose,&first,&second,margin)

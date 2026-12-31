@@ -56,17 +56,6 @@ fn leaf(shape: &SharedShape, index: u32) -> &SharedShape {
         .map_or(shape, |c| &c.shapes()[index as usize].1)
 }
 
-// The reported penetration cannot exceed the translation that separates
-// the two shapes along any box axis or the cylinder axis.
-pub(crate) fn invalid_axis(
-    first: &SharedShape,
-    second: &SharedShape,
-    relative: &Isometry3<f32>,
-    rows: &[rapier3d::parry::query::ContactManifold<(), super::V>],
-) -> bool {
-    rows.iter().any(|m| invalid_manifold(first, second, relative, m))
-}
-
 /// P1: parry's cylinder-cuboid manifold can report a deep, tilted phantom
 /// row at exact touching (3003 resting on a 3003 stud top offset (4,2) mm:
 /// -4.46 mm with n=(-0.24,0,-0.97); the one-shot contact query gives
@@ -102,7 +91,7 @@ pub(crate) fn repair_invalid(
             |p| (p.fid1, p.fid2),
         );
         m.points.clear();
-        if let Ok(Some(c)) = rapier3d::parry::query::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
+        if let Some(c) = crate::guarded::contact(&pos1, a.as_ref(), &pos2, b.as_ref(), 0.) {
             m.local_n1 = pos1.rotation.inverse() * *c.normal1;
             m.local_n2 = pos2.rotation.inverse() * *c.normal2;
             m.points.push(rapier3d::parry::query::TrackedContact::new(
@@ -163,6 +152,7 @@ fn invalid_manifold(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn mass(
     shape: &crate::collision::CollisionShape,
 ) -> rapier3d::parry::mass_properties::MassProperties {
@@ -201,51 +191,31 @@ thread_local! { static PRODUCER: std::cell::Cell<&'static str> = const { std::ce
 
 type D3 = Vector3<f64>;
 
-/// Candidate set containing every real root of a polynomial (coefficients
-/// low → high): roots are separated by the roots of p', so bisect every sign
-/// change between consecutive critical points within the Cauchy bound; the
-/// critical points themselves are included too (they carry any even-
-/// multiplicity root). Callers evaluate candidates, so extras are harmless.
-fn poly_roots(c: &[f64]) -> Vec<f64> {
-    let mut c = c.to_vec();
-    while c.len() > 1 && c.last().unwrap().abs() <= 1e-300 { c.pop(); }
-    let n = c.len() - 1;
-    if n == 0 { return Vec::new(); }
-    if n == 1 { return vec![-c[0] / c[1]]; }
-    let lead = c[n];
-    let bound = 1. + c[..n].iter().map(|x| (x / lead).abs()).fold(0., f64::max);
-    let d: Vec<f64> = (1..=n).map(|k| c[k] * k as f64).collect();
-    let mut pts = vec![-bound];
-    let mut crit: Vec<f64> = poly_roots(&d).into_iter().filter(|x| x.abs() < bound).collect();
-    crit.sort_by(f64::total_cmp);
-    pts.extend(crit.iter().copied());
-    pts.push(bound);
-    let ev = |x: f64| c.iter().rev().fold(0., |acc, k| acc * x + k);
-    let mut out = crit;
-    for w in pts.windows(2) {
-        let (mut lo, mut hi) = (w[0], w[1]);
-        let (flo, fhi) = (ev(lo), ev(hi));
-        if flo == 0. { out.push(lo); continue; }
-        if flo.signum() == fhi.signum() { continue; }
-        for _ in 0..200 {
-            let mid = 0.5 * (lo + hi);
-            if mid == lo || mid == hi { break; }
-            if ev(mid).signum() == flo.signum() { lo = mid } else { hi = mid }
-        }
-        out.push(0.5 * (lo + hi));
-    }
-    out
-}
-
 /// All θ in (-π, π] with k0 + k1 cosθ + k2 sinθ + k3 cos2θ + k4 sin2θ = 0: with
 /// t = tan(θ/2) this is a quartic times (1+t²)²; θ = π is checked directly.
-fn trig2_roots(k: &[f64; 5]) -> Vec<f64> {
+fn trig2_roots(k: &[f64; 5]) -> impl Iterator<Item = f64> {
     let [k0, k1, k2, k3, k4] = *k;
     // (1+t²)² f: cos = (1-t²)/(1+t²), sin = 2t/(1+t²), cos2 = ((1-t²)² - 4t²)/(1+t²)², sin2 = 4t(1-t²)/(1+t²)².
     let c = [k0 + k1 + k3, 2. * k2 + 4. * k4, 2. * k0 - 6. * k3, 2. * k2 - 4. * k4, k0 - k1 + k3];
-    let mut out: Vec<f64> = poly_roots(&c).into_iter().map(|t| 2. * t.atan()).collect();
-    out.push(std::f64::consts::PI);
-    out
+    let found = crate::poly_roots::roots(&c);
+    (0..found.len()).map(move |i| 2. * found[i].atan()).chain([std::f64::consts::PI])
+}
+thread_local! {
+    /// The real-time step's searches (pile/fast_contacts.rs): micrometres are enough.
+    pub(crate) static QUICK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether some direction proves that `other` is farther than `margin` from the cylinder. parry's query answers "none" also
+/// where it fails, now and then for a tube that just touches the table; only with this proof does "none" mean apart.
+pub(crate) fn surely_apart(pose: &Isometry3<f32>, cylinder: &dyn SupportMap, other: &dyn SupportMap, margin: f32) -> bool {
+    let turn = pose.rotation.to_rotation_matrix();
+    let axes = [Vector3::y(), turn * Vector3::x(), turn * Vector3::y(), turn * Vector3::z()];
+    let beyond = |d: Vector3<f32>| {
+        let near = pose * other.local_support_point(&pose.inverse_transform_vector(&-d));
+        d.dot(&near.coords) - d.dot(&cylinder.local_support_point(&d).coords) > margin
+    };
+    let between = (pose * other.local_support_point(&pose.inverse_transform_vector(&-pose.translation.vector))).coords;
+    axes.iter().any(|a| beyond(*a) || beyond(-a)) || [between, Vector3::new(between.x, 0., between.z)].iter().any(|d| d.norm() > 1e-6 && beyond(d.normalize()))
 }
 thread_local! { pub(crate) static TILTED_CALLS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) }; }
 // `tilted` runs the global branch-and-bound only for a cylinder partner (a stud
@@ -268,7 +238,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
             let Some(solid)=other.as_cylinder().and_then(|c|clipped::SolidClip::new(c,other_clips)) else {return Vec::new();};
             return clipped::contact(t,clips,pose,&solid,None,margin);
         }
-        return other.as_support_map().map_or_else(Vec::new,|support|
+        return crate::hull_support::support_map(other.as_ref()).map_or_else(Vec::new,|support|
             clipped::contact(t,clips,pose,support,other_tube.map(|b|(b,other_clips)),margin));
     }
     set_prod(if other_tube.is_some() {"annular"} else if other.as_cuboid().is_some() {"ring"}
@@ -301,7 +271,7 @@ fn tube_contacts(t:&Tube,other:&SharedShape,other_tube:Option<&Tube>,clips:&[cra
 /// returned. LEGOPHYS_NO_TILTED_MEMO=1 disables it. Off in unit tests
 /// (switches are read live there) unless a test forces it via MEMO_FORCE.
 fn tilted_memo(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec<Contact> {
-    if (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
+    if QUICK.with(|q| q.get()) || (cfg!(test) && !MEMO_FORCE.with(|f|f.get())) || crate::env_flag!("LEGOPHYS_NO_TILTED_MEMO") {
         return tilted_block(t,other,pose,margin);
     }
     type Key=([u32;10],u64,usize,bool);
@@ -337,7 +307,7 @@ fn tilted_block(t:&Tube,other:&SharedShape,pose:&Isometry3<f32>,margin:f32)->Vec
     let mut contacts=Vec::new();
     {
         {
-            let support=other.as_support_map().unwrap();
+            let support=crate::hull_support::support_map(other.as_ref()).unwrap();
             BNB_PARTNER.with(|b| b.set(other.as_cylinder().is_some()));
             STUD.with(|s| s.set(other.as_cylinder().copied()));
             POLY.with(|p| *p.borrow_mut() = crate::flat_patch::polytope(other.as_ref()));
@@ -417,6 +387,17 @@ pub(crate) fn refine(
     refine_warm(first, second, first_annuli, second_annuli, relative, margin, manifolds, &[]);
 }
 
+/// Whether the boxes around two leaves, along the axes of either one, are farther apart than `margin`: then the leaves
+/// have no contact, and the exact queries, which take far longer, need not be asked. Those have errors of their own: for
+/// a small tube above the 2 m table one gave a gap 0.04 mm too small. The room left here keeps every such answer.
+pub(crate) fn apart(first: &SharedShape, second: &SharedShape, second_in_first: &Isometry3<f32>, margin: f32) -> bool {
+    use rapier3d::parry::bounding_volume::Aabb;
+    let (a, b) = (first.compute_local_aabb(), second.compute_local_aabb());
+    let room = if a.half_extents().amax().max(b.half_extents().amax()) > 100. { 1. } else { 0.1 };
+    let far = |p: &Aabb, q: &Aabb| (0..3).any(|k| (p.mins[k] - q.maxs[k]).max(q.mins[k] - p.maxs[k]) > margin + room);
+    far(&a, &second.compute_aabb(second_in_first)) || far(&first.compute_aabb(&second_in_first.inverse()), &b)
+}
+
 /// As `refine`; `prev` is the pair's pre-refresh snapshot of id-less witness
 /// rows (support_witness::snapshot). Annular rows carry no parry feature id,
 /// so parry's refresh drops them and `old` below no longer holds them: a
@@ -435,7 +416,7 @@ pub(crate) fn refine_warm(
     manifolds: &mut Vec<rapier3d::parry::query::ContactManifold<(), super::V>>,
     prev: &[(u32, u32, rapier3d::na::Point3<f32>, super::V)],
 ) {
-    let prev: &[_] = if crate::env_on("LEGOPHYS_NO_TUBE_WARM") { &[] } else { prev };
+    let prev: &[_] = if crate::env_flag!("LEGOPHYS_NO_TUBE_WARM") { &[] } else { prev };
     let mut used = vec![false; prev.len()];
     use rapier3d::parry::{query::TrackedContact, shape::PackedFeatureId};
     let mut extra = Vec::new();
@@ -457,6 +438,16 @@ pub(crate) fn refine_warm(
         let local = m.subshape_pos1.unwrap_or_default().inverse()
             * relative
             * m.subshape_pos2.unwrap_or_default();
+        if (a.is_some() || b.is_some() || !first_clips.is_empty() || !second_clips.is_empty())
+            && apart(leaf(first, m.subshape1), leaf(second, m.subshape2), &local, margin)
+        {
+            m.points.clear();
+            continue;
+        }
+        let timed = (QUICK.with(|q| q.get()) && crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER")).then(|| {
+            let kind = |s: &SharedShape, t: bool, clips: usize| format!("{}{}", if t { "tube" } else if s.as_cylinder().is_some() { "cyl" } else if s.as_cuboid().is_some() { "box" } else { "hull" }, if clips > 0 { format!("/{clips}") } else { String::new() });
+            (std::time::Instant::now(), format!("{} {}", kind(leaf(first, m.subshape1), a.is_some(), first_clips.len()), kind(leaf(second, m.subshape2), b.is_some(), second_clips.len())))
+        });
         let (contacts,swap)=match (a,b) {
             (Some(t),b)=>(tube_contacts(&t,leaf(second,m.subshape2),b.as_ref(),first_clips,second_clips,&local,margin),false),
             (None,Some(t))=>(tube_contacts(&t,leaf(first,m.subshape1),None,second_clips,first_clips,&local.inverse(),margin),true),
@@ -464,7 +455,9 @@ pub(crate) fn refine_warm(
                 (clipped::solid_contact(leaf(first,m.subshape1),first_clips,leaf(second,m.subshape2),second_clips,&local,margin),false),
             _=>continue,
         };
-        if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") {
+        if let Some((clock, kinds)) = timed {
+            eprintln!("TUBEQ \t{:.2}\t{kinds} via {}\t{}", clock.elapsed().as_secs_f64() * 1e6, PRODUCER.with(|p| p.get()), contacts.len());
+        } else if crate::env_flag!("LEGOPHYS_DIAG_TUBE_PRODUCER") {
             eprintln!("TUBEPROD sub ({},{}) swap {} via {} n {} ny {:.3} min_dist {:.4}", m.subshape1, m.subshape2, swap,
                 PRODUCER.with(|p| p.get()), contacts.len(), contacts.first().map_or(9., |c| c.normal1.y), contacts.iter().map(|c| c.dist).fold(f32::MAX, f32::min));
         }
@@ -1072,6 +1065,8 @@ impl Tube {
         margin: f32,
     ) -> Vec<Contact> {
         use rapier3d::parry::query::PointQuery;
+        let fast = crate::hull_support::Fast::of(hull);
+        let project = |q: &Point3<f32>, solid: bool| fast.map_or_else(|| hull.project_local_point(q, solid), |f| f.project_local_point(q, solid));
         let up = pose.rotation.inverse() * Vector3::y();
         let centre = pose.inverse_transform_point(&Point3::origin());
         let faces = hull.faces();
@@ -1101,8 +1096,8 @@ impl Tube {
                 let foot = q - nf * gap;
                 // A penetrating sample must be inside the hull (not past its
                 // far side); see ring(). Off: LEGOPHYS_RING_NO_SLAB_BOUND.
-                let inside = gap >= 0. || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND") || hull.contains_local_point(&q);
-                if inside && gap <= margin && (hull.project_local_point(&foot, false).point - foot).norm() < 1e-4 {
+                let inside = gap >= 0. || crate::env_flag!("LEGOPHYS_RING_NO_SLAB_BOUND") || project(&q, true).is_inside;
+                if inside && gap <= margin && (project(&foot, false).point - foot).norm() < 1e-4 {
                     points.push(Contact::new(p, foot, n1, rapier3d::na::Unit::new_unchecked(nf), gap));
                     break;
                 }
@@ -1153,6 +1148,11 @@ impl Tube {
         points
     }
 
+    /// Whether a shallow contact of the solid outer cylinder lies on material of the tube, not over the bore.
+    pub(crate) fn shows(&self, at: &Point3<f32>, dist: f32) -> bool {
+        dist > -0.3 && (at.x.hypot(at.z) >= self.bore as f32 - 1e-3)
+    }
+
     /// Search tangent caps at arbitrary attitude, refining the deepest
     /// witness around the bore where finite azimuth sampling leaves gaps.
     pub fn tilted(
@@ -1169,10 +1169,25 @@ impl Tube {
             bore,
         };
         let coarse = std::f32::consts::TAU / 12.;
+        let quick = QUICK.with(|q| q.get());
+        if quick {
+            // The tube is part of its solid cylinder: no contact there is none here, and a point there on material of
+            // the tube is the tube's own. Deep ones are left to the search, the partner may be inside the bore.
+            match contact_support_map_support_map(pose, &self.outer, other, prediction) {
+                None if surely_apart(pose, &self.outer, other, prediction) => return None,
+                Some(c) if self.shows(&c.point1, c.dist) => return Some(c),
+                _ => {}
+            }
+        }
         let at = |cap: &mut Cap, a: f32, step: f32| {
             TILTED_CALLS.with(|t| { let (n, s) = t.get(); t.set((n, s + 1)); });
             cap.axis = Vector3::new(a.cos(), 0., a.sin());
-            contact_support_map_support_map(pose, &*cap, other, prediction + bore * (1. - (step * 0.5).cos()))
+            let reach = prediction + bore * (1. - (step * 0.5).cos());
+            // All of this cap lies beyond the bore along its axis: a partner that ends before it is out of reach.
+            if quick && (pose * other.local_support_point(&pose.inverse_transform_vector(&cap.axis))).coords.dot(&cap.axis) < bore - reach {
+                return None;
+            }
+            contact_support_map_support_map(pose, &*cap, other, reach)
         };
         if crate::env_flag!("LEGOPHYS_TILTED_BNB") && !crate::env_flag!("LEGOPHYS_TILTED_SINGLE_START")
             && BNB_PARTNER.with(|b| b.get()) {
@@ -1219,7 +1234,8 @@ impl Tube {
             let mut local = c0;
             let mut angle = a0;
             let mut step = coarse / (1u32 << skip) as f32;
-            for _pass in (1 + skip)..9 {
+            // Quick: down to a degree, which leaves less than a micrometre of a stud's wall.
+            for _pass in (1 + skip)..if quick { 6 } else { 9 } {
                 let witness = local.as_ref().unwrap();
                 // Refine to the last pass unless the witness is exact (a flat
                 // end). Stopping at the first in-band witness made the depth
@@ -1339,9 +1355,17 @@ impl Tube {
         let mut best_r = (f64::MIN, 0f64);
         let mut best_e = (0f64, None::<f64>);
         for (p0, a, b, cut) in curves {
+            // The whole curve outside the slab, beyond the ends of the stud or short of the bore has no candidate. The
+            // spare millionths leave every close case to the tests of the single points below.
+            let swing = |x: f64, y: f64| x.hypot(y) * (1. + 1e-6) + 1e-6;
+            if p0.y.abs() * (1. - 1e-6) - swing(a.y, b.y) > ht
+                || (p0.x.hypot(p0.z) + swing(a.x.hypot(a.z), b.x.hypot(b.z))) * (1. + 1e-6) < bore
+                || cut.is_some() && (p0 - c).dot(&u).abs() * (1. - 1e-6) - swing(a.dot(&u), b.dot(&u)) - 1e-9 * (p0 - c).norm() > h
+            {
+                continue;
+            }
             let p = |th: f64| p0 + a * th.cos() + b * th.sin();
-            let valid = |th: f64| {
-                let q = p(th);
+            let valid = |q: &D3| {
                 let t_ok = match cut { None => true, Some(_) => { let t = (q - c).dot(&u); t.abs() <= h * (1. + 1e-12) } };
                 t_ok && q.y.abs() <= ht * (1. + 1e-12)
             };
@@ -1368,11 +1392,9 @@ impl Tube {
                 let tl = lin((p0 - c).dot(&u), a.dot(&u), b.dot(&u));
                 eqs.push(sub(tl, lin(h, 0., 0.))); eqs.push(sub(tl, lin(-h, 0., 0.)));
             }
-            let mut ths: Vec<f64> = Vec::new();
-            for e in &eqs { ths.extend(trig2_roots(e)); }
-            for th in ths {
-                if !valid(th) { continue; }
+            for th in eqs.iter().flat_map(trig2_roots) {
                 let q = p(th);
+                if !valid(&q) { continue; }
                 let rr = q.x.hypot(q.z);
                 if rr < bore { continue; }
                 let az = q.z.atan2(q.x);
@@ -1590,6 +1612,16 @@ impl Tube {
     pub fn tilted_extra(&self, pose: &Isometry3<f32>, other: &dyn SupportMap, prediction: f32, best: &Contact) -> Vec<Contact> {
         let bore = self.bore as f32;
         let mut cap = Cap { cylinder: self.outer, axis: Vector3::x(), bore };
+        if QUICK.with(|q| q.get()) {
+            // Both sides of the witness along the rim, as far as the tilt lets the rim come close.
+            let (slope, from) = (best.normal1.x.hypot(best.normal1.z), best.point1.z.atan2(best.point1.x));
+            return [-2f32, -0.8, 0.8, 2.].iter().filter_map(|turn| {
+                if best.dist + slope * self.outer.radius * (1. - turn.cos()) > prediction { return None; }
+                cap.axis = Vector3::new((from + turn).cos(), 0., (from + turn).sin());
+                contact_support_map_support_map(pose, &cap, other, prediction)
+                    .filter(|c| c.dist <= prediction && (c.point1 - best.point1).norm() >= 1.)
+            }).collect();
+        }
         let n = 24;
         // Clusters are kept in fixed azimuth order (first sample index), not
         // re-ranked by depth: near-equal depths otherwise swap the selected
@@ -1860,7 +1892,19 @@ impl Tube {
         let mut grid: Vec<Contact> = Vec::new();
         let mut angles = (0., 0.);
         let mut step = std::f32::consts::TAU / 12.;
-        for pass in 0..9 {
+        let mut passes = 0..9;
+        if QUICK.with(|q| q.get()) {
+            // As in `tilted`.
+            match contact_support_map_support_map(pose, &self.outer, &other.outer, prediction) {
+                None if surely_apart(pose, &self.outer, &other.outer, prediction) => return Vec::new(),
+                Some(c) if self.shows(&c.point1, c.dist) && other.shows(&c.point2, c.dist) => {
+                    best = Some(c);
+                    passes = 0..0;
+                }
+                _ => {}
+            }
+        }
+        for pass in passes {
             let base = angles;
             let range = if pass == 0 { 0..12 } else { -1..2 };
             for i in range.clone() {
@@ -2034,6 +2078,20 @@ fn tilted_bore_and_outer_contacts() {
         let outer = tube.tilted(&pose, shape, 0.).unwrap();
         assert!(outer.normal1.x > 0.9 && outer.dist < -0.05, "{outer:?}");
     }
+}
+
+#[test]
+fn a_tube_that_just_touches_the_table_is_never_said_to_be_apart() {
+    QUICK.with(|q| q.set(true));
+    let tube = Tube { outer: Cylinder::new(0.8, 2.4), bore: 1.6 };
+    let table = rapier3d::parry::shape::Cuboid::new(Vector3::new(400., 400., 10.));
+    // The table's pose in the tube's frame in the tick in which a falling 7452 lost this contact and sank 0.7 mm.
+    let turn = rapier3d::na::UnitQuaternion::new_unchecked(rapier3d::na::Quaternion::new(0.320337f32, 0.35884234, 0.6357691, -0.60366714));
+    let pose = Isometry3::from_parts(Vector3::new(6.552539f32, 11.484451, -10.21748).into(), turn);
+    assert!(contact_support_map_support_map(&pose, &tube.outer, &table, 1.).is_none(), "parry no longer fails here: choose another pose");
+    let found = tube.tilted(&pose, &table, 1.).expect("touching tube missed");
+    assert!((found.dist + 0.0164).abs() < 2e-3, "{}", found.dist);
+    QUICK.with(|q| q.set(false));
 }
 
 #[test]

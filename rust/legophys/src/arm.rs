@@ -2,14 +2,13 @@ use super::*;
 use rapier3d::{
     na::{Isometry3, Quaternion, UnitQuaternion},
     parry::{
-        query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher},
+        query::{ContactManifold, DefaultQueryDispatcher},
         shape::SharedShape,
     },
 };
 use roxmltree::Node;
 type Pose = Isometry3<f64>;
 pub(crate) mod coupled;
-pub(crate) mod seam;
 pub(crate) mod dynamics;
 pub(crate) mod kinematics;
 pub mod revolute;
@@ -167,144 +166,6 @@ impl Arm {
             p = p * self.links[i] * Pose::rotation(V::z() * q[i].clamp(lo, hi));
             p
         })
-    }
-}
-
-pub fn test_grasp(xml: &str, shape: SharedShape) {
-    let arm = Arm::load(xml);
-    arm.check_dynamics();
-    for friction in [1., 0.] {
-        grasp(&arm, &shape, friction);
-    }
-}
-fn grasp(arm: &Arm, shape: &SharedShape, friction: f64) {
-    let reference = arm.frames([0.2, -0.3, 0.4, -0.5, 0.6, 0.1])[5];
-    assert!(
-        (reference.translation.vector - V::new(273.01831, -20.51626, 263.80756)).norm() < 0.00002
-    );
-    let dt = 0.001;
-    let mut q = [0., -0.5, 0.5, std::f64::consts::FRAC_PI_2, 0., 0.012];
-    let mut dq = [0.; 6];
-    let start = arm.frames(q)[4];
-    let mut brick = start
-        * Pose::translation(0., 0., -94.)
-        * Pose::rotation(V::z() * std::f64::consts::FRAC_PI_2);
-    let z0 = brick.translation.z;
-    let properties = shape.mass_properties(1.);
-    let center = properties.local_com.cast::<f64>();
-    let inertia =
-        (properties.reconstruct_inverse_inertia_matrix() * properties.mass()).cast::<f64>();
-    let table = SharedShape::cuboid(400., 400., 10.);
-    let floor = Pose::translation(0., 0., z0 - 19.6);
-    let mut bodies = [0., 0., 0., 1.].map(|inverse_mass| Body {
-        velocity: V::zeros(),
-        spin: V::zeros(),
-        inverse_mass,
-        inverse_inertia: M::zeros(),
-    });
-    let mut manifolds: [Vec<ContactManifold<(), V>>; 3] = Default::default();
-    let mut spaces = Default::default();
-    let spaces: &mut [Option<rapier3d::parry::query::ContactManifoldsWorkspace>; 3] = &mut spaces;
-    let mut held = Pose::identity();
-    let mut slip = 0f64;
-    let mut depth = 0f32;
-    for step in 0..12000 {
-        let frames = arm.frames(q);
-        let u = ((step as f64 - 500.) / 1500.).clamp(0., 1.);
-        let lift = 0.32 * u * u * (3. - 2. * u);
-        let close = 0.012 - 0.014 * (step as f64 / 400.).min(1.);
-        let target = [0., -0.5 - lift, 0.5, std::f64::consts::FRAC_PI_2, 0., close];
-        let mut next = q;
-        for i in 0..6 {
-            let torque =
-                (arm.kp * (target[i] - q[i]) - arm.kv * dq[i]).clamp(-arm.torque_limit(i), arm.torque_limit(i));
-            dq[i] += dt * torque / arm.armature;
-            next[i] += dt * dq[i];
-        }
-        let future = arm.frames(next);
-        for i in 0..2 {
-            bodies[i].velocity =
-                (future[4 + i].translation.vector - frames[4 + i].translation.vector) / dt;
-            bodies[i].spin =
-                (future[4 + i].rotation * frames[4 + i].rotation.inverse()).scaled_axis() / dt;
-        }
-        let axis = frames[5].rotation * V::z();
-        bodies[1].inverse_inertia = axis * axis.transpose() * (0.00267006731413e-6 / arm.armature);
-        let free_spin = bodies[1].spin;
-        bodies[3].velocity.z -= 9810. * dt;
-        let r = brick.rotation.to_rotation_matrix();
-        bodies[3].inverse_inertia = r * inertia * r.inverse();
-        let mut contacts = Vec::new();
-        let mut slots = Vec::new();
-        for i in 0..3 {
-            let (pose, geom, origin) = if i == 2 {
-                (floor, &table, floor.translation.vector)
-            } else {
-                (
-                    frames[4 + i] * arm.pads[i].0,
-                    &arm.pads[i].1,
-                    frames[4 + i].translation.vector,
-                )
-            };
-            DefaultQueryDispatcher
-                .contact_manifolds(
-                    &pose.inv_mul(&brick).cast(),
-                    geom.as_ref(),
-                    shape.as_ref(),
-                    0.01,
-                    &mut manifolds[i],
-                    &mut spaces[i],
-                )
-                .unwrap();
-            for (j, m) in manifolds[i].iter().enumerate() {
-                for (k, p) in m.points.iter().enumerate() {
-                    if p.dist > 0.005 {
-                        continue;
-                    }
-                    depth = depth.max(-p.dist);
-                    let point = pose * p.local_p1.cast::<f64>();
-                    contacts.push(Contact {
-                        pair: [i, 3],
-                        arms: [point.coords - origin, point - brick * center],
-                        normal: (pose.rotation * m.local_n1.cast::<f64>()).normalize(),
-                        friction: if i == 2 { 1. } else { friction },
-                        impulse: p.data,
-                        bias: 0.,
-                        warm: None,
-                    });
-                    slots.push((i, j, k));
-                }
-            }
-        }
-        solve(&mut bodies, &mut contacts, 100, 1e-7);
-        for (c, (i, j, k)) in contacts.iter().zip(slots) {
-            manifolds[i][j].points[k].data = c.impulse;
-        }
-        dq[5] += axis.dot(&(bodies[1].spin - free_spin));
-        next[5] = q[5] + dt * dq[5];
-        q = next;
-        let com = brick * center + bodies[3].velocity * dt;
-        brick.rotation = UnitQuaternion::from_scaled_axis(bodies[3].spin * dt) * brick.rotation;
-        brick.translation.vector = com.coords - brick.rotation * center.coords;
-        let relative = future[4].inv_mul(&brick);
-        if step == 500 {
-            held = relative;
-        }
-        if step > 500 {
-            slip = slip.max(held.inv_mul(&relative).translation.vector.norm());
-        }
-    }
-    println!(
-        "mu {friction} lift {} mm slip {} mm depth {} mm jaw {}",
-        brick.translation.z - z0,
-        slip,
-        depth,
-        q[5]
-    );
-    if friction == 0. {
-        assert!(brick.translation.z - z0 < 1.);
-    } else {
-        assert!(brick.translation.z - z0 > 30. && slip < 0.1);
     }
 }
 

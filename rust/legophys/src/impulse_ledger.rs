@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 mod arm;
 #[cfg(test)]
 mod tests;
-pub(crate) use arm::{actuation, arm_final, arm_finish_pass, arm_template, joint_change};
+pub(crate) use arm::{actuation, arm_finish_pass, joint_change};
 
 const REFERENCE_KG: f64 = crate::arm::coupled::BRICK_KG;
 const MAX_RECORDS: usize = 100_000;
@@ -24,7 +24,6 @@ pub(crate) struct Endpoint {
 }
 impl Endpoint {
     pub fn body(id: usize, subshape: Option<u32>, compound: bool) -> Self {
-        let subshape = subshape.filter(|&s| s != u32::MAX);
         Self {
             kind: if id == 0 { "static" } else { "pile" },
             body_id: Some(id), link_id: None, subshape_id: subshape,
@@ -43,27 +42,12 @@ impl Endpoint {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct ArmTemplate {
-    pub producer: &'static str,
-    pub a: Endpoint,
-    pub b: Endpoint,
-    pub point_mm: V,
-    pub arms_mm: [V; 2],
-    pub normal: V,
-    pub gap_mm: f64,
-    pub speculative: bool,
-}
-
-#[derive(Clone, Debug)]
 #[cfg_attr(feature = "python", derive(serde::Serialize))]
 pub(crate) struct JointChange {
     pub producer: &'static str,
-    pub a: Option<Endpoint>,
-    pub b: Option<Endpoint>,
     pub joint_index: Option<usize>,
     pub delta_position_rad: [f64; 6],
     pub delta_velocity_rad_s: [f64; 6],
-    pub represented_by_pair_impulse: bool,
     pub not_a_direct_body_force: bool,
 }
 
@@ -99,33 +83,6 @@ pub(crate) struct PairImpulse {
     pub normal_world: [f64; 3],
     pub signed_gap_m: f64,
     pub speculative: bool,
-    /// Solver substep (0..substeps) whose solve applied this impulse, when the producing step is
-    /// substepped and the producer resolves it; None = applied once for the whole tick (or not resolved).
-    /// Exact per-row work: J . (v_pre_solve + v_post_solve)/2 of THIS substep (body_velocities).
-    pub substep: Option<usize>,
-}
-
-/// A dynamic body's COM velocity and world spin at a solver stage boundary. With substep-resolved rows
-/// these make per-row work exact: every row of one substep's solve acts between that substep's
-/// `pre_solve` and `post_solve` velocities (gravity acts between `pre_gravity` and `pre_solve`).
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "python", derive(serde::Serialize))]
-pub(crate) struct BodyVelocity {
-    pub body_id: usize,
-    pub substep: Option<usize>,
-    pub stage: &'static str,
-    pub velocity_world_mps: [f64; 3],
-    pub spin_world_rad_s: [f64; 3],
-}
-
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "python", derive(serde::Serialize))]
-pub(crate) struct PoseCorrection {
-    pub producer: &'static str,
-    pub endpoint: Endpoint,
-    pub com_translation_world_m: [f64; 3],
-    pub rotation_vector_world_rad: [f64; 3],
-    pub not_a_force: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -133,21 +90,6 @@ pub(crate) struct PoseCorrection {
 pub(crate) struct GravityImpulse {
     pub body_id: usize,
     pub impulse_world_ns: [f64; 3],
-}
-
-/// What the integrator applied to a body's pose this tick, excluding the
-/// pose_corrections: the COM displacement (the sum over substeps of v_s * h when
-/// the pile solve substeps, else v * dt) and the rotation vector. Exact PE
-/// bookkeeping uses dz = com_displacement.z + sum(pose_corrections.z); with
-/// substeps this differs from v_after * dt.
-#[derive(Clone, Debug)]
-#[cfg_attr(feature = "python", derive(serde::Serialize))]
-pub(crate) struct IntegrationStep {
-    pub body_id: usize,
-    pub substeps: usize,
-    pub com_displacement_world_m: [f64; 3],
-    pub rotation_vector_world_rad: [f64; 3],
-    pub not_a_force: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -171,32 +113,12 @@ pub(crate) struct Ledger {
     pub dropped_records: usize,
     pub record_capacity: usize,
     pub missing_producers: Vec<&'static str>,
+    /// In the order in which they were recorded. Points with next to no load are left out (realtime.rs, TRACE).
     pub pairs: Vec<PairImpulse>,
-    pub pose_corrections: Vec<PoseCorrection>,
     pub gravity: Vec<GravityImpulse>,
-    pub integration_steps: Vec<IntegrationStep>,
-    /// Substeps of the pile solve this tick (1 = unsubstepped).
-    pub substeps: usize,
-    pub body_velocities: Vec<BodyVelocity>,
-    /// Solve attempts discarded this tick (CC1 redo); their records were rewound, only the kept attempt is here.
-    pub discarded_attempts: usize,
     pub joint_changes: Vec<JointChange>,
     pub actuation: Vec<Actuation>,
-    pub arm_rows_registered: usize,
-    pub arm_rows_final_recorded: usize,
-    pub arm_metadata_misses: usize,
     pub arm_final_pass_observed: bool,
-    #[cfg_attr(feature = "python", serde(skip_serializing))]
-    arm_templates: Vec<Option<ArmTemplate>>,
-    #[cfg_attr(feature = "python", serde(skip_serializing))]
-    current_substep: Option<usize>,
-    #[cfg_attr(feature = "python", serde(skip_serializing))]
-    pass_base: (usize, usize),
-    /// Substep-resolved detail requested (Observer.substeps): substep row tags, per-substep rows and
-    /// body_velocities. Off (default): substepped solves write one tick-total row per contact, as before
-    /// substep resolution (the per-tick export is ~4x smaller: accept_068 F1 trace cap).
-    #[cfg_attr(feature = "python", serde(skip_serializing))]
-    pub substep_detail: bool,
 }
 
 #[derive(Debug)]
@@ -205,12 +127,10 @@ pub(crate) struct Observer {
     pub instance_id: u64,
     pub epoch: u64,
     pub last: Option<Ledger>,
-    /// Record substep-resolved detail (opt-in; see Ledger.substep_detail).
-    pub substeps: bool,
 }
 impl Default for Observer {
     fn default() -> Self {
-        Self { enabled: false, instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed), epoch: 0, last: None, substeps: false }
+        Self { enabled: false, instance_id: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed), epoch: 0, last: None }
     }
 }
 impl Observer {
@@ -222,18 +142,11 @@ impl Observer {
         self.enabled = enabled;
         self.invalidate();
     }
-    pub fn configure_substeps(&mut self, enabled: bool, substeps: bool) {
-        self.substeps = substeps;
-        self.configure(enabled);
-    }
 }
 
 thread_local! { static CURRENT: RefCell<Option<Ledger>> = const { RefCell::new(None) }; }
 
 pub(crate) fn active() -> bool { CURRENT.with(|s| s.borrow().is_some()) }
-
-/// A capture is active AND it requested substep-resolved detail.
-pub(crate) fn substep_detail() -> bool { CURRENT.with(|s| s.borrow().as_ref().is_some_and(|l| l.substep_detail)) }
 
 pub(crate) struct Capture {
     previous: Option<Ledger>,
@@ -242,18 +155,14 @@ pub(crate) struct Capture {
 impl Capture {
     pub fn begin(observer: &Observer, pre_tick: u64, dt: f64, bodies: usize, arm: bool) -> Self {
         let mut ledger = Ledger {
-            schema: "legophys-impulse-ledger-prototype-v1", instance_id: observer.instance_id,
+            schema: "legophys-impulse-ledger-prototype-v2", instance_id: observer.instance_id,
             epoch: observer.epoch, pre_tick, post_tick: pre_tick+1, dt_s: dt,
             dynamic_body_count: bodies, arm_present: arm, model_only: true, hardware_validated: false,
             body_velocity_impulses_complete: true, full_arm_momentum_complete: false,
             static_reaction_impulses_complete: !arm, physical_angular_conservation_validated: false,
             unresolved_subshape_endpoints: 0, dropped_records: 0, record_capacity: MAX_RECORDS,
             missing_producers: if arm { vec!["arm_bias_gravity_coriolis_decomposition_not_exported"] } else { vec![] },
-            pairs: Vec::new(), pose_corrections: Vec::new(), gravity: Vec::new(), integration_steps: Vec::new(),
-            substeps: 1, body_velocities: Vec::new(), discarded_attempts: 0,
-            joint_changes: Vec::new(), actuation: Vec::new(), arm_rows_registered: 0,
-            arm_rows_final_recorded: 0, arm_metadata_misses: 0, arm_final_pass_observed: false,
-            arm_templates: Vec::new(), current_substep: None, pass_base: (0, 0), substep_detail: observer.substeps,
+            pairs: Vec::new(), gravity: Vec::new(), joint_changes: Vec::new(), actuation: Vec::new(), arm_final_pass_observed: false,
         };
         let previous = CURRENT.with(|s| s.borrow_mut().take());
         if previous.is_some() {
@@ -266,11 +175,10 @@ impl Capture {
     }
     pub fn finish(mut self) -> Ledger {
         let mut ledger = CURRENT.with(|s| s.borrow_mut().take()).expect("owned capture context");
-        if (ledger.arm_present && !ledger.arm_final_pass_observed) || ledger.arm_rows_registered != ledger.arm_rows_final_recorded {
+        if ledger.arm_present && !ledger.arm_final_pass_observed {
             ledger.body_velocity_impulses_complete = false;
-            ledger.missing_producers.push("arm_final_row_count_mismatch");
+            ledger.missing_producers.push("arm_final_pass");
         }
-        ledger.arm_templates = Vec::new();
         CURRENT.with(|s| *s.borrow_mut() = self.previous.take());
         self.finished = true;
         ledger
@@ -283,7 +191,7 @@ impl Drop for Capture {
 }
 
 fn room(ledger: &mut Ledger) -> bool {
-    if ledger.pairs.len()+ledger.pose_corrections.len()+ledger.gravity.len()+ledger.integration_steps.len()+ledger.body_velocities.len()+ledger.joint_changes.len()+ledger.actuation.len() < MAX_RECORDS { true }
+    if ledger.pairs.len()+ledger.gravity.len()+ledger.joint_changes.len()+ledger.actuation.len() < MAX_RECORDS { true }
     else {
         ledger.dropped_records += 1;
         ledger.body_velocity_impulses_complete = false;
@@ -305,42 +213,7 @@ pub(crate) fn gravity(bodies: &[crate::Body], acceleration_mm_s2: V, dt: f64) {
     });
 }
 
-/// Record counts at a point of the tick, for rewinding a discarded solve attempt (CC1 redo).
-#[derive(Clone, Debug)]
-pub(crate) struct Mark {
-    lens: [usize; 7],
-    counters: (usize, usize, usize, usize, bool, usize, usize, Option<usize>, (usize, usize)),
-}
-
-/// Mark the current ledger state (None when no capture is active).
-pub(crate) fn mark() -> Option<Mark> {
-    CURRENT.with(|slot| slot.borrow().as_ref().map(|l| Mark {
-        lens: [l.pairs.len(), l.pose_corrections.len(), l.gravity.len(), l.integration_steps.len(),
-               l.body_velocities.len(), l.joint_changes.len(), l.actuation.len()],
-        counters: (l.arm_rows_registered, l.arm_rows_final_recorded, l.arm_metadata_misses, l.unresolved_subshape_endpoints,
-                   l.arm_final_pass_observed, l.missing_producers.len(), l.substeps, l.current_substep, l.pass_base),
-    }))
-}
-
-/// Discard everything recorded since `mark`: the attempt it covered was thrown away (its poses, velocities, warm
-/// starts and arm state restored), so its rows never acted. Counts the discarded attempt in `discarded_attempts`.
-pub(crate) fn rewind(mark: &Option<Mark>) {
-    let Some(m) = mark else { return };
-    CURRENT.with(|slot| {
-        if let Some(l) = slot.borrow_mut().as_mut() {
-            l.pairs.truncate(m.lens[0]); l.pose_corrections.truncate(m.lens[1]); l.gravity.truncate(m.lens[2]);
-            l.integration_steps.truncate(m.lens[3]); l.body_velocities.truncate(m.lens[4]);
-            l.joint_changes.truncate(m.lens[5]); l.actuation.truncate(m.lens[6]);
-            let c = &m.counters;
-            l.arm_rows_registered = c.0; l.arm_rows_final_recorded = c.1; l.arm_metadata_misses = c.2;
-            l.unresolved_subshape_endpoints = c.3; l.arm_final_pass_observed = c.4; l.missing_producers.truncate(c.5);
-            l.substeps = c.6; l.current_substep = c.7; l.pass_base = c.8;
-            l.arm_templates.clear();
-            l.discarded_attempts += 1;
-        }
-    });
-}
-
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn pair(producer: &'static str, phase: &'static str, a: Endpoint, b: Endpoint,
     point_mm: V, arms_mm: [V; 2], normal: V, gap_mm: f64, speculative: bool,
     impulse_ref: V, pure_couple_ref: V) -> bool {
@@ -360,72 +233,8 @@ pub(crate) fn pair(producer: &'static str, phase: &'static str, a: Endpoint, b: 
                 moment_on_a_about_reference_world_nms: (-arms_mm[0].cross(&impulse_ref)*(REFERENCE_KG*1e-6)-couple).into(),
                 moment_on_b_about_reference_world_nms: (arms_mm[1].cross(&impulse_ref)*(REFERENCE_KG*1e-6)+couple).into(),
                 normal_world: normal.into(), signed_gap_m: gap_mm*0.001, speculative,
-                substep: if ledger.substep_detail { ledger.current_substep } else { None },
             });
             true
         } else { false }
     })
-}
-
-/// Start solver substep `s` of `k` (None: leave substep scope). Rows recorded until the next call are
-/// tagged with it; the arm's per-substep row templates and final-pass counts start afresh (the arm
-/// registers and finalises its rows once per substep solve).
-pub(crate) fn substep_begin(s: Option<usize>, k: usize) {
-    CURRENT.with(|slot| {
-        if let Some(ledger) = slot.borrow_mut().as_mut() {
-            ledger.substeps = k;
-            ledger.current_substep = s;
-            if s.is_some() {
-                ledger.arm_templates.clear();
-                ledger.pass_base = (ledger.arm_rows_registered, ledger.arm_rows_final_recorded);
-            }
-        }
-    });
-}
-
-/// Tag subsequent rows with substep `s` without touching the arm bookkeeping (pile write-back of
-/// rows solved earlier in the substep loop).
-pub(crate) fn row_substep(s: Option<usize>) {
-    CURRENT.with(|slot| {
-        if let Some(ledger) = slot.borrow_mut().as_mut() { ledger.current_substep = s; }
-    });
-}
-
-/// Record every dynamic body's velocity (+ `offset_mm_s`, e.g. to undo gravity already applied) and
-/// spin at a stage boundary of the current substep.
-pub(crate) fn velocities(stage: &'static str, bodies: &[crate::Body], offset_mm_s: V) {
-    CURRENT.with(|slot| {
-        if let Some(ledger) = slot.borrow_mut().as_mut().filter(|l| l.substep_detail) {
-            for (id, body) in bodies.iter().enumerate().skip(1) {
-                if room(ledger) {
-                    ledger.body_velocities.push(BodyVelocity { body_id: id, substep: ledger.current_substep, stage,
-                        velocity_world_mps: ((body.velocity+offset_mm_s)*0.001).into(), spin_world_rad_s: body.spin.into() });
-                }
-            }
-        }
-    });
-}
-
-pub(crate) fn pose(producer: &'static str, endpoint: Endpoint, translation_mm: V, rotation_rad: V) {
-    CURRENT.with(|slot| {
-        if let Some(ledger) = slot.borrow_mut().as_mut() {
-            if room(ledger) {
-                ledger.pose_corrections.push(PoseCorrection { producer, endpoint,
-                    com_translation_world_m: (translation_mm*0.001).into(),
-                    rotation_vector_world_rad: rotation_rad.into(), not_a_force: true });
-            }
-        }
-    });
-}
-
-pub(crate) fn integration(body_id: usize, substeps: usize, displacement_mm: V, rotation_rad: V) {
-    CURRENT.with(|slot| {
-        if let Some(ledger) = slot.borrow_mut().as_mut() {
-            if room(ledger) {
-                ledger.integration_steps.push(IntegrationStep { body_id, substeps,
-                    com_displacement_world_m: (displacement_mm*0.001).into(),
-                    rotation_vector_world_rad: rotation_rad.into(), not_a_force: true });
-            }
-        }
-    });
 }

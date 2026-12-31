@@ -179,7 +179,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
             annuli: crate::collision::Annuli::new(),
             friction: object.friction,
             rolling_resistance: 0.,
-            narrow_geometry: Default::default(),
         });
     }
     // SO-101 jaw collision = the real jaw meshes' convex decomposition, baked into the robot file
@@ -218,17 +217,16 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         table,
         poses,
         bodies,
-        cache: BTreeMap::new(),
+        cache: OldContacts,
         settlement: crate::settlement::Monitor::default(),
         statics: vec![],
         static_parts: vec![],
         table_leaves: vec![],
         table_annuli: crate::collision::Annuli::new(),
-        static_leaves: None,
         impulse_observer: crate::impulse_ledger::Observer::default(),
         poisoned: None,
         initial_repaired: false,
         initial_repairs: Vec::new(),
-        rest: Default::default(),
+        memory: Default::default(),
     })
 }

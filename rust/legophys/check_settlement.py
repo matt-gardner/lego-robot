@@ -69,7 +69,8 @@ def check():
             raise AssertionError('invalid/incompatible reset accepted')
         assert w.settlement() == full and w.save() == before
     restored = World.restore(before)
-    assert state(restored) == state(w)
+    assert (restored.poses(), restored.velocities(), restored.tick) == (w.poses(), w.velocities(), w.tick)
+    assert not restored.contacts()  # What the last tick found is not saved.
     assert restored.settlement()['last_invalidation'] == 'restore'
     assert restored.settlement()['observed_ticks'] == 0 and not restored.settlement()['settled']
     epoch = w.settlement()['epoch']
