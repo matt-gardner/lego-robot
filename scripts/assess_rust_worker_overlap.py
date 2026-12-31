@@ -91,8 +91,7 @@ def state(world):
                 current_arm_contacts=world.current_arm_contacts(),
                 current_self_contacts=world.current_self_contacts(),
                 jaw_loads=[world.jaw_loads(i) for i in range(1, len(world.poses())+1)],
-                jaw_balance=world.jaw_balance(),
-                solver_contact_methods=world.solver_contact_methods())
+                jaw_balance=world.jaw_balance())
 
 
 def grader_class():
