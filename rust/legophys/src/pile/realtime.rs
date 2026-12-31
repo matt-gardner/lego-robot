@@ -98,6 +98,8 @@ pub(crate) struct Memory {
     rest: Vec<Rest>,
     /// What touched in the last tick, for those who ask; not saved.
     pub held: Vec<Held>,
+    /// How many pieces slept in the last tick.
+    pub asleep: usize,
 }
 
 /// A point at which two bodies touched in the last tick, and what it gave the second.
@@ -175,7 +177,7 @@ impl Memory {
     }
     #[cfg(feature = "python")]
     pub fn load((finder, impulses, (changed, pull, rest)): Saved) -> Self {
-        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed, pull, rest, held: Vec::new() }
+        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed, pull, rest, held: Vec::new(), asleep: 0 }
     }
 }
 
@@ -278,6 +280,35 @@ pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Opt
     found
 }
 
+/// Take bodies apart that start out inside each other by more than `enough` (mm), before time runs: only their places
+/// change. Returns the pairs, and how deep they were.
+pub(crate) fn part_overlaps(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, enough: f64) -> Vec<(usize, usize, f64)> {
+    let deep = |poses: &[Isometry3<f64>]| {
+        let mut deep = std::collections::BTreeMap::new();
+        for h in overlaps(geometry, poses, None).iter().filter(|h| h.gap < -enough) {
+            let d = deep.entry(h.pair).or_insert(0f64);
+            *d = d.max(-h.gap);
+        }
+        deep
+    };
+    let mut found = deep(poses);
+    let speeds: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
+    for _ in 0..PARTINGS {
+        let now = deep(poses);
+        if now.is_empty() {
+            break;
+        }
+        now.into_iter().for_each(|(pair, d)| { found.entry(pair).or_insert(d); });
+        // Without weight, and without speeds or loads from the pass before, contacts do nothing but push apart.
+        bodies.iter_mut().for_each(|b| (b.velocity, b.spin) = (V::zeros(), V::zeros()));
+        tick(geometry, poses, bodies, &mut Memory::default(), dt, V::zeros(), None, 0.);
+    }
+    bodies.iter_mut().zip(speeds).for_each(|(b, s)| (b.velocity, b.spin) = s);
+    found.into_iter().map(|([a, b], d)| (a, b, d)).collect()
+}
+/// Each takes away about a tenth of an overlap.
+const PARTINGS: usize = 200;
+
 /// How far (mm) a piece may end inside another for want of a contact before the tick is done again.
 const THROUGH: f64 = 0.05;
 
@@ -289,17 +320,18 @@ struct Again {
     asleep: Vec<bool>,
 }
 
-pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64) -> f32 {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], memory: &mut Memory, dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64) -> f32 {
     // A piece that is struck may go farther within the tick than its contacts were searched for: it would end inside
     // whatever is there. Then the tick is done again from its start with those contacts too.
-    match go(geometry, poses, bodies, dt, gravity, robot.as_deref_mut(), t, None) {
+    match go(geometry, poses, bodies, memory, dt, gravity, robot.as_deref_mut(), t, None) {
         Ok(deepest) => deepest,
-        Err(again) => go(geometry, poses, bodies, dt, gravity, robot, t, Some(again)).unwrap_or_else(|_| unreachable!("a tick is done again once")),
+        Err(again) => go(geometry, poses, bodies, memory, dt, gravity, robot, t, Some(again)).unwrap_or_else(|_| unreachable!("a tick is done again once")),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64, again: Option<Again>) -> Result<f32, Again> {
+fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], memory: &mut Memory, dt: f64, gravity: V, mut robot: Option<&mut arm::coupled::Robot>, t: f64, again: Option<Again>) -> Result<f32, Again> {
     let o = settings();
     let n = poses.len();
     let clock = busy();
@@ -309,8 +341,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
         let turn = poses[b].rotation.to_rotation_matrix().into_inner();
         body.inverse_inertia = turn * geometry.inertia(b) * turn.transpose();
     }
-    let mut memory = rest::with_realtime(std::mem::take);
-    let Memory { finder, touches, impulses, changed, pull, rest, held } = &mut memory;
+    let Memory { finder, touches, impulses, changed, pull, rest, held, asleep: sleepers } = memory;
     let frames = robot.as_ref().map_or([Isometry3::identity(); 6], |r| r.frames());
     let links = links_of(robot.as_deref(), &frames);
     static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -327,6 +358,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
         None if o.sleep => asleep(rest, poses, bodies, touches),
         None => vec![false; n],
     };
+    *sleepers = asleep.iter().filter(|&&a| a).count();
     let idle = |t: &Touch| (t.pair[1] as usize) < n && t.pair.iter().any(|&b| asleep[b as usize]);
     let still: Vec<Touch> = touches.iter().filter(|t| idle(t)).cloned().collect();
     touches.retain(|t| !idle(t));
@@ -505,7 +537,6 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
                 })
             });
             if through {
-                rest::with_realtime(|m| *m = memory);
                 return Err(Again { ways, before, asleep });
             }
         }
@@ -612,7 +643,6 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt
         log(o.log, [cost.steps as f64, cost.missed, p.spots.len() as f64, p.pairs.len() as f64, order.blocks() as f64, cost.change, newtons,
             searched - clock, armed - searched, built - armed + done - solved, ordered - built, cost.assembly, cost.factor, cost.rest, done - clock], deepest * 1e3);
     }
-    rest::with_realtime(|m| *m = memory);
     Ok(deepest as f32)
 }
 
@@ -675,11 +705,10 @@ mod tests {
         let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::from_parts(V::new(0., 0., 12.).into(), turn * tilt)];
         // Bodies start with the inertia that their parts have in their own axes, as a world is built.
         let mut bodies: Vec<_> = [(0., M::zeros()), (1., inertia)].map(|(inverse_mass, inverse_inertia)| Body { velocity: V::zeros(), spin: V::zeros(), inverse_mass, inverse_inertia }).into();
-        rest::with_realtime(|m| *m = Memory::default());
+        let mut memory = Memory::default();
         for k in 0..25 {
-            tick(&geometry, &mut poses, &mut bodies, 0.002, V::new(0., 0., -9810.), None, k as f64 * 0.002);
+            tick(&geometry, &mut poses, &mut bodies, &mut memory, 0.002, V::new(0., 0., -9810.), None, k as f64 * 0.002);
         }
-        rest::with_realtime(|m| *m = Memory::default());
         let (v, w) = (turn.inverse() * bodies[1].velocity, turn.inverse() * bodies[1].spin);
         [poses[1].translation.z, v.x, v.z, w.x, w.y]
     }

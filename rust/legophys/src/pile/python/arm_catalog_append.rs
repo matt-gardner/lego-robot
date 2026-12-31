@@ -28,7 +28,7 @@ fn state(w:&World,step:usize,last:f32)->Value {
         "arm_depth":bits([w.arm_depth()]),"last_step_depth_f32":format!("{:08x}",last.to_bits()),
         "arm_contacts":w.current_arm_contacts().into_iter().map(|(a,b,g)|(a,b,format!("{:016x}",g.to_bits()))).collect::<Vec<_>>(),
         "self_contacts":w.current_self_contacts().into_iter().map(|(a,b,g)|(a,b,format!("{:016x}",g.to_bits()))).collect::<Vec<_>>(),
-        "parts":w.parts.len(),"names":&w.body_names,"qpos_offsets":&w.qpos_offsets,"pile_cache_keys":w.cache.keys().collect::<Vec<_>>()})
+        "parts":w.parts.len(),"names":&w.body_names,"qpos_offsets":&w.qpos_offsets})
 }
 #[test]
 #[ignore="EXACT allocated 8 native ticks per BEFORE/AFTER fresh robot-only construct"]

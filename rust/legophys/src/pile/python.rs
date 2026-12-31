@@ -25,8 +25,8 @@ pub(crate) mod target52;
 pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
 /// Snapshot trailer carrying static boxes (present only when there are any).
 const STATICS_TRAILER: &[u8] = b"LPSTATICS\x01";
-/// Snapshot trailer carrying what the world remembers of pieces at rest (rest.rs), present only when there is any.
-const REST_TRAILER: &[u8] = b"LPRESTMEM\x01";
+/// Trailers of the solver of versions 0.6, only skipped: solves of pieces at rest, and whether the arm was pressing.
+const OLD_TRAILERS: [&[u8]; 2] = [b"LPRESTMEM\x01", b"LPPRESSNG\x01"];
 /// Benchmark table: fixed cuboid, half extents (mm), centre (mm, world).
 const TABLE_HALF_MM: [f32; 3] = [400., 400., 10.];
 const TABLE_CENTER_MM: [f64; 3] = [0., 0., -13.];
@@ -61,8 +61,6 @@ struct StaticPart {
 /// First reported id of a static catalog part (STATIC_PART_ID_BASE + j).
 pub(crate) const STATIC_PART_ID_BASE: usize = STATIC_ID_BASE + 500_000;
 const STATIC_PARTS_TRAILER: &[u8] = b"LPSTATPRT\x01";
-/// Ticks for which the arm still counts as pressing (direct.rs), one byte; only written if not 0.
-const PRESSING_TRAILER: &[u8] = b"LPPRESSNG\x01";
 /// Contacts and impulses that the real-time step remembers (realtime.rs); only written if it has run.
 const REALTIME_TRAILER: &[u8] = b"LPREALTIM\x01";
 
@@ -83,7 +81,7 @@ struct World {
     table: SharedShape,
     poses: Vec<Isometry3<f64>>,
     bodies: Vec<Body>,
-    cache: BTreeMap<(usize, usize), Pair>,
+    cache: OldContacts,
     settlement: crate::settlement::Monitor,
     /// Fixed cuboids appended to the table compound (World.add_static_box).
     /// Empty: the table is the plain benchmark cuboid, exactly as before.
@@ -119,9 +117,9 @@ struct World {
     /// Pairs the initial repair depenetrated: (a, b, depth mm before), for World.initial_repairs().
     #[serde(skip)]
     initial_repairs: Vec<(usize, usize, f64)>,
-    /// Solves remembered for groups at rest (LEGOPHYS_REST_REUSE=1, rest.rs); snapshots carry it in a trailer.
+    /// What the step remembers from tick to tick; snapshots carry it in a trailer.
     #[serde(skip)]
-    rest: rest::Memory,
+    memory: realtime::Memory,
 }
 
 impl World {
@@ -140,15 +138,7 @@ impl World {
             framed.extend_from_slice(STATIC_PARTS_TRAILER);
             framed.extend(bincode::serialize(&self.static_parts).map_err(|e| PyValueError::new_err(e.to_string()))?);
         }
-        if !self.rest.is_empty() {
-            framed.extend_from_slice(REST_TRAILER);
-            framed.extend(bincode::serialize(&self.rest).map_err(|e| PyValueError::new_err(e.to_string()))?);
-        }
-        if self.rest.pressing > 0 {
-            framed.extend_from_slice(PRESSING_TRAILER);
-            framed.push(self.rest.pressing.min(255) as u8);
-        }
-        if let Some(saved) = self.rest.realtime.save() {
+        if let Some(saved) = self.memory.save() {
             framed.extend_from_slice(REALTIME_TRAILER);
             framed.extend(bincode::serialize(&saved).map_err(|e| PyValueError::new_err(e.to_string()))?);
         }
@@ -170,8 +160,6 @@ impl World {
         }
         self.table = SharedShape::compound(leaves);
         self.rebuild_table_metadata();
-        // Table pairs hold manifolds/workspaces for the old shape.
-        self.cache.retain(|&(a, _), _| a != 0);
     }
     /// Plain table (leaf 0) + static boxes (leaves 1..), table body frame.
     fn box_leaves(&self) -> Vec<(Isometry3<f32>, SharedShape)> {
@@ -215,7 +203,7 @@ impl World {
     /// the table shape itself travels in snapshots).
     fn rebuild_table_metadata(&mut self) {
         // Contacts and solves remembered against the old table no longer hold.
-        self.rest.forget();
+        self.memory = Default::default();
         self.table_leaves.clear();
         self.table_annuli = crate::collision::Annuli::new();
         self.static_leaves = if self.static_parts.is_empty() {
@@ -280,7 +268,7 @@ impl World {
                 inverse_mass: 0.,
                 inverse_inertia: M::zeros(),
             }],
-            cache: BTreeMap::new(),
+            cache: OldContacts,
             settlement: crate::settlement::Monitor::default(),
             statics: vec![],
             static_parts: vec![],
@@ -291,7 +279,7 @@ impl World {
             poisoned: None,
             initial_repaired: false,
             initial_repairs: Vec::new(),
-            rest: Default::default(),
+            memory: Default::default(),
         }
     }
     fn body_annuli(&self, id: usize) -> &crate::collision::Annuli {
@@ -1090,14 +1078,9 @@ impl World {
             r.jaw_loads(body, self.dt / arm_solver_steps(r, !self.parts.is_empty()) as f64)
         }))
     }
-    /// Groups of touching pieces whose last solve was reused, and groups solved, since this world was built or
-    /// restored (LEGOPHYS_REST_REUSE=1; zeros when off).
-    fn rest_counts(&self) -> (u64, u64) {
-        self.rest.counts
-    }
-    /// Pieces the last tick left out because nothing changes in their groups (pile/sleep.rs).
+    /// Pieces that slept in the last tick: they have long been still, and nothing that moves is near.
     fn pieces_left_out(&self) -> usize {
-        self.rest.sleep.out.iter().filter(|&&group| group != 0).count()
+        self.memory.asleep
     }
     fn speeds(&self) -> Vec<(f64, f64)> {
         self.bodies[1..]
@@ -1291,20 +1274,16 @@ impl World {
             world.static_parts = parts;
             rest = &t[c.position() as usize..];
         }
-        let mut memory = rest::Memory::default();
-        if let Some(t) = rest.strip_prefix(REST_TRAILER) {
-            let mut c = std::io::Cursor::new(t);
-            memory = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
-            rest = &t[c.position() as usize..];
+        if OLD_TRAILERS.iter().any(|t| rest.starts_with(t)) {
+            // What the solver before this one remembered of pieces at rest: nothing here could use it.
+            let next = rest.windows(REALTIME_TRAILER.len()).position(|w| w == REALTIME_TRAILER);
+            rest = &rest[next.unwrap_or(rest.len())..];
         }
-        if let Some((&ticks, after)) = rest.strip_prefix(PRESSING_TRAILER).and_then(|t| t.split_first()) {
-            memory.pressing = ticks.into();
-            rest = after;
-        }
+        let mut memory = realtime::Memory::default();
         if let Some(t) = rest.strip_prefix(REALTIME_TRAILER) {
             let mut c = std::io::Cursor::new(t);
             let saved = bincode::deserialize_from(&mut c).map_err(|e| PyValueError::new_err(e.to_string()))?;
-            memory.realtime = super::realtime::Memory::load(saved);
+            memory = realtime::Memory::load(saved);
             rest = &t[c.position() as usize..];
         }
         if !rest.is_empty() {
@@ -1312,7 +1291,7 @@ impl World {
         }
         // Derived leaf ids/frictions/annuli; the table shape itself was saved.
         world.rebuild_table_metadata();
-        world.rest = memory;
+        world.memory = memory;
         crate::collision::validate(&world.shape, &world.annuli).map_err(PyValueError::new_err)?;
         for part in &world.parts {
             crate::collision::validate(&part.shape, &part.annuli).map_err(PyValueError::new_err)?;
@@ -1399,7 +1378,7 @@ impl World {
     /// What touched between pieces and fixed things in the last tick, by reported ids.
     fn held(&self) -> impl Iterator<Item = ((usize, usize), &crate::pile::realtime::Held)> {
         let n = self.poses.len();
-        self.rest.realtime.held.iter().filter(move |h| h.pair[1] < n).map(|h| (self.reported(h), h))
+        self.memory.held.iter().filter(move |h| h.pair[1] < n).map(|h| (self.reported(h), h))
     }
 
     fn step_inner(&mut self, count: usize) -> f32 {
@@ -1427,12 +1406,11 @@ impl World {
         let mut depth = 0f32;
         if !self.initial_repaired && crate::pile::initial_repair_on() && !self.parts.is_empty() {
             self.initial_repaired = true;
-            self.initial_repairs = crate::pile::repair_initial_overlaps(&geometry, &mut self.poses, &mut self.bodies, &mut self.cache, self.dt, 20);
+            self.initial_repairs = realtime::part_overlaps(&geometry, &mut self.poses, &mut self.bodies, self.dt, crate::pile::initial_repair_min_mm());
             for (a, b, d) in &self.initial_repairs {
                 eprintln!("INITIAL_REPAIR tick {} pair ({a}, {b}) depth_um {:.1}", self.tick, d * 1e3);
             }
         }
-        rest::lend(&mut self.rest);
         for _ in 0..count {
             let capture = if self.impulse_observer.enabled {
                 self.impulse_observer.last = None;
@@ -1440,7 +1418,7 @@ impl World {
                     self.tick, self.dt, self.bodies.len()-1, self.robot.is_some()))
             } else { None };
             let time = self.robot_step as f64 * self.dt;
-            depth = depth.max(crate::pile::realtime::tick(&geometry, &mut self.poses, &mut self.bodies, self.dt, -9810. * V::z(), self.robot.as_mut(), time));
+            depth = depth.max(crate::pile::realtime::tick(&geometry, &mut self.poses, &mut self.bodies, &mut self.memory, self.dt, -9810. * V::z(), self.robot.as_mut(), time));
             if let Some(capture) = capture {
                 self.impulse_observer.last = Some(capture.finish());
             }
@@ -1453,7 +1431,6 @@ impl World {
                 self.robot_step += 1;
             }
         }
-        self.rest = rest::reclaim();
         depth / 1000.
     }
 }

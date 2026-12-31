@@ -158,6 +158,24 @@ struct Pair {
     nstale_degenerate: Vec<(u32, u32)>,
 }
 
+/// Contacts that the solver of versions 0.6 remembered. Its worlds carry them in the middle of the rest, so they are read
+/// past; what is written says that there are none.
+#[cfg(feature = "python")]
+#[derive(Default)]
+pub(crate) struct OldContacts;
+#[cfg(feature = "python")]
+impl serde::Serialize for OldContacts {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        BTreeMap::<(usize, usize), Pair>::new().serialize(s)
+    }
+}
+#[cfg(feature = "python")]
+impl<'de> serde::Deserialize<'de> for OldContacts {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        BTreeMap::<(usize, usize), Pair>::deserialize(d).map(|_| OldContacts)
+    }
+}
+
 /// Snapshot layout switch for older formats (thread-local, scoped).
 /// Format 8 added `Pair::curved_warm`; format 9 `Annuli::stud_fillets`;
 /// format 10 `Pair::nstale_last` / `Pair::nstale_degenerate`.
@@ -699,6 +717,8 @@ mod python;
 #[cfg(all(feature = "python", test))]
 pub(crate) mod python;
 
+#[cfg(test)]
+mod scenes;
 #[cfg(test)]
 mod reference_suite;
 #[cfg(test)]
@@ -2612,10 +2632,6 @@ pub(crate) fn advance_scene_cc1(
     }
     // Arm worlds: the redo must also start from the arm's pre-step state (prepare/integrate mutate it).
     let mut robot = robot;
-    if crate::realtime() && (robot.is_none() || unified_arm) {
-        let (r, t) = robot.map_or((None, 0.), |(r, t)| (Some(r), t));
-        return realtime::tick(geometry, poses, bodies, dt, gravity, r, t);
-    }
     let p0 = poses.to_vec();
     let b0: Vec<(V, V)> = bodies.iter().map(|b| (b.velocity, b.spin)).collect();
     // Groups in which nothing changes are left out (sleep.rs).

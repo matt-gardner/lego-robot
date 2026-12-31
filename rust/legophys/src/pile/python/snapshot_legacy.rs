@@ -18,7 +18,7 @@ fn settled_pair() -> World {
 }
 
 #[test]
-fn format6_snapshot_restores_with_empty_curved_warm_and_steps() {
+fn format6_snapshot_restores_and_steps() {
     let mut world = settled_pair();
     // Statics ride in trailers after the body; append them as format 6 did.
     let mut snap = legacy_bytes(&world, 6);
@@ -27,18 +27,28 @@ fn format6_snapshot_restores_with_empty_curved_warm_and_steps() {
     let trailer_at = full.windows(STATIC_PARTS_TRAILER.len()).position(|w| w == STATIC_PARTS_TRAILER).unwrap();
     snap.extend_from_slice(&full[trailer_at..]);
     let mut restored = World::restore(&snap).unwrap();
-    assert!(restored.cache.values().all(|p| p.curved_warm.is_empty()));
     assert_eq!(restored.poses.len(), world.poses.len());
     restored.step(100).unwrap();
     world.step(100).unwrap();
-    // Only the curved-anchor warm start differs: same rest to well under slop.
-    let dz = (restored.poses[1].translation.z - world.poses[1].translation.z).abs();
-    assert!(dz < 0.005, "rest diverged {dz} mm");
-    // A format-8 file is not misread as legacy, and vice versa.
+    assert!(restored.poses == world.poses, "the layout must not change what is remembered");
     assert!(World::restore(&full).is_ok());
-    let mut bad = snap.clone();
-    bad[9] = 8;
-    assert!(World::restore(&bad).is_err());
+}
+
+/// Worlds of versions 0.6 carry their solver's contacts in the middle of everything else.
+#[test]
+fn old_contacts_are_read_past_in_every_format() {
+    let shapes = [(SharedShape::cuboid(5., 5., 5.), Isometry3::translation(0f32, 0., 9.99))];
+    let mut pair = Pair { curved_warm: vec![(1, 2, Point3::origin(), V::x())], nstale_last: vec![(1, 2), (3, 4)], nstale_degenerate: vec![(5, 6)], ..Pair::default() };
+    for (shape, at) in &shapes {
+        crate::guarded::manifolds(&crate::hull_support::Dispatcher, at, shape.as_ref(), shape.as_ref(), 0.1, &mut pair.manifolds, &mut pair.workspace);
+    }
+    assert!(!pair.manifolds.is_empty());
+    let old = BTreeMap::from([((0usize, 1usize), pair.clone()), ((1, 2), pair)]);
+    for version in [7, 8, 9, 10] {
+        let bytes = super::super::legacy_snapshot::with_version(version, || bincode::serialize(&(&old, 77u64)).unwrap());
+        let (_, after): (OldContacts, u64) = super::super::legacy_snapshot::with_version(version, || bincode::deserialize(&bytes).unwrap());
+        assert_eq!(after, 77, "format {version}");
+    }
 }
 
 #[test]
@@ -73,39 +83,17 @@ fn format8_snapshot_restores_without_stud_fillets_and_format9_round_trips_them()
 }
 
 #[test]
-fn format10_round_trips_normal_stale_state_and_format9_restores_it_empty() {
-    // normal_stale's per-pair memory (regenerated last tick / degenerate) steers the next tick, so a
-    // save -> restore must carry it or the restored world is not a continuation (s1747, B's
-    // restore_continuation_identity: divergence at the first step).
+fn what_the_solver_of_0_6_remembered_is_skipped() {
     let mut world = settled_pair();
-    assert!(!world.cache.is_empty());
-    for p in world.cache.values_mut() {
-        p.nstale_last = vec![(1, 2), (3, 4)];
-        p.nstale_degenerate = vec![(5, 6)];
-    }
     let full = world.snapshot_bytes().unwrap();
-    assert_eq!(&full[..10], b"LEGOPHYS\x00\x0a");
-    let back = World::restore(&full).unwrap();
-    assert!(back.cache.values().all(|p| p.nstale_last == vec![(1, 2), (3, 4)] && p.nstale_degenerate == vec![(5, 6)]));
-    // A format-9 file (no nstale fields) restores them empty and steps.
-    let trailer_at = full.windows(STATIC_PARTS_TRAILER.len()).position(|w| w == STATIC_PARTS_TRAILER).unwrap();
-    let mut snap = b"LEGOPHYS\x00\x09".to_vec();
-    snap.extend(super::super::legacy_snapshot::with_version(9, || bincode::serialize(&world).unwrap()));
-    snap.extend_from_slice(&full[trailer_at..]);
-    let mut old = World::restore(&snap).unwrap();
-    assert!(old.cache.values().all(|p| p.nstale_last.is_empty() && p.nstale_degenerate.is_empty()));
-    old.step(10).unwrap();
-}
-
-#[test]
-fn snapshots_carry_whether_the_arm_presses() {
-    let mut world = settled_pair();
-    let plain = world.snapshot_bytes().unwrap();
-    world.rest.pressing = 3;
-    let pressing = world.snapshot_bytes().unwrap();
-    assert!(pressing.len() > plain.len());
-    assert_eq!(World::restore(&pressing).unwrap().rest.pressing, 3);
-    assert_eq!(World::restore(&plain).unwrap().rest.pressing, 0);
+    let at = full.windows(REALTIME_TRAILER.len()).position(|w| w == REALTIME_TRAILER).unwrap();
+    let old = [OLD_TRAILERS[0], &[7; 40], OLD_TRAILERS[1], &[3]].concat();
+    // Before the memory of this solver, as 0.7.0rc2 wrote it, and without that, as 0.6 did.
+    let mut both = World::restore(&[&full[..at], &old, &full[at..]].concat()).unwrap();
+    assert!(World::restore(&[&full[..at], &old].concat()).unwrap().step(10).is_ok());
+    both.step(50).unwrap();
+    world.step(50).unwrap();
+    assert!(world.poses == both.poses, "the memory of this solver must not be lost");
 }
 
 #[test]

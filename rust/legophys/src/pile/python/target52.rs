@@ -51,7 +51,6 @@ fn initial_world() -> (World, f64) {
     w.tick = initial["tick"].as_u64().unwrap();
     w.robot = Some(arm::coupled::Robot::from_reliability_fixture(
         std::path::Path::new(&robot_path), &w.poses, &w.shape, initial));
-    assert!(w.cache.is_empty());
     assert_eq!(w.pick_state(), Some((52,0.)));
     let arms: Vec<[f64;7]> = serde_json::from_value(initial["arm_poses_m_wxyz"].clone()).unwrap();
     let max_initial_arm_error = w.arm_poses().iter().flatten().zip(arms.iter().flatten())

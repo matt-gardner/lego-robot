@@ -218,7 +218,7 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         table,
         poses,
         bodies,
-        cache: BTreeMap::new(),
+        cache: OldContacts,
         settlement: crate::settlement::Monitor::default(),
         statics: vec![],
         static_parts: vec![],
@@ -229,6 +229,6 @@ pub(super) fn load(xml: &str, description: &str) -> PyResult<World> {
         poisoned: None,
         initial_repaired: false,
         initial_repairs: Vec::new(),
-        rest: Default::default(),
+        memory: Default::default(),
     })
 }
