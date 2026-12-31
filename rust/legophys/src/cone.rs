@@ -9,7 +9,8 @@
 //! In each step every contact moves its r and its y as far as their cones allow, so that only the speeds are shared and
 //! no contact holds up another. What is then missing from r - z = W y is part of the next step.
 //!
-//! That way is quick but has no guarantee. A solve that does not settle is done again by `descend`, which has one.
+//! That way is quick but has no guarantee. A solve that does not settle is done again with slips that stay, and if even
+//! that does not, by `descend`, which has a guarantee.
 use crate::newton::{Six, Symbolic};
 use crate::soft::{cross, dot, gather, times, Cost, Law, Path, Problem, Push, Spot, S, T, ZERO};
 use std::time::Instant;
@@ -213,8 +214,10 @@ impl Point {
     }
 }
 
-/// Steps that Newton's method may take where the quick solve has not settled.
+/// Steps that Newton's method may take where the quick way has not settled.
 const DESCENT: usize = 48;
+/// Solves with slips that stay, where slips that follow did not settle.
+const ROUNDS: usize = 3;
 
 impl Problem {
     /// Mass times what is missing to the speeds without contacts, and all contacts' pulls and stiffnesses.
@@ -235,8 +238,7 @@ impl Problem {
 
     /// The sure way: Newton's method with a line search. For given slips the equations are the slope of a convex
     /// function, and every step goes down on it; its impulses never leave the cones, so whatever comes out cannot pull.
-    /// It takes more steps than the quick solve where many contacts change between holding, sliding and open. The slips
-    /// follow once the speeds are near.
+    /// It takes more steps than the quick way where many contacts change between holding, sliding and open.
     fn descend(&self, points: &mut [Point], path: &Path, u: &mut [S], order: &Symbolic, cost: &mut Cost) {
         let n = u.len();
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
@@ -294,9 +296,6 @@ impl Problem {
             if largest < path.settled {
                 break;
             }
-            if largest < path.loose {
-                points.iter_mut().for_each(|c| { c.follow(path.share); c.project(); });
-            }
         }
         for c in points {
             (c.p, c.f) = c.aim;
@@ -306,26 +305,49 @@ impl Problem {
 
     /// Improve the speeds `u`, and leave in every spot the impulse that they contain.
     pub fn solve(&mut self, law: &Law, path: &Path, u: &mut [S], order: &Symbolic) -> Cost {
-        let n = self.mass.len();
-        let w = law.weight;
         let clock = Instant::now();
         let mut cost = Cost::default();
-        let start = self.point_speeds(u);
-        // Speed, mm/s: load and dual speed of a point come to its square times w.
-        let mut speed = path.near;
-        let mut points: Vec<Point> = self.spots.iter().zip(&start).map(|(s, &v)| {
-            let mut c = Point::of(s, v, law);
-            c.begin(w * speed);
-            c
-        }).collect();
+        let mut points: Vec<Point> = self.spots.iter().zip(&self.point_speeds(u)).map(|(s, &v)| Point::of(s, v, law)).collect();
+        let (first, begun) = (points.clone(), u.to_vec());
+        if !self.approach(&mut points, path, path.near, true, u, order, &mut cost) && path.sure {
+            // The slips have led each other round in circles. With slips that stay the problem is convex and settles:
+            // first with those of the start, then with those that go with the answer.
+            points.copy_from_slice(&first);
+            u.copy_from_slice(&begun);
+            for round in 0..ROUNDS {
+                let (from, before) = (points.clone(), u.to_vec());
+                let near = if round == 0 { path.begin } else { path.near.min(0.1 * path.begin) };
+                if !self.approach(&mut points, path, near, false, u, order, &mut cost) {
+                    // Not even that has a guarantee; this has.
+                    points.copy_from_slice(&from);
+                    u.copy_from_slice(&before);
+                    self.descend(&mut points, path, u, order, &mut cost);
+                }
+            }
+        }
+        for (s, c) in self.spots.iter_mut().zip(&points) {
+            // What damping gives is not remembered: it would add up instead of calming anything.
+            let load = (c.p + s.damp * dot(&c.n, &c.v)).clamp(0., 2. * c.p);
+            s.kept = std::array::from_fn(|k| load * c.n[k] + c.f[k]);
+            s.impulse = c.given;
+        }
+        cost.rest = clock.elapsed().as_secs_f64() * 1e6 - cost.assembly - cost.factor;
+        cost
+    }
+
+    /// The quick way, from `near` on; the slips `follow` or stay. Whether it has settled.
+    fn approach(&self, points: &mut [Point], path: &Path, near: f64, follow: bool, u: &mut [S], order: &Symbolic, cost: &mut Cost) -> bool {
+        let n = u.len();
+        // Load and dual speed of a point come to the square of `speed`, mm/s, times its spring.
+        let mut speed = near;
+        points.iter_mut().for_each(|c| c.begin(c.soft * speed));
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
-        let begun = u.to_vec();
-        for _ in 0..path.steps {
+        for step in 1..=path.steps {
             cost.steps += 1;
             let began = Instant::now();
-            points.iter_mut().for_each(|c| c.prepare(w * speed * speed, path.shrink));
-            self.assemble(u, &points, order, &mut h, &mut g);
+            points.iter_mut().for_each(|c| c.prepare(c.soft * speed * speed, path.shrink));
+            self.assemble(u, points, order, &mut h, &mut g);
             cost.assembly += began.elapsed().as_secs_f64() * 1e6;
             let began = Instant::now();
             order.factor(&mut h);
@@ -352,34 +374,20 @@ impl Problem {
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     c.advance(p, &f, path.hold);
                     let left: T = std::array::from_fn(|k| f[k] - c.f[k]);
-                    missed = missed.max(dot(&left, &left) + (p - c.p) * (p - c.p));
+                    missed = missed.max((dot(&left, &left) + (p - c.p) * (p - c.p)) / (c.soft * c.soft));
                     // The speeds of the first steps are far off, and slips that go after them take long to return.
-                    if cost.steps > FAR_OFF {
+                    if follow && step > FAR_OFF {
                         c.follow(path.share);
                     }
                 }
             }
-            cost.change = largest.sqrt();
             // What the speeds contain that no contact may give: a pull, or more friction than its load allows.
-            cost.missed = missed.sqrt() / w;
-            if cost.change < path.settled && last && cost.missed < path.settled || cost.steps >= path.steps && cost.change < path.loose && cost.missed < path.missed {
-                break;
-            }
-            if path.sure && cost.steps >= path.steps {
-                // The quick way has no guarantee: its contacts can lead each other round in circles.
-                u.copy_from_slice(&begun);
-                points = self.spots.iter().zip(&start).map(|(s, &v)| Point::of(s, v, law)).collect();
-                self.descend(&mut points, path, u, order, &mut cost);
+            (cost.change, cost.missed) = (largest.sqrt(), missed.sqrt());
+            if cost.change < path.settled && last && cost.missed < path.settled {
+                return true;
             }
         }
-        for (s, c) in self.spots.iter_mut().zip(&points) {
-            // What damping gives is not remembered: it would add up instead of calming anything.
-            let load = (c.p + s.damp * dot(&c.n, &c.v)).clamp(0., 2. * c.p);
-            s.kept = std::array::from_fn(|k| load * c.n[k] + c.f[k]);
-            s.impulse = c.given;
-        }
-        cost.rest = clock.elapsed().as_secs_f64() * 1e6 - cost.assembly - cost.factor;
-        cost
+        cost.change < path.loose && cost.missed < path.missed
     }
 }
 
