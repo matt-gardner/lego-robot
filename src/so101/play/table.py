@@ -480,7 +480,7 @@ class Table:
                 if stopped():
                     raise Stopped
                 tick()
-            arm = trial.demo.arm
+            arm, trial.freed = trial.demo.arm, freed
             trial.demo.recorder.tick, arm.shover, arm.avoid, arm.slanted = watched, shover, tuple(avoid), True
             return trial
 
@@ -497,7 +497,7 @@ class Table:
                     yield report, going
                 if worked or len(avoid) >= MOST_GRASPS:
                     return
-        shover, avoid = None, []
+        shover, avoid, freed = None, [], {}
         return ways()
 
     def follow(self):

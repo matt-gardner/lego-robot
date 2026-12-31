@@ -257,7 +257,7 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
-        self.known = {}  # Answers of ``hand_hits``, shared with the ``shoving`` arms made from this one.
+        self.known, self.solved, self.dropped, self.shoved = {}, {}, {}, {}  # Answers of ``hand_hits``, ``ik`` and ``finger_drop``, and shapes by how far they may shove; shared with the ``shoving`` arms made from this one.
         boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
@@ -285,7 +285,16 @@ class Arm:
         return found
 
     def ik(self, position, heading, seed, pitch=0.):
-        """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""
+        """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane. Remembered: most that fail are asked again for the next kind of hand."""
+        key = np.r_[np.asarray(position, float), float(heading), np.asarray(seed, float), float(pitch)].tobytes()
+        if key not in self.solved:
+            if len(self.solved) >= KNOWN:
+                self.solved.clear()
+            self.solved[key] = self._ik(position, heading, seed, pitch)
+        found = self.solved[key]
+        return None if found is None else found.copy()
+
+    def _ik(self, position, heading, seed, pitch):
         solve = lambda seed, **extra: self.robot.ik(self.world, 'grasp', list(map(float, position)), float(heading), seed=list(map(float, seed)), **extra)
         q, _, _, ok = solve(seed)
         for _ in range(2 if pitch else 0):  # The arm's plane depends on the pan angle, so refine it once.
@@ -366,6 +375,14 @@ class Arm:
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        key = float(jaw), turn.tobytes()  # Not how far fingers may press: that is another shape than the one with margin.
+        if key not in self.dropped:
+            if len(self.dropped) >= KNOWN:
+                self.dropped.clear()
+            self.dropped[key] = self._finger_drop(turn, jaw)
+        return self.dropped[key]
+
+    def _finger_drop(self, turn, jaw):
         self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
         lowest = 0.
         for link, kind, position, shape_turn, shapes, _ in self.shapes:
@@ -386,7 +403,9 @@ class Arm:
         other = copy.copy(self)
         other.slope = BOLD_SIDE_SLOPE
         vars(other).update(limits)
-        other.touch, other.shapes, other.hands = by, self.collision_shapes(self.robot.doc['description'], by), {}
+        if by not in self.shoved:  # Half a second each, and the same few come again with every command.
+            self.shoved[by] = self.collision_shapes(self.robot.doc['description'], by)
+        other.touch, other.shapes, other.hands = by, self.shoved[by], {}
         return other
 
     def _hits(self, links, moving, tree, touch):
