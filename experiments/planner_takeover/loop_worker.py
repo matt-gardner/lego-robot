@@ -265,8 +265,8 @@ def looked_at(args, line):
     near, free, time_of = loop_answers.look.near, loop_answers.look.free, lambda k: float(taken['time_s'][k])
     wrong = wrong_moment(line, taken, own_attempts.lift_tick(motion, recording.pile.part_bytes[line['target']], line['target']) or len(motion['tick_joint_positions_rad']))
     first = chosen
-    if wrong is not None:  # After the first of the others: it takes longest and seldom gives a lesson (3 of 19 plays).
-        first = [*chosen[:1], (wrong, WRONG, None, False)]
+    if wrong is not None:  # After the others: it takes longest and seldom gives a lesson (3 of 19 plays, later none of 7).
+        first = [*chosen, (wrong, WRONG, None, False)]
     early = before_push(line, motion, taken)[:2]
     if early:
         first = [(early[0], PUSHES, None, False), *(row for row in first if abs(time_of(row[0]) - time_of(early[0])) >= SPACED)]
