@@ -12,8 +12,10 @@ struct Settings {
     stiffness: f64,
     ease: f64,
     keep: f64,
-    /// Damping of the arm's contacts, N s/m.
+    /// Damping of the arm's contacts with pieces, N s/m, and of those with nothing light between: with the table and
+    /// with itself.
     damp: f64,
+    firm_damp: f64,
     memory: usize,
     sweeps: usize,
     steps: usize,
@@ -41,6 +43,7 @@ fn settings() -> &'static Settings {
         sweeps: setting("LEGOPHYS_SOFT_SWEEPS", 0.) as usize,
         memory: setting("LEGOPHYS_SOFT_MEMORY", 0.) as usize,
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
+        firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         steps: setting("LEGOPHYS_SOFT_STEPS", 8.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
@@ -127,8 +130,8 @@ fn mass(b: &Body, com: &V) -> Six {
     out
 }
 
-/// Impulses up to this count as none in reports (0.2 mN over a tick).
-const TRACE: f64 = 0.15;
+/// Impulses up to this count as none in reports (0.08 mN over a tick).
+const TRACE: f64 = 0.06;
 
 pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], dt: f64, gravity: V, robot: &mut arm::coupled::Robot, t: f64) -> f32 {
     let o = settings();
@@ -197,7 +200,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
                 let at = known.iter().position(|k| k.0 == s.id);
                 fresh.push(at.is_none());
                 let impulse = at.map_or_else(V::zeros, |i| known.swap_remove(i).1);
-                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_some() { o.damp * dt / arm::coupled::BRICK_KG } else { 0. }, kept: [0.; 3] });
+                p.spots.push(Spot { at: (com[a] + s.arms[0]).into(), normal: touch.normal.into(), gap: s.gap, mu: touch.friction, impulse: impulse.into(), damp: if link.is_none() { 0. } else if node[a] == FIXED { o.firm_damp } else { o.damp } * dt / arm::coupled::BRICK_KG, kept: [0.; 3] });
             }
             p.pairs.push(Couple { nodes, link: link.map(|l| Box::new(speeds[l])), spots: from..p.spots.len() });
         }
@@ -214,7 +217,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
             let link: Six = std::array::from_fn(|r| std::array::from_fn(|c| speeds[*j][r][c] - speeds[*i][r][c]));
             p.pairs.push(Couple { nodes: [FIXED, arm], link: Some(Box::new(link)), spots: p.spots.len()..p.spots.len() });
         }
-        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3] });
+        p.spots.push(Spot { at: (point - origin).into(), normal: (*normal).into(), gap: *gap, mu: 1., impulse: [0.; 3], damp: o.firm_damp * dt / arm::coupled::BRICK_KG, kept: [0.; 3] });
         let here = p.pairs.last_mut().unwrap();
         here.spots.end += 1;
         keys.push((pair, here.spots.len() as u32 - 1));
