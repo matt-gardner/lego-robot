@@ -195,7 +195,20 @@ def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label, op
     return dict(row, result='saved', saved=saved, kind=report['kind'], steered=going.steered, error_mm=round(float(report['goal_error_mm']), 2), seconds_long=round((len(took.requested) - tick) * DT, 2))
 
 
+def yield_to_plays():
+    """Wait while the file named by SO101_YIELD_TO is there and was touched within a minute: more urgent work runs."""
+    path = os.environ.get('SO101_YIELD_TO')
+    while path:
+        try:
+            if time.time() - os.stat(path).st_mtime > 60:
+                return
+        except FileNotFoundError:
+            return
+        time.sleep(3)
+
+
 def one_pile(job):
+    yield_to_plays()
     args, name = job
     began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{name}-{args.seed}.json', np.random.default_rng([args.seed, 7, zlib.crc32(name.encode())]), [], Counter()
 
