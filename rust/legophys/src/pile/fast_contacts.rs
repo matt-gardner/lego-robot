@@ -20,6 +20,8 @@ const FAR: f64 = 20.;
 const PLANE: f64 = 0.98;
 /// A point found anew within this distance (mm) of an old one is the old one.
 const SAME: f64 = 0.5;
+/// How far (mm) a cylinder may roll before its side is searched again. Rolling resistance has a lever of 0.01 mm only.
+const ROLLED: f64 = 0.001;
 const PER_PLANE: usize = 4;
 const PER_PAIR: usize = 8;
 
@@ -74,6 +76,8 @@ struct Leaf {
     axes: Matrix3<f32>,
     half: Vector3<f32>,
     radius: f32,
+    /// A cylinder's axis and radius: it can roll, and then its points must stay under the axis.
+    round: Option<(Vector3<f32>, f32)>,
 }
 
 /// The sub-shapes of one body and the box around them all, in the body's frame.
@@ -89,13 +93,25 @@ impl Leaves {
         let one = |pos: Isometry3<f32>, s: &SharedShape| {
             let b = s.compute_local_aabb();
             let half = b.half_extents();
-            Leaf { pos, centre: pos * b.center(), axes: pos.rotation.to_rotation_matrix().into_inner(), half, radius: half.norm() }
+            Leaf { pos, centre: pos * b.center(), axes: pos.rotation.to_rotation_matrix().into_inner(), half, radius: half.norm(), round: s.as_cylinder().map(|c| (pos.rotation * Vector3::y(), c.radius)) }
         };
         let compound = shape.as_compound();
         let all = compound.map_or_else(|| vec![one(Isometry3::identity(), shape)], |c| c.shapes().iter().map(|(p, s)| one(*p, s)).collect());
         let whole = shape.compute_local_aabb();
         Leaves { all, compound: compound.is_some(), middle: whole.center().coords, half: whole.half_extents() }
     }
+}
+
+/// Whether a cylinder that touches with its side has rolled on since the two were searched: a point kept from then has turned
+/// away with it, no longer lies under the axis, and the load on it drives the cylinder on (a rod rolled for ever).
+fn rolled(l: &LeafPair, a: &Leaves, b: &Leaves, relative: &Isometry3<f64>) -> bool {
+    let Some(k) = l.points.first() else { return false };
+    let ends = [(&a.all[l.key.0 as usize], false), (&b.all[l.key.1 as usize], true)];
+    ends.iter().any(|&(leaf, second)| leaf.round.is_some_and(|(axis, radius)| {
+        let axis = axis.cast::<f64>();
+        let (along, turn) = if second { (relative.rotation * axis, l.at.rotation.inverse() * relative.rotation) } else { (axis, relative.rotation * l.at.rotation.inverse()) };
+        along.dot(&k.normal).abs() < 0.2 && 2. * turn.imag().dot(&axis).abs() * f64::from(radius) > ROLLED
+    }))
 }
 
 /// How far a ball is from an upright box, at least.
@@ -329,7 +345,7 @@ impl Finder {
             let old = seen.at.is_some_and(|at| {
                 let turn = 2. * (at.rotation.inverse() * relative.rotation).imag().norm();
                 let moved = (relative * middle - at * middle).norm() + turn * radius;
-                if seen.points.is_empty() { moved + reach <= seen.apart } else { moved <= self.bound && reach <= seen.reach + self.bound }
+                if seen.points.is_empty() { moved + reach <= seen.apart } else { moved <= self.bound && reach <= seen.reach + self.bound && !seen.leaves.iter().any(|l| rolled(l, &self.leaves[a], &self.leaves[b], &relative)) }
             });
             found.push((!old).then_some(anew.len()));
             if !old {
@@ -532,7 +548,7 @@ impl Seen {
                     // Sliding along the contact keeps corners and faces the same: the points stay good for longer than
                     // while the two turn or part.
                     let across = k.normal.dot(&step).abs() + turned;
-                    across <= bound && (step - k.normal * k.normal.dot(&step)).norm() + turned <= slide() && reach <= l.reach + bound
+                    across <= bound && (step - k.normal * k.normal.dot(&step)).norm() + turned <= slide() && reach <= l.reach + bound && !rolled(l, la, lb, relative)
                 });
                 if let Some(l) = kept {
                     self.leaves.push(l);
@@ -721,6 +737,25 @@ fn near_first() -> f64 {
 #[cfg(test)]
 mod choice_tests {
     use super::*;
+
+    #[test]
+    fn the_points_of_a_rolling_rod_stay_under_its_axis() {
+        // A rod of 1 mm radius rolls 0.02 mm per tick over the table, about its own axis (y).
+        let (table, shape) = (SharedShape::cuboid(500., 500., 10.), SharedShape::cylinder(3.6, 1.));
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let links = Links { shapes: &[], poses: &[], friction: [0.; 6] };
+        let (mut finder, mut out) = (Finder::new(0.1), Vec::new());
+        for k in 0..60 {
+            let x = 0.02 * f64::from(k);
+            let poses = [Isometry3::identity(), Isometry3::new(Vector3::new(x, 0., 11.), Vector3::y() * x)];
+            finder.find(&geometry, &poses, &links, None, &mut out);
+            let points: Vec<_> = out.iter().flat_map(|t| &t.points[..t.count as usize]).collect();
+            assert!(!points.is_empty());
+            for p in points {
+                assert!(p.arms[1].x.abs() < 0.004, "tick {k}: {:.4} mm from under the axis", p.arms[1].x);
+            }
+        }
+    }
 
     #[test]
     fn a_second_search_in_a_tick_looks_as_far_as_told_and_loses_nothing() {
