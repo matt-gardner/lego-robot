@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Try the LEGO robot</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='11' width='26' height='17' rx='3' fill='%23c91a09'/><rect x='7' y='6' width='7' height='6' rx='1.5' fill='%23e0402f'/><rect x='18' y='6' width='7' height='6' rx='1.5' fill='%23e0402f'/></svg>">
+<link rel="stylesheet" href="play.css">
+<script type="importmap">{"imports": {"three": "./three/three.module.min.js"}}</script>
+</head>
+<body>
+<main id="stage">
+  <canvas id="view" aria-label="The pile and the robot in 3D"></canvas>
+  <div id="hint" role="status"></div>
+  <figure id="camera" class="empty">
+    <div class="frame"><img id="picture" alt="" hidden><img id="mask" alt="" hidden><p id="no-picture">The robot's camera picture appears here once the model is ready.</p></div>
+    <figcaption><span id="picture-text">What the robot sees</span><label id="mask-choice" hidden><input type="checkbox" id="show-mask" checked> where it thinks the piece is</label></figcaption>
+  </figure>
+  <div id="player" hidden>
+    <button id="play" class="round" aria-label="Play"></button>
+    <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" aria-label="Time">
+    <output id="clock">0.0 s</output>
+    <select id="speed" aria-label="Speed"><option value="0.25">¼ speed</option><option value="0.5">½ speed</option><option value="1" selected>Real speed</option><option value="2">2 × speed</option></select>
+    <span id="pace" hidden></span>
+  </div>
+  <div id="loading"><span class="spinner"></span><span id="loading-text">Setting the table …</span></div>
+</main>
+<aside id="panel">
+  <header><h1>Try the robot</h1><a href="../">Dashboard</a></header>
+
+  <section>
+    <h2>Pile</h2>
+    <div class="row" id="sizes">
+      <button data-fewest="0" data-most="24">Small</button><button data-fewest="25" data-most="39">Medium</button><button data-fewest="40" data-most="999">Big</button>
+    </div>
+    <p class="quiet">Drag a piece to drop it somewhere else. Drag the robot by its foot to move it, or the blue ring round the foot to turn it.</p>
+    <p class="quiet"><span id="pile-text">No pile yet</span> <button class="link" id="restore">Put everything back</button></p>
+  </section>
+
+  <section>
+    <h2>Where the robot starts</h2>
+    <div class="row"><button id="rest">Rest position</button><button id="by-hand" aria-pressed="false">Move it myself</button></div>
+    <div id="hand-panel" hidden>
+      <p class="quiet">Drag the hand, or any other part of the arm to move just that joint. The ring twists the hand, the arrow lifts it.</p>
+      <div id="sliders"></div>
+      <p id="pose-problem" class="warning" hidden></p>
+    </div>
+  </section>
+
+  <section>
+    <h2>Command</h2>
+    <div class="row four" id="commands" role="radiogroup">
+      <button role="radio" data-command="grasp">Grasp</button><button role="radio" data-command="place">Place</button><button role="radio" data-command="push">Push</button><button role="radio" data-command="view">View</button>
+    </div>
+    <p class="quiet" id="command-text"></p>
+    <ol id="needs">
+      <li><button id="need-piece"><i></i><span></span></button></li>
+      <li><button id="need-spot"><i></i><span></span></button></li>
+    </ol>
+    <p id="spot-notes" class="warning" hidden></p>
+    <p id="model-notes" class="warning" hidden></p>
+    <label class="field">Model <select id="model"></select></label>
+    <p id="worker"><i></i><span></span></p>
+    <button id="run" class="main">Run</button>
+    <button id="planner">Run the planner instead</button>
+    <p class="quiet">The planner made the training examples. It knows where every piece lies and shows a way that works, if it finds one.</p>
+    <div class="row" id="after"><button id="again">Run again</button><button id="reset">Back to start</button></div>
+  </section>
+
+  <section id="result" hidden>
+    <h2 id="verdict"></h2>
+    <p id="reason"></p>
+    <button id="replay" class="main">Replay at real speed</button>
+    <p id="next" class="quiet"></p>
+  </section>
+
+  <details id="earlier"><summary>Earlier tries</summary><ul id="plays"></ul></details>
+</aside>
+<div id="toast" role="alert" hidden></div>
+<script type="module" src="play.js"></script>
+</body>
+</html>

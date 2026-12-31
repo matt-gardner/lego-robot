@@ -38,6 +38,30 @@ rm -rf /tmp/lego-studio && mkdir /tmp/lego-studio \
 # studio_app_deploy(slug="lego-robot", source_path="/tmp/lego-studio")
 ```
 
+## Play page
+
+https://server.mgardner.org/lego-robot/play/ lets a person set up a scene, give the robot a command and watch the
+trained model carry it out. `src/so101/play` holds it: `table.py` the physics, `server.py` the server, `page/` what the
+browser shows. Attempts are `PolicyTrial`s, so the usual checks judge them;
+`scripts/compare_play_with_server.py DATA RECORDING ...` shows that motion and verdict equal an episode server's.
+
+It is part of the app `lego-robot`, deployed as above, but a process of its own (`python -m so101.play WORKSPACE`) that
+`deploy/studio/serve.py` starts, watches and forwards to. It reads piles and the physics engine from the data folder
+and writes only below `play/` there: `plays/` keeps the newest 300 attempts, which are not training data, and `worker/`
+is the way to the process with the model, described at the top of `folder.py`. `scripts/fake_play_worker.py` stands in
+for that process in tests. `play/prepared/` lists the piles; make it again when the lists of piles to leave out change:
+
+```bash
+PYTHONPATH=src:scripts python scripts/prepare_play.py WORKSPACE ROBOT-ASSETS --leave-out PILES ...
+```
+
+`page/three/` is three.js 0.180.0, unchanged files from its npm package.
+
+The Plan part of the Training page shows `status/training-plan.json` from the data folder, read on every
+request, so changing the plan needs no deployment. The format is described at the
+top of `src/so101/dashboard/plan.js`. A planned event whose start has passed shows
+"Not confirmed yet" until its state is changed.
+
 New expert recordings use `initial.expert_acceptance_version=1`: one grasp
 attempt and one push pass, with final task success still required. Failed
 attempts are rejected as complete episodes, never trimmed or relabeled as clean

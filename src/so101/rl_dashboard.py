@@ -27,7 +27,8 @@ from urllib.parse import urlsplit, parse_qs
 from so101.training_data_browser import TrainingDataBrowser
 from so101.lego_data_browser import LegoDataBrowser
 from so101.bucket_dashboard import BucketDashboard
-from so101.live_training_dashboard import live_training
+from so101.rl_cycles_dashboard import rl_page
+from so101.sft_training_dashboard import sft_training
 
 
 ASSETS = Path(__file__).with_name("dashboard")
@@ -542,7 +543,7 @@ def dashboard_header(path: str) -> str:
     active = "/design" if path.startswith("/design/") else path
     links = "".join(
         f'<a href="{route}"' + (' aria-current="page"' if route == active else "") + f'>{label}</a>'
-        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/design", "Design docs"))
+        for route, label in (("/status", "Status"), ("/review", "Review"), ("/", "Training"), ("/play/", "Try the robot"), ("/design", "Design docs"))
     )
     return (
         f'<header class="dashboard-header"><div><span class="eyebrow">SO-101 / {section}</span>'
@@ -579,9 +580,10 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
     status_path = status_file or root.resolve().parent / "status" / "status.json"
     assets = {
         "/": ("index.html", "text/html; charset=utf-8"),
-        "/live.js": ("live.js", "text/javascript; charset=utf-8"),
         "/live.css": ("live.css", "text/css; charset=utf-8"),
-        "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+        "/rl.js": ("rl.js", "text/javascript; charset=utf-8"),
+        "/rl.css": ("rl.css", "text/css; charset=utf-8"),
+        "/sft.js": ("sft.js", "text/javascript; charset=utf-8"),
         "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
         "/data": ("data.html", "text/html; charset=utf-8"),
         "/data.js": ("data.js", "text/javascript; charset=utf-8"),
@@ -605,6 +607,8 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
         "/status": ("status.html", "text/html; charset=utf-8"),
         "/status.js": ("status.js", "text/javascript; charset=utf-8"),
         "/status.css": ("status.css", "text/css; charset=utf-8"),
+        "/plan.js": ("plan.js", "text/javascript; charset=utf-8"),
+        "/plan.css": ("plan.css", "text/css; charset=utf-8"),
     }
 
     class Handler(BaseHTTPRequestHandler):
@@ -618,6 +622,9 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                     self.respond(404, {"error": "Not found"})
                     return
                 path = path[len(base_path):]
+            if path == "/plan":
+                self.send_body(308, b"", "text/plain", {"Location": base_path + "/#plan"})
+                return
             if path == "/design/training":
                 self.send_body(308, b"", "text/plain", {"Location": base_path + "/design#wrist-training"})
                 return
@@ -707,8 +714,10 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                 except OSError as error:
                     LOGGER.exception("Cannot read training data")
                     self.respond(500, {"error": f"Cannot read training data: {error}"})
-            elif path == "/api/live-training":
-                self.respond(200, live_training(root))
+            elif path == "/api/rl-training":
+                self.respond(200, rl_page(root))
+            elif path == "/api/sft-training":
+                self.respond(200, sft_training(root))
             elif path == "/api/status":
                 if status_path.is_file():
                     try:
@@ -717,6 +726,15 @@ def make_server(root: Path, host: str, port: int, base_path: str = "",
                         self.respond(500, {"error": f"Cannot read status: {error}"})
                 else:
                     self.respond(404, {"error": "No status has been published yet"})
+            elif path == "/api/plan":
+                plan_path = status_path.parent / "training-plan.json"
+                if plan_path.is_file():
+                    try:
+                        self.respond(200, json.loads(plan_path.read_text()))
+                    except (OSError, ValueError) as error:
+                        self.respond(500, {"error": f"Cannot read the training plan: {error}"})
+                else:
+                    self.respond(404, {"error": "No training plan has been published yet"})
             elif path == "/api/review":
                 index = review / "index.json"
                 geometry = review / "geometry" / "manifest.json"

@@ -18,7 +18,7 @@ from so101.pile_catalog import digest, publish_catalog
 from so101.pile_state import load_pile
 from so101.trajectory_data import load_trajectory, save_trajectory
 
-ROBOT = Path('/mnt/dockyard/lego-robot-data/data/robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json')
+ROBOT = Path(os.environ.get('SO101_DATA', '/mnt/dockyard/lego-robot-data/data')) / 'robot/robot-6d84c23507dfb4d2a61217d4f78f64821a04b528e817d146f95735064da59176.json'
 FLAT = [1., 0., 0., 0.]
 WHEELS = ROBOT.parents[1] / 'engine'
 
@@ -96,6 +96,15 @@ def test_pieces_above_are_counted_but_do_not_forbid_a_target():
     assert [planner.covered(scene, i) for i in range(3)] == [1, 0, 0]
 
 
+def test_small_pieces_in_the_middle_of_a_large_tilted_plate_lie_on_it():
+    found = json.loads((Path(__file__).parent / 'fixtures/plate_with_two_pieces_on_it.json').read_text())  # Recorded: the first is the plate.
+    parts, poses = tuple(json.dumps(part) for part in found['parts']), np.array(found['poses'])
+    assert [planner.covered(planner.Scene(parts, poses, []), i) for i in range(3)] == [2, 0, 0]
+    beside = poses.copy()
+    beside[1:, 0] += .15
+    assert planner.covered(planner.Scene(parts, beside, []), 0) == 0
+
+
 @pytest.fixture(scope='module')
 def arm():
     from so101 import demo_recorder
@@ -109,6 +118,12 @@ def arm():
     except RuntimeError as error:
         pytest.skip(str(error))
     return planner.Arm(str(ROBOT))
+
+
+def demo_recorder_of(arm, scene):
+    from so101 import demo_recorder
+
+    return demo_recorder.Demonstration(arm, scene, 'grasp', 0, {})
 
 
 def test_a_covered_piece_is_planned_by_its_free_end(arm):
@@ -126,6 +141,38 @@ def test_poses_that_jam_the_hand_against_the_arm_are_not_reached(arm):
         above = arm.ik(site + [0, 0, .05], heading, np.r_[at, 0.])
         return arm.reaches([np.r_[above, 0.], np.r_[at, 0.]])
     assert not reaches(.15, math.pi / 2) and reaches(.15, 0.) and reaches(.2, math.pi / 2)
+
+
+def test_the_wrist_does_not_turn_through_the_arms_own_shoulder(arm):
+    near = np.radians([-48., -22., 55., 62., 0., -9.])  # Close to the base, where the wrist camera meets the shoulder at turns of 60 to 120 degrees.
+    turned = lambda degrees: np.r_[near[:4], math.radians(degrees), near[5]]
+    assert not arm.jams(turned(0)) and arm.jams(turned(90)) and not arm.jams(turned(150))
+    assert arm.passes_itself([turned(-30), turned(30)])
+    assert not arm.passes_itself([turned(0), turned(150)])  # Both ends are free, the way is not.
+    assert arm.passes_itself([turned(75), turned(0)])  # A hand that is caught there may get away,
+    assert not arm.passes_itself([turned(75), turned(0), turned(75)])  # but not go back.
+
+
+def test_no_joint_is_told_to_turn_faster_than_it_can_follow(arm):
+    scene = planner.Scene((SLAB,), np.array([[.2, .1, REST, *FLAT]]), [])
+    recorder = demo_recorder_of(arm, scene).recorder
+    away = np.r_[arm.home[:4], arm.home[4] + 2.5, arm.home[5]]
+    recorder.move([away], .5)
+    orders = np.asarray(recorder.requested)
+    np.testing.assert_allclose(orders[-1], away, atol=1e-6)
+    assert np.abs(np.diff(orders[:, :5], axis=0)).max() / .002 <= math.pi * 1.01 and recorder.behind() < 20
+    before = len(recorder.requested)
+    recorder.move([arm.home], 8.)  # Slow enough already: as long as asked for.
+    assert len(recorder.requested) - before == 4000
+
+
+def test_an_outcome_does_not_count_if_a_joint_was_held_up(arm):
+    demo = demo_recorder_of(arm, planner.Scene((SLAB,), np.array([[.2, .1, REST, *FLAT]]), []))
+    demo.recorder.move([np.radians([-48., -22., 55., 62., 0., -9.])], 3.)
+    assert demo.with_camera(True, {})[0]
+    demo.recorder.move([np.radians([-48., -22., 55., 62., 150., -9.])], 3.)  # Into the shoulder.
+    success, report = demo.with_camera(True, {})
+    assert not success and report['behind_deg'] > 20 and report['failure'] == 'a joint did not follow its order'
 
 
 def test_tall_pieces_may_be_pushed_and_leaning_pieces_placed(arm):
@@ -260,6 +307,27 @@ def test_a_push_on_open_table_takes_one_stroke_and_ends_at_the_goal(arm):
         demo = demo_recorder.Demonstration(arm, scene, 'push', 0, plan)
         success, report = demo.run()
         assert success and report['goal_error_mm'] < 6 and report['lifts'] == 0 and report['strokes'] <= 2, report
+
+
+def test_a_stroke_that_would_press_the_hand_against_the_shoulder_ends_and_another_side_is_taken(arm):
+    from so101 import demo_recorder
+
+    began = np.r_[.87471, -.42265, .93955, 1.02188, 2.06872, planner.CLOSED]  # Free of itself, but not once the hand has steered on: it would climb the shoulder and pass over the brick.
+    here, goal = arm.site(began), np.array([.19969, .07344])
+    heading = 2 * math.atan2(here[6], here[3])
+    above = np.r_[arm.ik(here[:3] + [0, 0, .05], heading, began), planner.CLOSED]
+    scene = planner.Scene((block('brick', .016, .016, .0096),), np.array([[.12614, -.08886, REST, *FLAT]]), [])
+    demo = demo_recorder.Demonstration(arm, scene, 'push', 0, dict(above=above, path=[began], heading=heading, aim=goal, goal=goal.tolist()))
+    recorder, tick, folded = demo.recorder, demo.recorder.tick, []
+
+    def watched():
+        tick()
+        if recorder.phase == 'push' and not len(recorder.requested) % 10:
+            folded.append(arm.jams(recorder.request))
+    recorder.tick = watched
+    success, report = demo.run()
+    assert report['ends'][0] == 'blocked by the arm itself' and not any(folded)
+    assert success and report['goal_error_mm'] < 8 and len(report['ends']) <= 3, report
 
 
 def test_the_jaws_go_round_a_piece_on_the_table_unless_something_stands_there(arm):

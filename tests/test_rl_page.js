@@ -1,0 +1,24 @@
+"use strict";
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const {duration, roundTime, sentence, startName, tick, total} = require("../src/so101/dashboard/rl.js");
+
+test("the state is said in plain words", () => {
+  const data = {rounds: 100, groups: 16, each: 8, now: {round: 3, attempts: Array(57).fill({})}};
+  assert.equal(sentence({...data, state: "practising"}), "Round 3 of 100: practising, 57 of 128 attempts done");
+  assert.equal(sentence({...data, state: "testing", testing: {done: 4, total: 106}}), "Testing on validation piles: 4 of 106 attempts done");
+  assert.equal(sentence({state: "error", now: null}), "Not running: error");
+});
+
+test("starts, sums and times", () => {
+  assert.equal(startName("grasp 2.5 s before, 10 mm beside"), "2.5 s before gripping, 10 mm off target");
+  assert.equal(startName("grasp whole"), "whole grasp from the beginning");
+  assert.deepEqual(total({a: {successes: 1, episodes: 4}, b: {successes: 2, episodes: 6}}), [3, 10]);
+  assert.equal(duration(3900), "1 h 5 min");
+  assert.equal(duration(null), "—");
+  assert.equal(roundTime([{seconds: 600}, {seconds: 400}, {seconds: 420}]), 420);  // One slow round does not count.
+});
+
+test("chart lines fall on round numbers", () => {
+  assert.deepEqual([1, 2.6, .53, 11, 9].map(highest => Number(tick(highest).toPrecision(3))), [.25, 1, .2, 5, 2.5]);
+});

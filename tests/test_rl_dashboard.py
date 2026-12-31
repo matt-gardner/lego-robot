@@ -750,6 +750,41 @@ def test_feedback_sign_in_stays_at_origin_root_on_both_browser_pages(tmp_path, b
         worker.join()
 
 
+@pytest.mark.parametrize("base_path", ["", "/lego-robot"])
+def test_training_plan_is_linked_and_read_fresh(tmp_path, base_path):
+    outputs = tmp_path / "outputs"
+    outputs.mkdir()
+    server = make_server(outputs, "127.0.0.1", 0, base_path)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    base = f"http://127.0.0.1:{server.server_port}{base_path}"
+    plan = tmp_path / "status" / "training-plan.json"
+    try:
+        with urlopen(base + "/plan") as response:  # Forwards to the training page.
+            page = response.read().decode()
+        assert 'href="#plan">Plan</a>' in page and 'id="plan-view"' in page
+        assert f'src="{base_path}/plan.js"' in page and f'href="{base_path}/plan.css"' in page
+        for asset in ("plan.js", "plan.css"):
+            with urlopen(f"{base}/{asset}") as response:
+                assert response.status == 200
+        with pytest.raises(HTTPError) as missing:
+            urlopen(base + "/api/plan")
+        assert missing.value.code == 404
+        plan.parent.mkdir()
+        for summary in ("first", "second"):
+            plan.write_text(json.dumps({"summary": summary}))
+            with urlopen(base + "/api/plan") as response:
+                assert json.load(response) == {"summary": summary}
+        plan.write_text("{")
+        with pytest.raises(HTTPError) as broken:
+            urlopen(base + "/api/plan")
+        assert broken.value.code == 500
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join()
+
+
 @pytest.mark.parametrize("base_path", ["", "/so101", "/lego-robot"])
 def test_component_design_documents_are_linked_and_served(tmp_path, base_path):
     server = make_server(tmp_path, "127.0.0.1", 0, base_path)
@@ -849,10 +884,10 @@ def test_prefixed_pages_assets_data_boundaries_and_migration_notice(tmp_path):
                 for target in ("/", "/status", "/review"):
                     assert f'href="/so101{target}"' in body
                 if route == "/so101/":
-                    assert 'id="validation"' in body and 'id="run-state"' in body
+                    assert 'id="rl-tests"' in body and 'src="/so101/rl.js"' in body
         with urlopen(origin + "/so101") as response:
             assert response.url == origin + "/so101/"
-        for asset in ("dashboard.js", "dashboard.css", "data.js", "data.css"):
+        for asset in ("rl.js", "rl.css", "dashboard.css", "data.js", "data.css", "api/rl-training"):
             with urlopen(origin + "/so101/" + asset) as response:
                 assert response.status == 200
         for route in ("/api/runs", "/", "/so101-other/api/runs", "/so101/api/data/unknown"):
