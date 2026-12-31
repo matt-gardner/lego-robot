@@ -17,7 +17,7 @@ def table():
         pytest.skip('needs the robot model and the piles')
     from so101 import demo_recorder
     try:
-        demo_recorder.engine(wheels=HOME / 'data/engine')
+        demo_recorder.engine(demo_recorder.REALTIME_ENGINE, wheels=HOME / 'data/engine')
     except demo_recorder.EngineSettings as error:
         pytest.skip(f'run this file alone: {error}')
     from so101 import arm_planner as planner

@@ -46,10 +46,11 @@ class Refused(ValueError):
 def physics(pipe, robot, wheels, interrupt):
     """Runs in a process of its own: do what the server asks of the table, one thing after another."""
     from so101 import arm_planner as planner
-    from so101.demo_recorder import FAST_ENGINE, engine
+    from so101.demo_recorder import REALTIME_ENGINE, engine
     from so101.play import table as tables
 
-    engine(FAST_ENGINE, wheels)
+    os.environ['LEGOPHYS_CONTACT_THREADS'] = '4'  # Read by the engine as it starts. The result is the same with any number.
+    engine(REALTIME_ENGINE, wheels)
     table = tables.Table(tables.on_wide_table(planner.Arm(str(robot))))
     while True:
         try:

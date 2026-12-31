@@ -42,13 +42,16 @@ ENGINES = {
     '6f7ac2a91659c7f5c943439bab183548910f0f1c56bc33b64f00c4c6ae8fedf1': dict(commit='c1204b13', defaults={
         'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
         'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6'}),
+    'c6b719fb0f5cd838efe980069c53dd4b677eadf067f7e5298631f29940710d8d': dict(commit='8fdd2957', defaults={
+        'LEGOPHYS_STICK_DESAXCE': '30', 'LEGOPHYS_REST_REUSE': '0', 'LEGOPHYS_STILL_PAIRS': '0', 'LEGOPHYS_REST_LIMIT': '0', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '0',
+        'LEGOPHYS_FAST_ROWS': '0', 'LEGOPHYS_GRIP_LOCAL': '1', 'LEGOPHYS_GRIP_SETTLED': '1e-6', 'LEGOPHYS_STICK_FILTER': '0'}),
 }
 ENGINE_SHA256 = '51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306'  # The build for new recordings.
 ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
                    'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3',
                    'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2'}
-# Equal to the build above to the last bit in 36 whole recordings, and about a quarter faster: for where only the result counts, not the build's name.
-FAST_ENGINE = dict(native_sha256='6f7ac2a91659c7f5c943439bab183548910f0f1c56bc33b64f00c4c6ae8fedf1', settings=ENGINE_SETTINGS)
+# One friction cone and one contact search per tick: close to real time, but other motions than the builds before. The play page runs it.
+REALTIME_ENGINE = dict(native_sha256='c6b719fb0f5cd838efe980069c53dd4b677eadf067f7e5298631f29940710d8d', settings=ENGINE_SETTINGS | {'LEGOPHYS_STICK_FILTER': '1'})
 DT, FPS = .002, 30
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
