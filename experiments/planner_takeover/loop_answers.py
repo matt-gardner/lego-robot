@@ -34,6 +34,7 @@ from planner_takeover import Moment, at_decision, at_frames, keep_correction
 from practice_pick import last as last_touch
 from rl_starts import ask_only
 from so101 import arm_planner as planner
+from so101 import command_continuation
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, ENGINE_SETTINGS, ENGINE_SHA256
@@ -46,6 +47,10 @@ from turned_near_piece import fitting
 turning = side.turning
 NEAR, STAYS, FITS, AIMS, APART, ONE_IN, MOST = .04, (.004, 6.), (.006, 12.), (.010, 15.), 1., 5, 4
 DATA = Path('/mnt/data/lego-planner-takeover')
+
+
+class FlowingPlace(flowing.Flow, command_continuation.Place):
+    """The same grasp, only one with which the goal can be reached, and on to the goal."""
 
 
 def apart(site, fits):
@@ -137,8 +142,8 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     if pixels < 200:
         return dict(row, result='piece not in view')
     moment, slot, tries, going = Moment(trial), Slot(), [], None
-    demo_recorder.ATTEMPT_LIMIT = 90.
-    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=flowing.Flowing):
+    demo_recorder.ATTEMPT_LIMIT, place = (180., True) if line['command'] == 'place' else (90., False)
+    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=FlowingPlace if place else flowing.Flowing):
         tries.append(report)
         if report['success'] or report['kind'] == 'back up':
             break
@@ -152,13 +157,13 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     if not chosen:
         return dict(row, result='left out: ' + next(why for why, n in left.items() if n))
     right = row['off']['beside_mm'] <= 6 and abs(row['off']['high_mm']) <= 6 and turn <= 5
-    extra = dict(moment=facts['moment'], state_repeats=True, attempt=f'{folder.parent.name}/{attempt}', source_state='attempt', made='own grasp, ' + ('right already' if right else 'stands free'), same_state=dict(id=label), play_moment=name,
+    extra = dict(moment=facts['moment'], state_repeats=True, attempt=f'{folder.parent.name}/{attempt}', source_state='attempt', made=f"own {line['command']}, " + ('right already' if right else 'stands free'), same_state=dict(id=label), play_moment=name,
                  play_success=bool(line['success']), policy=dict(set=folder.parent.name, attempt=attempt, decision=int(k), of=len(taken['time_s']), success=bool(line['success']), start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                  side=dict(id=label, place=name, way='stand', off=row['off'], source=line['trajectory'], piece=int(target), own=None), flow='held0', near_switch=row['near_switch'],
                  right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits])
     limits = trial.limits
     saved = keep_correction(types.SimpleNamespace(data=DATA / 'data', corrections=args.out), dict(name=label, recording=line['trajectory'], late=line['late'], weights=line['weights'], motion=str(folder / 'motion' / f'{attempt}.npz')), recording,
-                            dict(decision=int(k), tick=tick, tries=tries, kind=last['kind']), going, np.clip(taken['plan_rad'][k].astype(float), limits[:, 0], limits[:, 1]), line['outcome']['late_start']['tick'], target, extra)
+                            dict(decision=int(k), tick=tick, tries=tries, kind=last['kind']), going, np.clip(taken['plan_rad'][k].astype(float), limits[:, 0], limits[:, 1]), line['outcome']['late_start']['tick'], None if place else target, extra)
     return dict(row, result='works', kind=last['kind'], saved=saved)
 
 
@@ -168,7 +173,12 @@ def study(job):
     try:
         arm = new_starts.begin(DATA / 'data')
         recording = load_trajectory(DATA / line.get('recordings', 'data') / 'trajectories' / line['trajectory'], piles=DATA / 'data/piles', robots=DATA / 'data/robot')
-        recording.command = dict(phrase='grasp', target_index=line['target'], goal_xy=None)
+        if line['command'] == 'place':  # With its goal, as recorded.
+            arm.slanted = True
+            if recording.command['phrase'] != 'place' or recording.command['target_index'] != line['target']:
+                raise ValueError('another piece or command than the recording asks for')
+        else:
+            recording.command = dict(phrase='grasp', target_index=line['target'], goal_xy=None)
         with np.load(folder / 'motion' / f"{line['attempt']}.npz") as file:
             motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s')}
         with np.load(folder / 'decisions' / f"{line['attempt']}.npz") as file:
@@ -190,7 +200,9 @@ def main():
     parser.add_argument('--not-piles', type=Path, nargs='+', required=True)
     parser.add_argument('--processes', type=int, default=6)
     parser.add_argument('--watch', action='store_true')
+    parser.add_argument('--places', type=Path, help='instead of the grasps the failed places named in this file (first word of a line that ends with "the grasp fails")')
     args = parser.parse_args()
+    places = {line.split()[0] for line in args.places.read_text().splitlines() if line.strip().endswith('the grasp fails')} if args.places else set()
     (args.out / 'looked').mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         if not (args.out / name).is_symlink():
@@ -208,7 +220,7 @@ def main():
                 if key in asked:
                     continue
                 asked.add(key)
-                if line['command'] != 'grasp' or not line.get('motion', True) or line['pile'] in barred or ask_only(line['pile']):
+                if (key not in places if args.places else line['command'] != 'grasp') or not line.get('motion', True) or line['pile'] in barred or ask_only(line['pile']):
                     words['not for this'] += 1
                 elif line['success'] and int(hashlib.sha256(key.encode()).hexdigest(), 16) % ONE_IN:
                     words['succeeded, not drawn'] += 1
