@@ -142,7 +142,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
     never = barred(args.data, args.not_piles)
-    wrong = [name for name in args.piles if name in never or int(hashlib.sha256(name.encode()).hexdigest(), 16) % 5 == 0]
+    wrong = [name for name in args.piles if name in never or int(hashlib.sha256(name.encode()).hexdigest(), 16) % 5 == 0]  # Those of the last kind are for questions only.
     if wrong:
         raise SystemExit(f'not for training: {wrong}')
     demo_recorder.engine(wheels=args.engine or args.data / 'engine')
