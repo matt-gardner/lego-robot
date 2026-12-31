@@ -6,7 +6,7 @@
 //!
 //! All speeds are those of the points at one common origin (v of the point there, then the spin). The speed between two
 //! bodies is then just a difference, and a pair, however many points it has, is a single symmetric block of six.
-use crate::newton::{Six, Symbolic, FIXED};
+use crate::sparse::{Six, Symbolic, FIXED};
 
 pub type T = [f64; 3];
 pub type S = [f64; 6];

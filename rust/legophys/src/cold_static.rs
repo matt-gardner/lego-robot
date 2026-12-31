@@ -5,16 +5,11 @@ use rapier3d::{
     na::{Isometry3, Point3},
     parry::shape::SharedShape,
 };
-use std::sync::Arc;
 
 pub(crate) struct Poly {
-    pub(crate) points: Vec<Point3<f64>>,
+    points: Vec<Point3<f64>>,
     normals: Vec<V>,
     edges: Vec<V>,
-    pub(crate) faces: Arc<Vec<Vec<usize>>>,
-    pub(crate) face_normals: Vec<V>,
-    pub(crate) box_half: Option<V>,
-    pub(crate) pose: Isometry3<f64>,
     min: V,
     max: V,
 }
@@ -26,7 +21,7 @@ impl Poly {
 }
 
 fn local_poly(shape: &SharedShape, boxes_only: bool) -> Result<LocalPoly, ()> {
-    let (points, normals, edges, faces, face_normals, box_half) =
+    let (points, normals, edges) =
         if let Some(cuboid) = shape.as_cuboid() {
             let h = cuboid.half_extents.cast::<f64>();
             let mut points = Vec::with_capacity(8);
@@ -41,28 +36,14 @@ fn local_poly(shape: &SharedShape, boxes_only: bool) -> Result<LocalPoly, ()> {
                 points,
                 vec![V::x(), V::y(), V::z()],
                 vec![V::x(), V::y(), V::z()],
-                vec![
-                    vec![4, 6, 7, 5],
-                    vec![0, 1, 3, 2],
-                    vec![2, 3, 7, 6],
-                    vec![0, 4, 5, 1],
-                    vec![1, 5, 7, 3],
-                    vec![0, 2, 6, 4],
-                ],
-                vec![V::x(), -V::x(), V::y(), -V::y(), V::z(), -V::z()],
-                Some(h),
             )
         } else if let Some(poly) = shape.as_convex_polyhedron().filter(|_| !boxes_only) {
             let points: Vec<_> = poly.points().iter().map(|p| p.cast::<f64>()).collect();
             let mut normals = Vec::new();
-            let mut faces = Vec::new();
-            let mut face_normals = Vec::new();
             for face in poly.faces() {
                 let start = face.first_vertex_or_edge as usize;
                 let indices = &poly.vertices_adj_to_face()
                     [start..start + face.num_vertices_or_edges as usize];
-                faces.push(indices.iter().map(|&i| i as usize).collect());
-                face_normals.push(face.normal.cast::<f64>().into_inner());
                 // Recompute in f64 from stored proxy vertices. Triangulating each
                 // face also covers minute nonplanarity of merged f32 hull faces.
                 for i in 1..indices.len() - 1 {
@@ -81,7 +62,7 @@ fn local_poly(shape: &SharedShape, boxes_only: bool) -> Result<LocalPoly, ()> {
                         .try_normalize(1e-15)
                 })
                 .collect();
-            (points, normals, edges, faces, face_normals, None)
+            (points, normals, edges)
         } else {
             return Err(());
         };
@@ -92,9 +73,6 @@ fn local_poly(shape: &SharedShape, boxes_only: bool) -> Result<LocalPoly, ()> {
         points,
         normals,
         edges,
-        faces: Arc::new(faces),
-        face_normals,
-        box_half,
     })
 }
 
@@ -102,18 +80,9 @@ struct LocalPoly {
     points: Vec<Point3<f64>>,
     normals: Vec<V>,
     edges: Vec<V>,
-    faces: Arc<Vec<Vec<usize>>>,
-    face_normals: Vec<V>,
-    box_half: Option<V>,
 }
 impl LocalPoly {
     fn place(&self, pose: &Isometry3<f64>) -> Poly {
-        // Preserve the original pose*child composition and per-vector arithmetic;
-        // caching already-transformed child points would change rounding order.
-        let (points, min, max) = self.placed_points(pose);
-        self.finish_place(pose, points, min, max)
-    }
-    fn placed_points(&self, pose: &Isometry3<f64>) -> (Vec<Point3<f64>>, V, V) {
         let points: Vec<_> = self.points.iter().map(|&p| pose * p).collect();
         let mut min = V::repeat(f64::INFINITY);
         let mut max = V::repeat(f64::NEG_INFINITY);
@@ -121,33 +90,9 @@ impl LocalPoly {
             min = min.inf(&p.coords);
             max = max.sup(&p.coords);
         }
-        (points, min, max)
-    }
-    fn finish_place(
-        &self,
-        pose: &Isometry3<f64>,
-        points: Vec<Point3<f64>>,
-        min: V,
-        max: V,
-    ) -> Poly {
         let normals = self.normals.iter().map(|&n| pose.rotation * n).collect();
         let edges = self.edges.iter().map(|&n| pose.rotation * n).collect();
-        let face_normals = self
-            .face_normals
-            .iter()
-            .map(|&n| pose.rotation * n)
-            .collect();
-        Poly {
-            points,
-            normals,
-            edges,
-            min,
-            max,
-            faces: self.faces.clone(),
-            face_normals,
-            box_half: self.box_half,
-            pose: *pose,
-        }
+        Poly { points, normals, edges, min, max }
     }
 }
 

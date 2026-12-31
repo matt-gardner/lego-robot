@@ -2,7 +2,7 @@
 //! (fast_contacts.rs) and one solve with slightly soft contacts (src/soft.rs, src/cone.rs).
 use super::*;
 use crate::fast_touch::Touch;
-use crate::newton::{Six, Symbolic, FIXED};
+use crate::sparse::{Six, Symbolic, FIXED};
 use crate::soft::{Law, Pair as Couple, Path, Problem, Spot};
 use std::cell::RefCell;
 use std::collections::HashMap;

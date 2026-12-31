@@ -14,7 +14,7 @@
 //!
 //! That way is quick but has no guarantee. A solve that does not settle is done again with slips that stay, and if even
 //! that does not, by `descend`, which has a guarantee.
-use crate::newton::{Six, Symbolic};
+use crate::sparse::{Six, Symbolic};
 use crate::soft::{cross, gather, reached, times, Cost, Law, Path, Problem, Push, Spot, Turn, S, T, ZERO};
 use std::array::from_fn;
 use std::ops::Range;
@@ -570,7 +570,7 @@ mod tests {
     /// Solve for a body, with the arm at rest beside it.
     fn solved(free: S, inertia: Six, spots: Vec<Spot>, path: Path) -> (Problem, S, Cost) {
         let mut u = vec![free, [0.; 6]];
-        let pairs = vec![crate::soft::Pair { nodes: [crate::newton::FIXED, 0], link: None, spots: 0..spots.len(), drag: None }];
+        let pairs = vec![crate::soft::Pair { nodes: [crate::sparse::FIXED, 0], link: None, spots: 0..spots.len(), drag: None }];
         let mut p = Problem { mass: vec![inertia, body(100., 100.)], free: u.clone(), pairs, spots };
         let order = Symbolic::new(2, &p.joined());
         let cost = p.solve(&LAW, &path, &mut u, &order);

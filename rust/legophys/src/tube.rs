@@ -56,17 +56,6 @@ fn leaf(shape: &SharedShape, index: u32) -> &SharedShape {
         .map_or(shape, |c| &c.shapes()[index as usize].1)
 }
 
-// The reported penetration cannot exceed the translation that separates
-// the two shapes along any box axis or the cylinder axis.
-pub(crate) fn invalid_axis(
-    first: &SharedShape,
-    second: &SharedShape,
-    relative: &Isometry3<f32>,
-    rows: &[rapier3d::parry::query::ContactManifold<(), super::V>],
-) -> bool {
-    rows.iter().any(|m| invalid_manifold(first, second, relative, m))
-}
-
 /// P1: parry's cylinder-cuboid manifold can report a deep, tilted phantom
 /// row at exact touching (3003 resting on a 3003 stud top offset (4,2) mm:
 /// -4.46 mm with n=(-0.24,0,-0.97); the one-shot contact query gives
@@ -163,6 +152,7 @@ fn invalid_manifold(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn mass(
     shape: &crate::collision::CollisionShape,
 ) -> rapier3d::parry::mass_properties::MassProperties {

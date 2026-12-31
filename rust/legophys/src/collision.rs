@@ -19,12 +19,7 @@ pub struct Annuli {radii:BTreeMap<u32,f32>,end_clips:BTreeMap<u32,Vec<ClipPlane>
 impl Annuli {
     pub const fn new()->Self {Self{radii:BTreeMap::new(),end_clips:BTreeMap::new(),stud_fillets:BTreeMap::new()}}
     pub(crate) fn set_stud_fillet(&mut self,leaf:u32,radius_mm:f32) {self.stud_fillets.insert(leaf,radius_mm);}
-    /// Top-edge fillet radius (mm) of a role-"stud" cylinder leaf; None when
-    /// untagged or with LEGOPHYS_NO_STUD_FILLET=1.
-    pub(crate) fn stud_fillet(&self,leaf:u32)->Option<f32> {
-        if self.stud_fillets.is_empty() || crate::env_flag!("LEGOPHYS_NO_STUD_FILLET") {return None;}
-        self.stud_fillets.get(&leaf).copied()
-    }
+    #[cfg(test)]
     pub(crate) fn stud_fillets(&self)->&BTreeMap<u32,f32> {&self.stud_fillets}
     pub(crate) fn set_end_clips(&mut self,leaf:u32,planes:Vec<ClipPlane>) {self.end_clips.insert(leaf,planes);}
     pub(crate) fn end_clips(&self,leaf:u32)->&[ClipPlane] {self.end_clips.get(&leaf).map_or(&[],Vec::as_slice)}

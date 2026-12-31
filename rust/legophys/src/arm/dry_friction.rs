@@ -3,6 +3,7 @@
 use super::dynamics::velocity_kick;
 use rapier3d::na::{SMatrix, SVector};
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct FrictionStep<const N:usize> {
     pub free_velocity: SVector<f64,N>,
     pub impulse: SVector<f64,N>,
@@ -17,10 +18,7 @@ pub(super) struct FrictionStep<const N:usize> {
 pub(super) fn kick<const N:usize>(dq:&mut SVector<f64,N>, inv:SMatrix<f64,N,N>,
     motor:SVector<f64,N>, bias:SVector<f64,N>, dt:f64, friction:[f64;N])
     -> Result<FrictionStep<N>,String> {
-    #[cfg(test)] let before=*dq;
-    let result=solve_kick(dq,inv,motor,bias,dt,friction);
-    #[cfg(test)] if let Ok(ref step)=result {record(&before,dq,&inv,&motor,&bias,dt,&friction,step);}
-    result
+    solve_kick(dq,inv,motor,bias,dt,friction)
 }
 macro_rules! face_solve {
     ($k:literal, $interior:expr, $state:expr, $inv:expr, $free:expr, $p:expr) => {{
@@ -159,32 +157,6 @@ fn try_face<const N:usize>(code:usize,inv:&SMatrix<f64,N,N>,free:&SVector<f64,N>
         if !error.is_finite() || error>tolerance {return None;}
         let objective=0.5*p.dot(&response)+free.dot(&p);
         objective.is_finite().then_some((objective,p,velocity,error))
-}
-
-#[cfg(test)]
-thread_local! {
-    static RECORD:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};
-    static LAST:std::cell::RefCell<Option<serde_json::Value>>=const{std::cell::RefCell::new(None)};
-}
-#[cfg(test)]
-pub(crate) fn observe(enabled:bool) {
-    RECORD.with(|s|s.set(enabled));LAST.with(|s|assert!(s.borrow().is_none(),"unconsumed friction record"));
-}
-#[cfg(test)]
-pub(crate) fn take_observation()->serde_json::Value {
-    LAST.with(|s|s.borrow_mut().take().expect("actual shared dry-friction kick not observed"))
-}
-#[cfg(test)]
-fn record<const N:usize>(before:&SVector<f64,N>,after:&SVector<f64,N>,inv:&SMatrix<f64,N,N>,
-    motor:&SVector<f64,N>,bias:&SVector<f64,N>,dt:f64,friction:&[f64;N],step:&FrictionStep<N>) {
-    if !RECORD.with(|s|s.get()) {return;}
-    let value=serde_json::json!({"pre_dq":before.as_slice(),"post_kick_dq":after.as_slice(),
-        "inverse_mass":(0..N).map(|r|(0..N).map(|c|inv[(r,c)]).collect::<Vec<_>>()).collect::<Vec<_>>(),
-        "actual_motor_Nm":motor.as_slice(),"bias_Nm":bias.as_slice(),"dt_s":dt,
-        "frictionloss_Nm":friction.as_slice(),"free_dq":step.free_velocity.as_slice(),
-        "friction_impulse_Nm_s":step.impulse.as_slice(),"kkt_velocity_error_rad_s":step.kkt_velocity_error,
-        "faces":step.faces,"friction_energy_change_J":step.energy_change});
-    LAST.with(|s|{assert!(s.borrow().is_none(),"friction observer overwrite");*s.borrow_mut()=Some(value);});
 }
 
 #[cfg(test)]

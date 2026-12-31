@@ -2,7 +2,7 @@
 mod annular_checks;
 pub mod arm;
 mod cold_static;
-mod newton;
+mod sparse;
 mod cone;
 mod soft;
 pub mod collision;

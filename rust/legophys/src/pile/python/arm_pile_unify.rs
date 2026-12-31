@@ -152,7 +152,7 @@ fn gravity_feedforward_rests_inside_the_friction_band() {
         for ff in [true, false] {
             let (mut w, _) = arm_world();
             let robot = w.robot.as_ref().unwrap();
-            let (g0, kp, band) = (robot.gravity_torque(qs), robot.servo_kp(), robot.servo_friction_band());
+            let (g0, kp, band) = (robot.gravity_torque(qs), robot.servo_kp(), robot.joint_friction() / robot.servo_kp());
             let f = band * kp;
             let mut cmd = qs;
             if ff {

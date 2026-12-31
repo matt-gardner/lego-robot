@@ -232,10 +232,6 @@ impl Robot {
     pub(crate) fn joint_friction(&self) -> f64 {
         self.model.frictionloss
     }
-    /// Static-friction band of the servo model: frictionloss / kp (rad).
-    pub fn servo_friction_band(&self) -> f64 {
-        self.model.frictionloss / self.model.kp
-    }
     #[cfg(feature = "python")]
     pub fn settlement_radii(&self) -> [f64; 6] {
         std::array::from_fn(|i| crate::settlement::collision_radius(&self.shapes[i]))
