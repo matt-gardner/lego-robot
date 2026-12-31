@@ -40,6 +40,7 @@ BESIDE, HIGH, RIGHT = .025, .025, .06  # Metres, metres; share that stands right
 TURNS = (.03, 0., 10.), (.24, 10., 30.), (.46, 30., 60.), (.27, 60., 90.)  # Shares of the others' turns, in degrees: asked for are 15, 30, 40 and 15% of all, and large ones fail more often or end at a nearer grasp.
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
+SHUT = .22  # Share of the others whose jaws are shut, 4 to 20 mm beside, as right after closing on nothing.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
 FLOW = 'arrived'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
 
@@ -68,7 +69,7 @@ def one_try(arm, slot, moment, hand, make):
     return done, going
 
 
-def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
+def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False):
     """``(joints, what was drawn)`` of a hand near ``grasp`` that is free and near the piece, or None."""
     origin = scene.poses[target][:3]
     for _ in range(DRAWS):
@@ -76,6 +77,8 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
         least, most = TURNS[int(rng.choice(len(TURNS), p=[share for share, *_ in TURNS]))][1:]
         high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 2, rng.choice([-1., 1.]) * rng.uniform(least, most))
         jaw = float(grasp['opened'] if rng.random() < .5 else rng.uniform(grasp['opened'], max(grasp['opened'], arm.opened)))
+        if shut:  # As right after closing on nothing.
+            size, jaw = rng.uniform(.004, .020), float(rng.uniform(planner.CLOSED, planner.CLOSED + .08))
         moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
         if moved is None:
             continue
@@ -156,9 +159,10 @@ def one_pile(job):
             room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min()) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
             for number in range(args.each):
                 right, since = bool(rng.random() < RIGHT), time.process_time()
-                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits)
+                shut = bool(not right and rng.random() < SHUT)
+                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut)
                 since = spent('draw', since)
-                about = dict(piece=target, place='stands right' if right else 'stands off')
+                about = dict(piece=target, place='stands right' if right else 'after an empty closing' if shut else 'stands off')
                 if found is None:
                     rows.append(dict(about, result='no free hand'))
                     continue
