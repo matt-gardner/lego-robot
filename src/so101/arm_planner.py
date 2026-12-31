@@ -366,11 +366,11 @@ class Arm:
         # Remembered for each finger, as only one of them moves with the jaw.
         return any(remembered(self.known, (link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()), lambda: self._hits(links, (link,), tree, touch)) for link in FINGERS)
 
-    def contact(self, site, turn, piece):
-        """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
+    def contact(self, site, turn, piece, first=0):
+        """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws. ``first``: so many of the widest angles are known not to reach it."""
         closing = np.linspace(self.opened, CLOSED, 24)
         for touch, lead in ((True, 0.), (False, FULL_LEAD)):  # A shallow grip slips past the shrunken fingers.
-            for jaw in closing:
+            for jaw in closing[first if touch else 0:]:
                 if self.hand_hits(site, turn, float(jaw), piece, touch):
                     return max(float(jaw) - lead, CLOSED)
         return None
