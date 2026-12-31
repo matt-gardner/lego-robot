@@ -128,6 +128,9 @@ def _find_build(checksum, wheels):
 engine.active = None
 
 
+_STARTS = {}  # Of ``build_world``: the last pile's.
+
+
 def build_world(robot, parts, poses, walls, saved=False):
     """Arm, walls and pile at rest, plus poses that rebuild it bit for bit.
 
@@ -148,6 +151,9 @@ def build_world(robot, parts, poses, walls, saved=False):
 
     if saved:
         poses = np.asarray(poses, float)
+        key = hash(b''.join(parts)), poses.tobytes()
+        if key in _STARTS:  # The same pile again, as for many hands at it: the search below gives the same every time.
+            return build(parts, _STARTS[key])[0]
         world, actual = build(parts, poses)
         starts = poses.copy()
         for i in np.flatnonzero((actual != poses).any(1)):
@@ -157,6 +163,8 @@ def build_world(robot, parts, poses, walls, saved=False):
                     break
             else:
                 starts[i] = poses[i]
+        _STARTS.clear()
+        _STARTS[key] = starts
         return world if np.array_equal(starts, poses) else build(parts, starts)[0]
     for _ in range(8):  # The engine renormalizes quaternions, which can move the last bit; settle on a fixed point.
         world, actual = build(parts, poses)
