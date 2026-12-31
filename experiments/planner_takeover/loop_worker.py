@@ -20,6 +20,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -31,12 +32,14 @@ import side_scenes as side  # First: sets thread counts before numpy.
 import numpy as np
 
 import loop_answers
+import matt_plays
 import next_set_audit
 import own_attempts
 import place_error
 import play_answers
 import stand_mass
 import turned_blind
+import twin_rule
 from arrival import arrived
 from guard import guard_piles
 from other_targets import evaluation_piles, reserved_piles
@@ -52,11 +55,12 @@ from so101.sft_view import SftView, upcoming_piles
 from so101.trajectory_data import load_trajectory
 
 DATA = loop_answers.DATA
-OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 900, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
-MASS = dict(pieces=3, each=1, fewest=40)
+OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 1200, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
+MASS = dict(pieces=60, each=1, fewest=40, right=.25, tries=2, used=[], until=None, like=[])  # One hand a piece, as many different pieces as can be grasped.
 NEW_FROM, LIVE = 5001, Path('/mnt/dockyard/lego-robot-data/data/piles')  # Piles from this number on were built for the loop and come first.
 TRIES, BUDGET_S, SPACED = 7, 150., .3  # Moments of one play asked about at most; processor's seconds after which no other moment is begun; seconds between two of them.
 WRONG, HELD_S = 'wrong piece in the jaws', .3
+ADOPT_FROM, LOT = 104, 6  # Mass runs from this seed on are audited and handed over here; recordings a job.
 CHANGED, KEPT = (side, side.turning, demo_recorder, grasping, stand_mass), []  # Modules whose names some jobs replace.
 
 
@@ -97,6 +101,10 @@ def audited(folder):
         sight = turned_blind.study(dict(folder=str(folder)))
         if sight.get('closes') is None:
             named.append('never closes')
+        facts, why = twin_rule.twin_of(place_error.ARM, folder)
+        twin_rule.keep(folder, facts)
+        if why:
+            named.append(why)
         return dict(folder=str(folder), named=named, frames=dict(seen=sight.get('seen150'), start=sight['start'], closes=sight['closes']), turn_deg=round(row['start_turn'], 1), side_mm=round(row['start_side'], 1))
     except Exception as error:
         return dict(folder=str(folder), named=[f'not measured: {type(error).__name__}'], frames=None, trace=traceback.format_exc()[-600:])
@@ -108,7 +116,7 @@ def audited_out(folder):
     if audit['frames'] is None:
         return audit
     entry, arm = json.loads((Path(folder) / 'trajectory.json').read_text())['correction'], place_error.ARM
-    named = [rule for rule in audit['named'] if rule in ('through itself', 'behind', 'reserved', 'never closes')]
+    named = [rule for rule in audit['named'] if rule in ('through itself', 'behind', 'reserved', 'never closes', 'both twins as far', 'not the short side')]
     if off_its_plan(Path(folder)):
         named.append('off its own plan')
     with np.load(Path(folder) / 'motion.npz') as file:
@@ -230,15 +238,24 @@ def job(asked):
     try:
         if what == 'play':
             rows, seen = play(args, thing)
-        elif what == 'mass':
-            name, seed = thing
-            out = args.work / 'mass'
-            stand_mass.one_pile((types.SimpleNamespace(data=DATA / 'data', out=out, corrections=out / 'all', seed=seed, flow='arrived', near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=False, panel=None, **MASS), name))
+        elif what in ('mass', 'like'):
+            name, seed, more = thing
+            out = args.work / ('mass' if what == 'mass' else f'like/{seed}')
+            seed = seed if what == 'mass' else int(hashlib.sha256(seed.encode()).hexdigest(), 16) % 10 ** 6
+            stand_mass.one_pile((types.SimpleNamespace(data=DATA / 'data', out=out, corrections=out / 'all', seed=seed, flow='arrived', near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=False, panel=None, **dict(MASS, **more)), name))
             restored()
             rows = json.loads((out / 'states' / f'{name}-{seed}.json').read_text())['rows']
             for row in rows:
                 if row.get('saved'):
                     row['audit'] = audited(row['saved'])
+        elif what == 'adopt':
+            rows = [dict(moment=None, result='works', saved=str(folder), audit=audited(folder)) for folder in thing[1]]
+        elif what == 'matt':
+            play, doc, moments = thing
+            for folder in matt_plays.own_answers(doc, moments, args.work / 'matt' / play):
+                audit = audited(folder)
+                hemmed = json.loads((Path(folder) / 'trajectory.json').read_text())['correction']['hemmed']['limits']['by'] > .002
+                rows.append(dict(moment=None, result='works', saved=str(folder), audit=audited_out(folder) if hemmed or 'wrong piece' in json.loads((Path(folder) / 'trajectory.json').read_text())['correction']['play_moment'] else audit))
         else:
             rows = [dict(moment=None, result='works', saved=str(thing), audit=audited(thing))]
     except Exception as error:
@@ -292,8 +309,10 @@ class Desk:
         doc = json.loads((saved / 'trajectory.json').read_text())
         entry, name = doc['correction'], f'{saved.parent.name}/{saved.name}'
         kind = row.get('moment') or entry.get('play_moment') or entry.get('made')
-        task = f"{doc['pile_id']}/{doc['command']['target_index']}" + (f'/{self.args.now_seed}' if source == 'mass' else '')
+        task = f"{doc['pile_id']}/{doc['command']['target_index']}" + (f"/{(re.search('-stand([0-9]+)-', doc['recording_id']) or [0, self.args.now_seed])[1]}" if source == 'mass' else '')
         why = ', '.join(audit['named'])
+        if not why and doc['pile_id'] in matt_plays.test_piles():
+            why = "test pile of Matt's plays"
         if not why and self.tasks[task] >= MOST_A_TASK:
             why = 'enough for this task'
         if not why:
@@ -348,19 +367,45 @@ def mass_piles(barred, hashes, seed, known):
     return sorted((name for name, size in known.items() if size), key=lambda name: (int(name.split('_')[1]) < NEW_FROM, hashlib.sha256(f'{seed} {name}'.encode()).hexdigest()))
 
 
+def adoptable(barred, taken):
+    """Finished recordings of the mass runs that nobody has handed over yet, in lots of ``LOT``; ``taken`` grows."""
+    lots = []
+    for folder in sorted((DATA / 'work/stand-mass').glob('seed-*')):
+        if int(folder.name[5:]) < ADOPT_FROM:
+            continue
+        for path in (folder / 'states').glob('*.json'):
+            if path in taken or time.time() - path.stat().st_mtime < 5:
+                continue
+            taken.add(path)
+            if path.name.split('-')[0] not in barred:
+                lots += [Path(row['saved']) for row in json.loads(path.read_text())['rows'] if row.get('saved')]
+    lots = [folder for folder in lots if folder.name not in taken and folder.exists()]
+    return [lots[k:k + LOT] for k in range(0, len(lots), LOT)]
+
+
+def handed_before(args):
+    """Names of recordings that are in a set, were handed over, or were left out."""
+    names = {path.parent.name for path in (DATA / 'other-commands').glob('stand-mass-*/before-lift/trajectories/*/*/trajectory.json')}
+    return names | {row['trajectory'].split('/')[1] for path in (args.loop / 'answered.jsonl', args.work / 'left-out.jsonl') for row in lines(path)}
+
+
 def run(args):
     desk = Desk(args)
     names, hashes = reserved_piles(DATA / 'data')
     barred = names | evaluation_piles(DATA / 'data') | guard_piles(DATA / 'data') | set(json.loads((DATA / 'other-commands/dagger-7/barred-piles.json').read_text())['barred']) | set().union(*(path.read_text().split() for path in args.not_piles))
     asked = {path.stem for path in (args.work / 'looked').glob('*.json')}
     known, order, looked, last_read, spoken, ends = {}, [], 0., 0., 0., time.time() + 60 * args.minutes if args.minutes else None
-    out, fresh = {}, []
+    out, fresh, matt, lots, taken, last_look = {}, [], matt_plays.Plays(args.work), [], handed_before(args), 0.
     with multiprocessing.get_context('spawn').Pool(args.processes, begin, maxtasksperchild=12) as pool:
         while True:
             now, stopping = time.time(), (args.loop / 'STOP').exists()
             stopping = stopping or bool(ends and now > ends)
             if now - last_read > 5:
                 last_read = now
+                barred |= matt_plays.test_piles()
+                matt.look()
+                if not lots and now - last_look > 30:
+                    last_look, lots = now, adoptable(barred, taken)
                 desk.held()
                 for line in lines(args.loop / 'plays/attempts.jsonl')[int(looked):]:
                     looked += 1
@@ -388,28 +433,59 @@ def run(args):
                     desk.counts[f'{what}, jobs'] += 1
                     desk.counts[f'{what}, seconds'] += round(seconds)
                     attempt, played = (thing['attempt'], seconds_of(thing['played_at'])) if what == 'play' else (None, None)
-                    given = 0
+                    given, names_given, left = 0, [], Counter()
                     for row in rows:
                         if row.get('saved'):
                             try:
-                                given += desk.give(row, what, attempt, played)
+                                source = dict(like='mass', adopt='mass', matt='play').get(what, what)
+                                over = desk.give(row, source, f'matt/{thing[0]}' if what == 'matt' else attempt, played)
+                                given += over
+                                if over:
+                                    names_given.append('/'.join(Path(row['saved']).parts[-2:]))
+                                else:
+                                    left[', '.join(row['audit']['named']) or 'refused or enough of this task'] += 1
                             except Exception as error:
                                 desk.counts[f'{what}, not handed over: {type(error).__name__}: {error}'[:120]] += 1
                         else:
+                            left[row['result'][:50]] += 1
                             desk.counts[f"{what}, none: {row['result'][:50]}"] += 1
+                    if what in ('matt', 'like'):
+                        play = thing[0] if what == 'matt' else thing[1]
+                        if matt.back(what, play, names_given, left):
+                            print(datetime.now(timezone.utc).strftime('%H:%M:%S'), "Matt's play", play, 'done', flush=True)
                     if what == 'play':
                         desk.counts['play, answered' if given else 'play, no moment found' if not rows else 'play, moment but no answer'] += 1
                         print(datetime.now(timezone.utc).strftime('%H:%M:%S'), attempt, thing['command'], [(row.get('moment'), row['result'][:50], (row.get('audit') or {}).get('named')) for row in rows], 'handed over', given, f'{(time.time() - played) / 60:.1f} min after the play, {seconds} s', flush=True)
                 elif now - began > LOST_S:
                     del out[key]
                     desk.counts['jobs lost'] += 1
+                    if key[0] in ('matt', 'like'):
+                        matt.back(key[0], key[1], [], {'job lost': 1})
             if stopping and not out:
                 break
             busy = Counter(key[0] for key in out)
             while not stopping and len(out) < args.processes:
+                if matt.waiting() and (asked_for := matt.next(mass_piles(barred, hashes, 0, known))):
+                    what, play, more = asked_for
+                    if what == 'matt':
+                        out[what, play] = time.time(), pool.apply_async(job, ((args, what, (play, matt.open[play]['doc'], more)),))
+                    else:
+                        folder = args.work / 'like' / play
+                        for part in ('states', 'all/trajectories'):
+                            (folder / part).mkdir(parents=True, exist_ok=True)
+                        for link in ('piles', 'robot', '.rust-pile-flat-index.json'):
+                            if not (folder / 'all' / link).is_symlink():
+                                (folder / 'all' / link).symlink_to(DATA / 'data' / link)
+                        out[what, play, more] = time.time(), pool.apply_async(job, ((args, what, (more, play, dict(like=matt.open[play]['like'], pieces=2))),))
+                    continue
                 if fresh:
                     line = fresh.pop()
                     out['play', line['attempt']] = time.time(), pool.apply_async(job, ((args, 'play', line),))
+                    continue
+                if lots and busy['adopt'] < max(1, args.processes - (LEAVES if looked else 0)):
+                    lot = lots.pop(0)
+                    out['adopt', lot[0].name] = time.time(), pool.apply_async(job, ((args, 'adopt', (lot[0].name, lot)),))
+                    busy['adopt'] += 1
                     continue
                 if args.no_mass or busy['mass'] >= max(1, args.processes - (LEAVES if looked else 0)):
                     break
@@ -423,7 +499,7 @@ def run(args):
                 name = order.pop(0)
                 if ('mass', name) in out:
                     continue
-                out['mass', name] = time.time(), pool.apply_async(job, ((args, 'mass', (name, args.seed)),))
+                out['mass', name] = time.time(), pool.apply_async(job, ((args, 'mass', (name, args.seed, {})),))
                 busy['mass'] += 1
             if now - spoken > 30:
                 spoken = now
