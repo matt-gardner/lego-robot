@@ -2,7 +2,8 @@
 
 The hand's two last links follow the path they took in TRACE (trace_push.py), as if infinitely strong, against the exact convex
 parts of links and piece; 0.1 ms steps, elliptic cone. If an engine's piece moves as MuJoCo's does under that engine's own hand
-path, its contacts are right. Friction as in the engine: table 1, hand MU (environment, default 1). Tubes are left solid.
+path, its contacts are right. Friction as in the engine: table 1, hand MU (environment, default 1), and the hand
+resists twisting (5 mm) and rolling (0.5 mm) as in the robot model's condim 6; TWIST=0 leaves only sliding. Tubes are left solid.
 """
 import json, os, sys
 from pathlib import Path
@@ -11,7 +12,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
 from so101.demo_recorder import rotation
 from so101.trajectory_data import load_trajectory
-DATA, MU, STEP, S = Path('/mnt/dockyard/lego-robot-data/data'), float(os.environ.get('MU', 1.)), 1e-4, 1.
+DATA, MU, STEP, TWIST = Path('/mnt/dockyard/lego-robot-data/data'), float(os.environ.get('MU', 1.)), 1e-4, os.environ.get('TWIST', '1') == '1'
 t = load_trajectory(DATA / 'trajectories' / sys.argv[1]); target = t.command['target_index']
 part = json.loads(t.pile.part_bytes[target]); links = json.load(open(DATA / 'robot' / f"robot-{t.doc['robot_sha256']}.json"))['description']['links']
 CORNERS = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)], float)
@@ -42,6 +43,7 @@ def model(start):
         h = spec.worldbody.add_body(name=f'link{l}'); h.add_freejoint(); h.explicitinertial = True; h.mass = 1e3; h.inertia = [1e3] * 3; h.gravcomp = 1.
         for k, v in enumerate(parts(links[l])):
             spec.add_mesh(name=f'l{l}_{k}', uservert=v.ravel().tolist()); geom(h, MU, 4, 2, type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f'l{l}_{k}')
+            if TWIST: g = h.geoms[-1]; g.condim = 6; g.friction = [MU, 5e-3, 5e-4]
     return spec.compile()
 
 
