@@ -1288,7 +1288,7 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase] * args.patience
     try:
         ends = rest_of_recording(lambda: continuation.start_command(begin_at(), phrase, target, goal, True), recording, state['tick']) if state.get('made') == 'moving' or state.get('made') == 'after a stroke' and differs == 'own' else None
-        for report, going in ends or continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted,
+        for report, going in ends or continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted, over_first=args.over_first,
                                                  closing=mine and state.get('made') not in ('missed', 'dropped') and (state.get('now') == 'close' or shut(ahead[:16]) is not None), toward=toward):
             row['tries'].append(report)
             if time.time() - began > ANSWER_S[phrase] * args.patience:
@@ -1482,6 +1482,7 @@ def main():
     parser.add_argument('--limit', type=Path, help='a file with the number of states to work on at once, up to --processes; read again before every state')
     parser.add_argument('--commands', nargs='+', choices=COMMANDS, default=list(COMMANDS))
     parser.add_argument('--from-commands', nargs='+', choices=COMMANDS, default=list(COMMANDS), help='recordings to take states from')
+    parser.add_argument('--over-first', action='store_true', help='pushes go to their next stroke over the piece where they can, and along the table only if that fails')
     parser.add_argument('--own-only', action='store_true', help='only go on with the recording\'s own command')
     parser.add_argument('--attempts', type=Path, help='a folder of policy attempts: take the states from their decisions instead of from recordings')
     parser.add_argument('--starts', type=Path, help='a JSON list of moments shared with other sets: name, recording, late, shift_mm, hold_frames, made; with --after-strokes the hand may still touch the piece and goes on as recorded')

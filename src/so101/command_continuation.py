@@ -676,7 +676,8 @@ class Push(Going):
         return success, dict(report, **demo.surroundings())
 
 
-def pushes(begin, pressed=False, **_):
+def pushes(begin, pressed=False, over_first=False, **_):
+    """``over_first`` tries the ways over the piece before those along the table; else a hand rises only if nothing stays down."""
     first, why = Push.ready(begin()), None
     if pressed and first.recorder.request[5] > CLOSED + .05:
         why = 'the jaws hold the piece'
@@ -690,6 +691,9 @@ def pushes(begin, pressed=False, **_):
     if why:
         yield dict(kind='push', success=False, no_plan=True, why=f'no plan: {why}'), first
         return
+    if over_first:
+        rank = {'go on': 0, 'along the table': 2, 'straight': 2, 'up and down': 3}
+        groups = sorted(groups, key=lambda plans: rank.get(plans[0][1], 1))
     for plans in groups:
         worked = False
         for report, going in shortest(plans, lambda: Push.ready(begin()), lambda going, plan: going.carried_out(plan[1], lambda: going.go(*plan[1:]), way_s=0. if plan[3] is None else len(plan[3]) * DT)):

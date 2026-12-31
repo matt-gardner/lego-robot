@@ -280,6 +280,13 @@ def test_on_open_table_the_jaws_go_round_without_rising(arm):
     assert np.ptp(way[:, 2]) < .006
 
 
+def test_asked_to_the_hand_goes_over_the_piece_rather_than_round_it(arm):
+    report, going = tried('push', arm, behind(arm, -.035), [.2, -.06], TILES, [TILE] * 2, over_first=True)[-1]
+    assert report['success'] and report['kind'] == 'from above'
+    way = sites(arm, going, 'approach')
+    assert .01 < np.ptp(way[:, 2]) < .06
+
+
 def test_a_standing_hand_gets_going_at_once(arm):
     joints = behind(arm, -.035)
     report, going = tried('push', arm, joints, [.2, -.06], TILES, [TILE] * 2, before=lambda episode: episode.demo.recorder.hold(.5))[-1]
