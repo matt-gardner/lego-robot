@@ -133,16 +133,16 @@ def nearest_grasps(arm, scene, target, toward, seed):
     up = piece[:, up] * np.sign(piece[2, up])
     aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])
     fits = abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60)
-    found = []
-    for pitch in dict.fromkeys((aligned, *planner.PITCHES) if fits else planner.PITCHES):
+    found, limits = [], arm.shover or arm
+    for pitch in dict.fromkeys((aligned, *limits.pitches) if fits else limits.pitches):
         lean = arm.lean(seed, pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
-        for heading in (math.atan2(y, x) + half for x, y in level.T for half in (0., math.pi)):
+        for heading in (math.atan2(y, x) + half + twist for twist in limits.twists for x, y in level.T for half in (0., math.pi)):
             width = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)])
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = LEVER * turn_between(quaternion(turn), toward[3:])
-            for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+            for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, limits.slope, limits.width):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
@@ -160,7 +160,7 @@ def finer_grasps(arm, scene, target, toward, seed):
                 heading = math.atan2(y, x) + half + askew
                 turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
                 turned = LEVER * turn_between(quaternion(turn), toward[3:])
-                for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+                for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope, (arm.shover or arm).width):
                     site = lean @ local
                     found.append(((abs(askew), abs(pitch)), (float(np.linalg.norm(site - toward[:3]) + turned), site, turn, lean, heading, pitch)))
     return [option for _, option in sorted(found, key=lambda row: (row[0], row[1][0]))]
@@ -179,18 +179,18 @@ def recorded_grasps(arm, scene, target, toward):
     up = piece[:, up] * np.sign(piece[2, up])
     aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])
     fits = abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60)
-    found = []
-    for rank, pitch in enumerate((aligned, *planner.PITCHES) if fits else planner.PITCHES):
+    found, limits = [], arm.shover or arm
+    for rank, pitch in enumerate((aligned, *limits.pitches) if fits else limits.pitches):
         lean = arm.lean(seed, pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
-        for heading in (math.atan2(y, x) + half for x, y in level.T for half in (0., math.pi)):
+        for twisted, heading in ((order, math.atan2(y, x) + half + twist) for order, twist in enumerate(limits.twists) for x, y in level.T for half in (0., math.pi)):
             wide = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > planner.EASY_GRASP_WIDTH
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = turn_between(quaternion(turn), toward[3:])
-            for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None)):
+            for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, limits.slope, limits.width)):
                 site = lean @ local
-                found.append(((wide, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
+                found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     return seed, [option for _, option in sorted(found, key=lambda row: row[0])] + finer_grasps(arm, scene, target, toward, seed)
 
 
@@ -231,8 +231,12 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
     turned = turn_between(here[3:], arm.site(end)[3:])
     pace = lambda usual, q, least: max(least, min(usual[0] * math.sqrt(min(1., max(np.abs(q - joints)[:5].max() / usual[1], np.linalg.norm(arm.site(q)[:3] - here[:3]) / usual[2]))),
                                                 time_left(usual[0], (q - joints)[:5], np.asarray(speed, float)[:5])))
-    free = lambda way, touch: not any(arm.hits(q, obstacles.others, touch=bool(touch or np.linalg.norm(arm.site(q)[:3] - here[:3]) < SOFT)) or arm.hits(q, obstacles.own, touch=True)
-                                      for q in way[::max(1, min(25, len(way) // 12))]) and arm.camera_clear(way[::50], obstacles.others) and arm.passes_itself(way[::25])
+    def free(way, touch):
+        for q in way[::max(1, min(25, len(way) // 12))]:
+            soft = bool(touch or np.linalg.norm(arm.site(q)[:3] - here[:3]) < SOFT)
+            if ((arm.shover or arm) if soft else arm).hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True):
+                return False
+        return arm.camera_clear(way[::50], obstacles.others) and arm.passes_itself(way[::25])
     if aside < OVER[0] and turned < OVER[1] and 0 < height <= STOPS[0] + OVER[0]:
         way = np.clip(smooth_way([joints, end], speed, [pace(DESCENT, end, LEAST_S)]), limits[:, 0], limits[:, 1])
         return (way, 0, height) if free(way, True) else None
@@ -255,6 +259,12 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
         if height >= STOPS[0]:
             return None  # As in recordings: the highest stop within reach, or another grasp.
     return None
+
+
+def failed_before(pose, skip, avoid):
+    """Whether a grasp is like one of ``skip`` or ``avoid``. The more of ``skip`` there are, the more different the next one has to be."""
+    like = lambda old, much: np.linalg.norm(pose[:3] - old[:3]) < APART[0] * much and turn_between(pose[3:], np.asarray(old)[3:]) < APART[1] * much
+    return any(like(old, len(skip)) for old in skip) or any(like(old, 1) for old in avoid)
 
 
 class Obstacles:
@@ -281,8 +291,9 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
     jaws = [*(planner.OPENINGS + meets), arm.opened]
     if not as_recorded:
         jaws.insert(0, float(joints[5]))  # As open as now, if that will do.
+    fingers = arm.shover or arm
     opened = next((float(jaw) for jaw in jaws if meets + planner.OPENINGS[1] - 1e-9 <= jaw <= arm.opened + .1 and not any(
-        arm.hand_hits(site - lean[:, 2] * planner.TOUCH, turn, float(j), obstacles.beside) for j in np.linspace(jaw, meets, 4))), None)
+        fingers.hand_hits(site - lean[:, 2] * fingers.touch, turn, float(j), obstacles.beside) for j in np.linspace(jaw, meets, 4))), None)
     if opened is None:
         return None
     raises = clear_of_table(arm, site, turn, opened, meets)
@@ -388,7 +399,7 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
     way[:, 5] = joints[5] + (end[5] - joints[5]) * u ** 3 * (10 - 15 * u + 6 * u * u)
     way = np.clip(way, limits[:, 0], limits[:, 1])
     shown = way[len(way) // 3::max(1, len(way) // 15)]
-    if any(arm.hits(q, tree, touch=True) for q in shown for tree in (obstacles.others, obstacles.own)) or not arm.camera_clear(shown, obstacles.others) or not arm.passes_itself([joints, *way[::25], end]):
+    if any((arm.shover or arm).hits(q, obstacles.others, touch=True) or arm.hits(q, obstacles.own, touch=True) for q in shown) or not arm.camera_clear(shown, obstacles.others) or not arm.passes_itself([joints, *way[::25], end]):
         return None
     return way, float(lengths.sum())
 
@@ -396,7 +407,7 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
 def blocked(arm, obstacles, q, start, end):
     here = arm.site(q)[:3]
     soft = bool(min(np.linalg.norm(here - start), np.linalg.norm(here - end)) < SOFT)
-    return arm.hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True)
+    return ((arm.shover or arm) if soft else arm).hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True)
 
 
 def move_hand(arm, joints, shift):
@@ -539,7 +550,7 @@ class Continuation:
         why = 'no graspable sides'
         for option in nearest_grasps(arm, demo.scene, demo.target, self.toward, joints):
             pose = np.r_[option[1], quaternion(option[2])]
-            if any(np.linalg.norm(pose[:3] - old[:3]) < APART[0] * len(skip) and turn_between(pose[3:], np.asarray(old)[3:]) < APART[1] * len(skip) for old in skip):
+            if failed_before(pose, skip, arm.avoid):
                 continue
             grasp = self.fit(obstacles, option, joints)
             if grasp is None:
@@ -560,7 +571,7 @@ class Continuation:
         fitting = 0
         for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
-            if any(np.linalg.norm(pose[:3] - old[:3]) < APART[0] * len(skip) and turn_between(pose[3:], np.asarray(old)[3:]) < APART[1] * len(skip) for old in skip):
+            if failed_before(pose, skip, arm.avoid):
                 continue
             grasp = self.fit(obstacles, option, seed, as_recorded=True)
             if grasp is None:

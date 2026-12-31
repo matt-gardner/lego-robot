@@ -59,6 +59,12 @@ OFTEN = dict(view=.3, place=1., push=1., grasp=1.)  # How often another command 
 TRY_S = dict(view=60., grasp=75., push=90., place=150.)
 ANSWER_S, STATE_S = dict(view=120., grasp=200., push=240., place=360.), 900.  # And no more commands for one state.
 NEAR = .04  # Metres from hand to piece.
+# What the planner allows itself where nothing gentler works, step by step, as in ``so101/play/table.py``: metres by which its fingers shove neighbours aside, jaws that close at a slant to the piece's sides, wider pieces, finer leans.
+TWISTS, WIDEST = tuple(math.radians(degrees) for degrees in (0, 15, -15, 30, -30)), .026
+LEANS = tuple(math.radians(degrees) for degrees in (0, -7.5, 7.5, -15, 15, -22.5, 22.5, -30, 30, -37.5, -45, -52.5, -60, 37.5, 45))
+SHOVES = (dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
+MOST_GRASPS = 6  # Failed grasps after which the planner takes no further step.
+SHOVED = .020, .005, 8  # Metres that a neighbour may be shoved at most, and pieces that may be shoved farther than the second.
 # Metres to the goal and seconds, for moments near a push. There the hand is low between pieces: it moves less, and never down.
 STILL_TO_GO, BEFORE_STROKE_S, PUSH_SHIFT_MM = .02, .6, (5., 20.)
 HELD_UP, SET_DOWN, LET_GO = .015, .008, .1  # Metres above its lowest place, and radians the jaws have opened, for places that went wrong near the goal.
@@ -1274,6 +1280,34 @@ def explore(args, arm, recording, trial, state, ahead, repeats, rng):
     return state
 
 
+def ladder(arm, begin, goings, row):
+    """``goings(begin)``, and if nothing works the same with hands that may do more, step by step (``SHOVES``), as the planner of the play page. ``row['shoves']`` tells the step in use."""
+    avoid, poses = [], lambda demo: np.asarray(demo.world.poses(), float)[:, :3]
+
+    def begin_shoving():
+        trial = begin()
+        trial.demo.arm.shover, trial.demo.arm.avoid = shover, tuple(avoid)
+        return trial
+    try:
+        before = poses(begin().demo)
+        for limits in (None, *SHOVES):
+            shover, worked = limits and arm.shoving(**limits), False
+            row['shoves'] = limits
+            for report, going in goings(begin_shoving):
+                if limits and report['success']:
+                    moved = np.delete(np.linalg.norm(poses(going.demo) - before, axis=1), going.demo.target)
+                    if moved.max() > SHOVED[0] or (moved > SHOVED[1]).sum() > SHOVED[2]:
+                        report = dict(report, success=False, why='other pieces are shoved too far')
+                worked |= report['success']
+                if 'grasp' in report and not report['success']:
+                    avoid.append(np.array(report['grasp']))
+                yield report, going
+            if worked or len(avoid) >= MOST_GRASPS:
+                return
+    finally:
+        arm.shover, arm.avoid = None, ()
+
+
 def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, pixels, number, phrase, target, goal, differs):
     """Try one command from the state and save what works."""
     began, centre, mine = time.time(), scene.centre(target), target == state['own'][1]
@@ -1288,8 +1322,10 @@ def answer(args, arm, recording, state, begin_at, ahead, scene, hand, touched, p
     demo_recorder.ATTEMPT_LIMIT = TRY_S[phrase] * args.patience
     try:
         ends = rest_of_recording(lambda: continuation.start_command(begin_at(), phrase, target, goal, True), recording, state['tick']) if state.get('made') == 'moving' or state.get('made') == 'after a stroke' and differs == 'own' else None
-        for report, going in ends or continuation.goings(phrase, lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own'), pressed=pressed, lifted=lifted, over_first=args.over_first,
-                                                 closing=mine and state.get('made') not in ('missed', 'dropped') and (state.get('now') == 'close' or shut(ahead[:16]) is not None), toward=toward):
+        fresh = lambda: continuation.start_command(begin_at(), phrase, target, goal, differs == 'own')
+        usual = lambda begin: continuation.goings(phrase, begin, pressed=pressed, lifted=lifted, over_first=args.over_first,
+                                                  closing=mine and state.get('made') not in ('missed', 'dropped') and (state.get('now') == 'close' or shut(ahead[:16]) is not None), toward=toward)
+        for report, going in ends or (ladder(arm, fresh, usual, row) if args.shove and phrase in ('grasp', 'place') and not pressed else usual(fresh)):
             row['tries'].append(report)
             if time.time() - began > ANSWER_S[phrase] * args.patience:
                 break
@@ -1478,6 +1514,7 @@ def main():
     parser.add_argument('--states', type=int, default=100)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--shove', action='store_true', help='grasps and places for which nothing works: again with fingers that shove neighbours aside, slanted jaws, wider pieces and finer leans')
     parser.add_argument('--patience', type=float, default=1., help='all limits in seconds times this: 3 for processes at nice 10 to 19, which the Mac runs at a third of the speed')
     parser.add_argument('--limit', type=Path, help='a file with the number of states to work on at once, up to --processes; read again before every state')
     parser.add_argument('--commands', nargs='+', choices=COMMANDS, default=list(COMMANDS))
