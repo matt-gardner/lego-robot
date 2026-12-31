@@ -43,6 +43,24 @@ def test_staging_leaves_out_parts_pressed_into_each_other(tmp_path):
     assert [source for source, _ in added.values()] == [str(tmp_path / 'run/seed_2/pile_0001')]
 
 
+def test_publishing_only_adds(tmp_path):
+    data, staged = tmp_path / 'data', tmp_path / 'staged'
+    write_pile(data / 'piles/pile_0007', .1)
+    for i in (1, 2):
+        write_pile(tmp_path / f'run/seed_{i}/pile_0001', i * .2)
+    accept(tmp_path / 'run', 'seed_1/pile_0001', 'seed_2/pile_0001')
+    small.stage(data, staged, [tmp_path / 'run'])
+    old = (data / 'piles/pile_0007/pile.json').read_bytes()
+    assert small.publish(data, staged) == ['pile_0008', 'pile_0009']
+    assert small.publish(data, staged) == []
+    assert sorted(path.name for path in (data / 'piles').iterdir()) == ['pile_0007', 'pile_0008', 'pile_0009']
+    assert (data / 'piles/pile_0007/pile.json').read_bytes() == old
+    (data / 'piles/pile_0008/pile.json').write_text('another')
+    with pytest.raises(SystemExit):
+        small.publish(data, staged)
+    assert (data / 'piles/pile_0008/pile.json').read_text() == 'another'
+
+
 @pytest.mark.parametrize('wrong', (dict(passed=False), dict(count=131)))
 def test_staging_refuses_failed_and_big_piles(tmp_path, wrong):
     write_pile(tmp_path / 'run/seed_1/pile_0001', .1, **wrong)

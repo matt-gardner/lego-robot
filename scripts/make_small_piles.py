@@ -2,11 +2,12 @@
 
 usage: make_small_piles.py build DATA RUN --kind scatter|heap|crowd|'large crowd' --seeds 100000:100010 [--workers 1]
        make_small_piles.py stage DATA STAGED RUN... [--first 5001]
+       make_small_piles.py publish DATA STAGED
 
 ``build`` drops and settles one pile per seed and applies the published piles' checks: the generator's own, no hard
 motion, no ejected part, and 30 s at rest, both continued and rebuilt from the saved poses. ``stage`` copies accepted
-piles to STAGED/pile_NNNN with names no published or staged pile has, refusing a start that already exists. It never
-writes to DATA: hold validation piles out first, then move them there.
+piles to STAGED/pile_NNNN with names no published or staged pile has, refusing a start that already exists. ``publish``
+adds the staged piles to DATA/piles and never changes one that is there. Hold validation piles out before publishing.
 """
 import argparse
 import json
@@ -91,6 +92,27 @@ def stage(data, staged, runs, first=1):
     return added
 
 
+def publish(data, staged):
+    """Add staged piles that DATA/piles lacks, each complete or not at all. Returns their names; changes nothing there."""
+    added = []
+    for source in sorted(staged.glob('pile_*')):
+        target, body = data / 'piles' / source.name, (source / 'pile.json').read_bytes()
+        if digest(body) != json.loads((source / 'source.json').read_text())['pile_sha256']:
+            raise SystemExit(f'{source} changed after it was staged')
+        if target.exists():
+            if (target / 'pile.json').read_bytes() != body:
+                raise SystemExit(f'{target} is another pile')
+            continue
+        partial = target.with_name(f'.{source.name}')
+        shutil.rmtree(partial, ignore_errors=True)
+        shutil.copytree(source, partial)
+        if digest((partial / 'pile.json').read_bytes()) != digest(body):
+            raise SystemExit(f'{partial} was not copied whole')
+        partial.rename(target)
+        added.append(source.name)
+    return added
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     actions = parser.add_subparsers(dest='action', required=True)
@@ -105,9 +127,14 @@ def main():
     staging.add_argument('staged', type=Path)
     staging.add_argument('runs', type=Path, nargs='+')
     staging.add_argument('--first', type=int, default=1, help='smallest number a new pile may get')
+    publishing = actions.add_parser('publish')
+    publishing.add_argument('data', type=Path)
+    publishing.add_argument('staged', type=Path)
     args = parser.parse_args()
     if args.action == 'build':
         build(args.data.resolve(), args.run.resolve(), args.kind, args.seeds, args.workers)
+    elif args.action == 'publish':
+        print('published', *publish(args.data, args.staged))
     else:
         for name, (source, pieces) in stage(args.data, args.staged, [run.resolve() for run in args.runs], args.first).items():
             print(name, pieces, 'pieces from', source)
