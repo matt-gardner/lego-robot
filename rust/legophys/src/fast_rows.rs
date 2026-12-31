@@ -223,7 +223,8 @@ impl Row {
                 // weighted by the two masses instead of against the speed.
                 let (x, y) = if true_slip() {
                     let stiff = |i: usize| if self.inverse_tangent[i] > 0. { 1. / self.inverse_tangent[i] } else { 0. };
-                    let step = 1. / (stiff(0).max(stiff(1)) + self.second.abs());
+                    let most = stiff(0).max(stiff(1)) + self.second.abs();
+                    let step = if most > 0. { 1. / most } else { 0. };
                     (self.along[0] - s[0] * step, self.along[1] - s[1] * step)
                 } else {
                     (x, y)

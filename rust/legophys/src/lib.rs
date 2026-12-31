@@ -67,7 +67,7 @@ const CONFIG_KEYS: &[&str] = &[
     "LEGOPHYS_STICK_NOREFINE", "LEGOPHYS_STICK_COLLAPSE", "LEGOPHYS_STICK_SKIP_CERTIFIED", "LEGOPHYS_STICK_DS_THETA",
     "LEGOPHYS_STICK_SWEEPS", "LEGOPHYS_STICK_R1", "LEGOPHYS_STICK_R2", "LEGOPHYS_STICK_DYN_FRAC", "LEGOPHYS_MERGE_SUM_WARM",
     "LEGOPHYS_GEN_SETTLE_SWITCH", "LEGOPHYS_INITIAL_REPAIR",
-    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_NO_SLEEP", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_STICK_FILTER", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_SUBSTEP_SWEEPS",
+    "LEGOPHYS_REST_REUSE", "LEGOPHYS_REST_LIMIT", "LEGOPHYS_STILL_PAIRS", "LEGOPHYS_NO_SLEEP", "LEGOPHYS_GRIP_SWEEPS", "LEGOPHYS_GRIP_TOL", "LEGOPHYS_FAST_ROWS", "LEGOPHYS_STICK_FILTER", "LEGOPHYS_TRUE_SLIP", "LEGOPHYS_GRIP_LOCAL", "LEGOPHYS_GRIP_SETTLED", "LEGOPHYS_SUBSTEP_SWEEPS",
 ];
 
 static EFFECTIVE_CONFIG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -1379,7 +1379,8 @@ fn solve_around(
                 // As in fast_rows.rs: one step for both tangents, so that friction ends up against the slip.
                 let held = c.impulse - n * old;
                 let free = slip - n * n.dot(&slip);
-                held - free / (inv[0].max(inv[2]) + t2.dot(&(k * t1)).abs())
+                let most = inv[0].max(inv[2]) + t2.dot(&(k * t1)).abs();
+                if most > 0. { held - free / most } else { held }
             } else {
                 tangent
             };

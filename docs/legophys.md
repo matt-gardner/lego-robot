@@ -1341,6 +1341,13 @@ last bit. It helps most in grasps where a pile that the arm does not touch slide
 While the arm touches something, it is asked after the first 8 sweeps of the
 iterative pass, which then ends there too.
 
+`LEGOPHYS_TRUE_SLIP=1` (off by default, 0.6.26+slip1) makes the friction of a sliding contact between pieces, or of a
+piece on the table, point exactly against its motion. Without it, both tangents are solved with their own effective mass
+and then shortened together, so friction settles against the speed weighted by those masses. That has been so since
+0.6.7. A lone plate sliding obliquely to the table's axes then drifts sideways by 6 to 21 mm per 100 mm; along an axis
+nothing shows. `bench/single_brick.py` and `bench/slope.py` compare both with exact answers. Contacts of the arm take
+one step for both tangents anyway, and contacts that stick are not concerned.
+
 0.6.24 changes speed only: with the settings of 0.6.23 plus `LEGOPHYS_STICK_FILTER=1`, 24 whole recordings of 40 and
 more pieces took 21% less time (100 and more: 24%, under 40: 4%), timed side by side. One tick from the same state
 differs from 0.6.23 by at most a few 1e-6 mm, which is rounding; over a whole recording that can grow until single

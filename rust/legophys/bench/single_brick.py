@@ -3,11 +3,10 @@
 slide  start speed 400 mm/s, then free: straight, v^2 / 2 mu g = 8.16 mm further
 force  a constant force through its middle, 0.5 N down and just more than friction along a line: straight, friction against it
 """
-import sys
-sys.path.insert(0, '/workspace/lego-contact/scripts')
-import json, os
+import json, os, sys
 from pathlib import Path
 import numpy as np
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
 import check_pushes as c
 rec = c.use(Path(sys.argv[1]).resolve(), dict(x.split('=', 1) for x in sys.argv[2:]))
 from so101 import arm_planner as planner
