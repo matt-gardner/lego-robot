@@ -23,7 +23,7 @@ DIFFERS = 'nearly the same hand, clearly different answer'
 # a plan. Training divides by it, so an answer many times as large would outweigh all others.
 SPREAD_ROWS = 0, 1, 4, 9, 14, 29, 49
 SPREADS = np.array([(.25, 1.66, 1.41, .29, .25), (.54, 1.65, 1.51, 1.12, .76), (2.1, 1.8, 2.1, 3.8, 2.9), (4.8, 2.5, 3.4, 8.4, 6.5), (7.5, 3.5, 4.8, 13., 10.), (15., 6.6, 9., 26., 21.), (24., 9.9, 13.7, 40., 32.)])
-MOST_SPREADS = 8.  # As many as training takes (corrections.LARGEST); windows beyond are left out there one by one.
+MOST_SPREADS = 6.
 FARTHEST_ORDER = 1.5 * np.array([9., 7., 6., 9., 28.])  # Degrees that the target may be ahead of the joints; recordings stay within two thirds of it.
 
 
