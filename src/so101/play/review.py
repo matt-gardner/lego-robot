@@ -114,6 +114,8 @@ def review(site, jaw, bodies, command, target, goal, success, names, seen=()):
         facts['marked'] = round(sum(late) / len(late), 2)
         if facts['marked'] < .6 and not success:
             faults.append(dict(kind='does not see its piece any more', at=next(t for t, mark in seen if t > at(arrived) and not mark), note=f'marked in {round(100 * facts["marked"])} % of its pictures'))
+    if not success and command in ('place', 'grasp') and first is None and not any(row['at'] is not None for row in faults):
+        faults.append(dict(kind='never closes at the piece', at=at(int(np.argmin(aside + np.abs(above)))), note=f'nearest {round(float(aside.min()))} mm beside'))
     if len(others) > 5 or len(others) and shifts[others[0]] > 60:
         faults.append(dict(kind='pushes the pile about', at=None, note=f'{len(others)} pieces over 20 mm, most {round(float(shifts[others[0]]))} mm'))
     return dict(facts, faults=faults)
@@ -140,6 +142,7 @@ def _ending(piece, off, mine, success, faults, at):
 LESSONS = {  # What to teach against each kind: at the moment itself, and as the same case in other piles.
     'never comes to the piece': 'the way to the piece from this start and from other robot positions',
     'closes beside the piece': 'the same hand positions beside a piece: shift and turn to the nearest good grasp, then close',
+    'never closes at the piece': 'from where the hand goes about near the piece: shift and turn to the nearest good grasp, then close',
     'closes too high': 'hand right above the piece but too high: open, straight down, close',
     'closes on it and loses it': 'grasps of pieces of this shape and lie: deeper, or from another side',
     'takes another piece': 'another piece in the jaws: open at once, straight out, to the told piece',
