@@ -222,6 +222,7 @@ impl Finder {
             self.thin = links.shapes.iter().map(thinned).collect();
         }
         let thin = std::mem::take(&mut self.thin);
+        let whole_links = links;
         let links = &Links { shapes: &thin, ..*links };
         let shape = |i: usize| if i < pieces { geometry.shape(i) } else { &links.shapes[i - pieces] };
         if self.leaves.len() != all.len() {
@@ -253,9 +254,12 @@ impl Finder {
         }
         near.sort_unstable();
         let mut count = Count { near: near.len(), sweep_s: busy() - clock, ..Default::default() };
-        let mut searching = 0.;
-        tube::QUICK.with(|q| q.set(true));
-        for (a, b) in near {
+        // Which pairs need a search, then the searches, each on its own and on several threads if there are many, then the
+        // contacts in the order of the pairs: the same whatever the number of threads.
+        struct Job { pair: (usize, usize), relative: Isometry3<f64>, reach: f64, seen: Seen }
+        let mut anew: Vec<std::sync::Mutex<Job>> = Vec::new();
+        let mut found: Vec<Option<usize>> = Vec::with_capacity(near.len());
+        for &(a, b) in &near {
             let seen = self.seen.entry((a as u32, b as u32)).or_default();
             seen.tick = self.tick;
             let relative = all[a].inv_mul(&all[b]);
@@ -267,16 +271,30 @@ impl Finder {
                 let moved = (relative * middle - at * middle).norm() + turn * radius;
                 if seen.points.is_empty() { moved + reach <= seen.apart } else { moved <= self.bound && reach <= seen.reach + self.bound }
             });
-            if old {
-                count.measured += 1;
-            } else {
-                let clock = watch();
-                seen.search(geometry, links, (a, b), pieces, &self.leaves, &relative, reach + self.bound, self.bound);
-                let spent = watch() - clock;
-                searching += spent;
-                tally(|| format!("pair {}", if b >= pieces { format!("link {}", b - pieces) } else if a == 0 { "table".into() } else { "pieces".into() }), spent);
-                count.searched += 1;
+            found.push((!old).then_some(anew.len()));
+            if !old {
+                anew.push(Job { pair: (a, b), relative, reach, seen: std::mem::take(seen) }.into());
             }
+        }
+        count.searched = anew.len();
+        count.measured = near.len() - anew.len();
+        let (bound, leaves) = (self.bound, &self.leaves);
+        let clock2 = busy();
+        crate::helpers::each(if anew.len() < 8 { 1 } else { threads() }, anew.len(), || tube::QUICK.with(|q| q.set(true)), |i| {
+            let job = &mut *anew[i].lock().unwrap();
+            let clock = watch();
+            let b = job.pair.1;
+            job.seen.search(geometry, links, job.pair, pieces, leaves, &job.relative, job.reach + bound, bound);
+            tally(|| format!("pair {}", if b >= pieces { format!("link {}", b - pieces) } else if job.pair.0 == 0 { "table".into() } else { "pieces".into() }), watch() - clock);
+        });
+        tube::QUICK.with(|q| q.set(false));
+        let searching = busy() - clock2;
+        for (&(a, b), at) in near.iter().zip(&found) {
+            let seen = self.seen.get_mut(&(a as u32, b as u32)).unwrap();
+            if let Some(k) = at {
+                *seen = std::mem::take(&mut anew[*k].get_mut().unwrap().seen);
+            }
+            let reach = (MARGIN + pace[a] + pace[b]).min(FAR);
             let from = out.len();
             seen.measure(&all, (a, b), [centre(geometry, a, pieces), centre(geometry, b, pieces)], reach, out);
             let points: usize = out[from..].iter().map(|t| t.count as usize).sum();
@@ -284,7 +302,6 @@ impl Finder {
             count.touching += usize::from(points > 0);
             count.many += usize::from(points > PER_PLANE);
         }
-        tube::QUICK.with(|q| q.set(false));
         let tick = self.tick;
         self.seen.retain(|_, s| s.tick == tick);
         self.last = all;
@@ -293,6 +310,9 @@ impl Finder {
         self.count = count;
         self.thin = thin;
         tally_tick();
+        if self.tick % 10 == 0 && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_CHECK") {
+            check(geometry, poses, whole_links, out);
+        }
     }
 }
 
@@ -302,8 +322,8 @@ pub(crate) fn busy() -> f64 {
     struct Time { s: i64, ns: i64 }
     extern "C" { fn clock_gettime(clock: i32, time: *mut Time) -> i32; }
     let mut t = Time { s: 0, ns: 0 };
-    // SAFETY: the call fills the struct it is given; 3 is CLOCK_THREAD_CPUTIME_ID on Linux.
-    unsafe { clock_gettime(3, &mut t) };
+    // SAFETY: the call fills the struct it is given; on Linux 3 is CLOCK_THREAD_CPUTIME_ID and 1 is CLOCK_MONOTONIC.
+    unsafe { clock_gettime(if crate::env_flag!("LEGOPHYS_DIAG_WALL") { 1 } else { 3 }, &mut t) };
     t.s as f64 + t.ns as f64 * 1e-9
 }
 
@@ -420,9 +440,13 @@ impl Seen {
                 let (middle, radius) = if y.radius <= x.radius { (y.centre, y.radius) } else { (back * x.centre, x.radius) };
                 let middle = middle.cast::<f64>();
                 let kept = old.iter().position(|l| l.key == (i, j)).map(|k| old.swap_remove(k)).filter(|l| {
-                    let turned = 2. * (l.at.rotation.inverse() * relative.rotation).imag().norm();
-                    let moved = (relative * middle - l.at * middle).norm() + turned * f64::from(radius);
-                    if l.points.is_empty() { moved + reach <= l.reach + bound } else { moved <= bound && reach <= l.reach + bound }
+                    let turned = 2. * (l.at.rotation.inverse() * relative.rotation).imag().norm() * f64::from(radius);
+                    let step = relative * middle - l.at * middle;
+                    let Some(k) = l.points.first() else { return step.norm() + turned + reach <= l.reach + bound };
+                    // Sliding along the contact keeps corners and faces the same: the points stay good for longer than
+                    // while the two turn or part.
+                    let across = k.normal.dot(&step).abs() + turned;
+                    across <= bound && (step - k.normal * k.normal.dot(&step)).norm() + turned <= slide() && reach <= l.reach + bound
                 });
                 if let Some(l) = kept {
                     self.leaves.push(l);
@@ -570,6 +594,68 @@ fn choose(mut found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next
 }
 
 /// LEGOPHYS_DIAG_FAST_CONTACTS=bound: run the finder beside the usual engine, change nothing, and print what it takes.
+/// How far (mm) two sub-shapes may slide along their contact before they are searched again.
+fn slide() -> f64 {
+    static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_SLIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3))
+}
+
+/// On how many threads pairs are searched; the contacts are the same for any number.
+fn threads() -> usize {
+    static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1))
+}
+
+/// Report only (LEGOPHYS_DIAG_CONTACT_CHECK): every tenth tick each near pair is searched as the usual engine does, from
+/// scratch, and printed next to what the finder says: both deepest gaps, and for the worst touching point of the usual
+/// engine how far its direction is from any that was found.
+fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[Touch]) {
+    const NEAR: f32 = 0.3;
+    let pieces = poses.len();
+    let all: Vec<Isometry3<f64>> = poses.iter().chain(links.poses).copied().collect();
+    let shape = |i: usize| if i < pieces { geometry.shape(i) } else { &links.shapes[i - pieces] };
+    let boxes: Vec<Aabb> = all.iter().enumerate().map(|(i, p)| shape(i).compute_aabb(&p.cast()).loosened(0.5 * NEAR)).collect();
+    for a in 0..pieces {
+        for b in a + 1..all.len() {
+            if !boxes[a].intersects(&boxes[b]) {
+                continue;
+            }
+            let relative = all[a].inv_mul(&all[b]);
+            let rel: Isometry3<f32> = relative.cast();
+            let (first, second) = (if a == 0 { geometry.table_for(&boxes[b]) } else { geometry.shape(a) }, shape(b));
+            let (na, nb) = (geometry.annuli(a), if b < pieces { geometry.annuli(b) } else { &crate::collision::SOLID });
+            let mut pair = Pair::default();
+            if b < pieces {
+                pair.update_with(first, second, &relative, &rel, a == 0 && !geometry.parts.is_empty(), geometry.prepared(b), NEAR, true, true);
+                crate::face_normal::correct(first.as_ref(), second.as_ref(), &rel, NEAR, &mut pair.manifolds, &[],
+                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some() || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty());
+            } else {
+                crate::guarded::manifolds(&crate::hull_support::Dispatcher, &rel, first.as_ref(), second.as_ref(), NEAR, &mut pair.manifolds, &mut pair.workspace);
+                drop_gjk_duplicates(&mut pair.manifolds);
+            }
+            if !pair.static_face_rows {
+                if b >= pieces || tube::invalid_axis(first, second, &rel, &pair.manifolds) {
+                    refresh_deep_pair(first, second, &rel, &mut pair.manifolds, &mut pair.workspace);
+                    tube::repair_invalid(first, second, &rel, &mut pair.manifolds);
+                }
+                tube::refine(first, second, na, nb, &rel, NEAR, &mut pair.manifolds);
+            }
+            let theirs: Vec<(f64, V)> = pair.manifolds.iter().flat_map(|m| {
+                let normal = all[a].rotation * (m.subshape_pos1.unwrap_or_default().rotation * m.local_n1).cast::<f64>();
+                m.points.iter().map(move |p| (f64::from(p.dist), normal))
+            }).collect();
+            let ours: Vec<(f64, V)> = out.iter().filter(|t| t.pair == [a as u32, b as u32]).flat_map(|t| t.points[..t.count as usize].iter().map(|p| (p.gap, t.normal))).collect();
+            let deepest = |x: &[(f64, V)]| x.iter().map(|x| x.0).fold(9., f64::min);
+            let (old, new) = (deepest(&theirs), deepest(&ours));
+            let off = theirs.iter().filter(|x| x.0 < 0.02).map(|x| ours.iter().map(|y| y.1.dot(&x.1).clamp(-1., 1.).acos().to_degrees()).fold(180., f64::min)).fold(0., f64::max);
+            if old < 0.1 || new < 0.1 {
+                eprintln!("CHECK {a} {b} {} {old:.4} {new:.4} {off:.1} {} {}", if b >= pieces { "arm" } else if a == 0 { "table" } else { "pieces" }, theirs.len(), ours.len());
+            }
+        }
+    }
+}
+
+/// Report only (LEGOPHYS_DIAG_FAST_CONTACTS=bound): what the finder would take and find beside the usual step.
 pub(crate) fn shadow(geometry: &Geometry, poses: &[Isometry3<f64>], robot: &arm::coupled::Robot) {
     static BOUND: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     let Some(bound) = *BOUND.get_or_init(|| std::env::var("LEGOPHYS_DIAG_FAST_CONTACTS").ok().and_then(|s| s.parse().ok())) else { return };
