@@ -22,6 +22,8 @@ const PLANE: f64 = 0.98;
 const SAME: f64 = 0.5;
 /// How far (mm) a cylinder may roll before its side is searched again. Rolling resistance has a lever of 0.01 mm only.
 const ROLLED: f64 = 0.001;
+/// What closes in on the table by more than this in a tick (mm; 250 mm/s) hands over every point within reach, not only four.
+const QUICKLY: f64 = 0.5;
 const PER_PLANE: usize = 4;
 const PER_PAIR: usize = 8;
 
@@ -386,6 +388,9 @@ impl Finder {
             }
             let from = out.len();
             seen.measure(&all, (a, b), [centre(geometry, a, pieces), centre(geometry, b, pieces)], reach, out);
+            if a == 0 && (way(b) > 0. || reach > MARGIN + QUICKLY) {
+                seen.measure_rest(&all, (a, b), [centre(geometry, a, pieces), centre(geometry, b, pieces)], reach, out);
+            }
             let points: usize = out[from..].iter().map(|t| t.count as usize).sum();
             count.points += points;
             count.touching += usize::from(points > 0);
@@ -496,6 +501,27 @@ impl Seen {
             let middle = x + (y - x) * 0.5;
             touch.points[touch.count as usize] = Spot { arms: [middle - pa * centres[0], middle - pb * centres[1]], gap, id: k.id };
             touch.count += 1;
+        }
+    }
+
+    /// After `measure`: all the other points that were found too, each on its own. A piece that spins at 100 rad/s after an impact
+    /// strikes with a corner that is none of the four chosen ones, and was then found over 1 mm deep.
+    fn measure_rest(&mut self, all: &[Isometry3<f64>], (a, b): (usize, usize), centres: [Point3<f64>; 2], reach: f64, out: &mut Vec<Touch>) {
+        let (pa, pb) = (&all[a], &all[b]);
+        let mut given: Vec<Point3<f64>> = self.points.iter().map(|k| k.on[0]).collect();
+        for k in self.leaves.iter().flat_map(|l| &l.points) {
+            let (x, y) = (pa * k.on[0], pb * k.on[1]);
+            let normal = pa.rotation * k.normal;
+            let gap = normal.dot(&(y - x));
+            if gap > reach || given.iter().any(|g| (g - k.on[0]).norm_squared() < 0.01) {
+                continue;
+            }
+            given.push(k.on[0]);
+            let middle = x + (y - x) * 0.5;
+            let mut touch = Touch { pair: [a as u32, b as u32], normal, friction: k.friction, count: 1, points: [Spot::default(); PER_PLANE] };
+            touch.points[0] = Spot { arms: [middle - pa * centres[0], middle - pb * centres[1]], gap, id: self.next };
+            self.next += 1;
+            out.push(touch);
         }
     }
 
@@ -774,6 +800,22 @@ fn near_first() -> f64 {
 #[cfg(test)]
 mod choice_tests {
     use super::*;
+
+    #[test]
+    fn a_spinning_piece_hands_over_every_corner_that_can_strike() {
+        // A plate with many corners just above the table: at rest four of them, spinning fast all.
+        let corners: Vec<_> = (0..24).flat_map(|i| { let a = i as f32 * std::f32::consts::TAU / 24.; [Point3::new(30. * a.cos(), 30. * a.sin(), 1.), Point3::new(30. * a.cos(), 30. * a.sin(), -1.)] }).collect();
+        let (table, shape) = (SharedShape::cuboid(500., 500., 10.), SharedShape::convex_hull(&corners).unwrap());
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let links = Links { shapes: &[], poses: &[], friction: [0.; 6] };
+        let at = |tilt: f64| [Isometry3::identity(), Isometry3::new(Vector3::new(0., 0., 11.1), Vector3::x() * tilt)];
+        let (mut finder, mut out) = (Finder::new(0.1), Vec::new());
+        let ids = |out: &[Touch]| { let mut x: Vec<u32> = out.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|p| p.id)).collect(); let n = x.len(); x.sort(); x.dedup(); assert_eq!(x.len(), n); n };
+        for _ in 0..2 { finder.find(&geometry, &at(0.), &links, None, &mut out); }
+        assert_eq!(ids(&out), 4);
+        finder.find(&geometry, &at(0.05), &links, None, &mut out);
+        assert_eq!(ids(&out), 24);
+    }
 
     #[test]
     fn what_lies_over_the_table_has_the_gap_it_has() {
