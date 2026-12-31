@@ -10,7 +10,7 @@ from so101 import grasp_continuation as grasping
 from so101.demo_recorder import CLOSED, DT
 
 AHEAD, START_S, STOP_S, CLOSES_S, LEAD_S, LEAD = .12, .10, .20, .80, .20, .03  # AHEAD: of the way's end that ``close_along`` plays itself.
-OTHERS = .003  # Metres that another piece may move before the jaws close: the audit's rule "moves another".
+PUSHES = .003  # Metres that any piece may move before the jaws close: the audit's rules "moves another" and "early".
 NEAR, GAIN = (.002, np.radians(3.)), .02  # Metres and radians from the grasp at which the jaws begin; share of the arm's error added to its order every tick.
 
 
@@ -97,14 +97,16 @@ class Flow:
 
 
 class KeepsOthers(Flow):
-    """Gives a grasp up as soon as the audit's rule "moves another" is broken (next_set_audit.py), so that the next one is tried instead of finishing a motion that is refused afterwards."""
+    """Gives a grasp up as soon as the audit's rule "moves another", or "early" for a pushed told piece, is broken (next_set_audit.py), so that the next one is tried instead of finishing a motion that is refused afterwards."""
 
     def before_closing(self):
         demo = self.demo
         before, now = np.asarray(self.recorder.observations[self.seen - 1][4], float), np.asarray(demo.world.poses(), float)
-        moved = np.delete(np.linalg.norm(now[:, :3] - before[:, :3], axis=1), demo.target)
-        if moved.max(initial=0.) > OTHERS:
+        moved = np.linalg.norm(now[:, :3] - before[:, :3], axis=1)
+        if np.delete(moved, demo.target).max(initial=0.) > PUSHES:
             raise grasping.demo_recorder.Failed('moves another piece on its way')
+        if moved[demo.target] > PUSHES:
+            raise grasping.demo_recorder.Failed('pushes the piece on its way')
 
 
 class Flowing(Flow, grasping.Sinking):
