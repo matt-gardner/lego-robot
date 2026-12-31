@@ -126,3 +126,55 @@ def test_a_shoving_arm_reaches_deeper_into_neighbours_and_leaves_the_first_as_it
     assert arm.hits(q, inside(0), touch=True)
     assert not arm.shoving(.01).hits(q, inside(0), touch=True)
     assert arm.touch == planner.TOUCH and arm.hits(q, inside(0), touch=True)
+
+
+def test_quick_checks_of_arm_and_hand_answer_as_asking_every_point(table):
+    from scipy.spatial import cKDTree
+    from so101 import arm_planner as planner
+    from so101 import grasp_continuation as grasping
+
+    def plain(arm, links, moving, tree, touch):
+        for link, kind, position, turn, shapes, _ in arm.shapes:
+            if link in moving:
+                (origin, base), soft = links[link], touch and link in planner.FINGERS
+                size, margin = shapes[soft], -arm.touch if soft else planner.MARGIN
+                local = (tree.data - origin - base @ position) @ (base @ turn)
+                if kind == 'mesh':
+                    inside = size.find_simplex(local) >= 0
+                elif kind == 'box':
+                    inside = (np.abs(local) <= size + margin).all(1)
+                else:
+                    local[:, 2] -= np.clip(local[:, 2], -size[1], size[1])
+                    inside = np.linalg.norm(local, axis=1) <= size[0] + margin
+                if inside.any():
+                    return True
+        return False
+    scene, rng = planner.Scene(table.parts, np.asarray(table.demo.world.poses(), float), []), np.random.default_rng(3)
+    obstacles, found = grasping.Obstacles(scene, 5), []
+    for arm in (table.arm, table.arm.shoving(.008)):
+        for _ in range(60):
+            q = table.home + rng.normal(0, .35, 6)
+            q[5] = rng.uniform(planner.CLOSED, arm.opened)
+            links = [(np.asarray(pose[:3]), planner.rotation(pose[3:])) for pose in np.asarray(arm.world.arm_fk(q.tolist()), float)]
+            middle, spot = arm.site(q), scene.centre(int(rng.integers(len(table.parts)))) + rng.normal(0, .02, 3)
+            near = cKDTree(obstacles.others.data - spot + middle[:3])  # The pile, moved to the hand.
+            for touch in (False, True):
+                want = plain(arm, links, range(6), near, touch), plain(arm, links, planner.FINGERS, near, touch)
+                hand = lambda: arm.hand_hits(middle[:3], planner.rotation(middle[3:]), float(q[5]), near, touch)
+                assert (arm.hits(q, near, touch), hand()) == want and hand() == want[1]  # The second time it is remembered.
+                found.append(want[1])
+    assert .1 < np.mean(found) < .9
+
+
+def test_whether_a_carried_piece_meets_another_is_told_by_the_nearest_point(table):
+    from types import SimpleNamespace
+    from scipy.spatial import cKDTree
+    from so101 import command_continuation as going
+
+    rng = np.random.default_rng(4)
+    others, answers = cKDTree(rng.uniform(0, .05, (3000, 3))), []
+    for _ in range(200):
+        points = rng.uniform(0, .05, (4, 3))
+        answers.append(going.Place.meets(SimpleNamespace(others=others), points))
+        assert answers[-1] == (others.query(points)[0].min() < going.PIECE_ROOM)
+    assert {True, False} == set(answers)

@@ -348,6 +348,10 @@ class Place(Going):
         report = super().run(kind, skip, plan, height)
         return report if report.get('no_plan') else self.judged(report)
 
+    def meets(self, points):
+        """Whether another piece is nearer to one of ``points`` than a carried piece may come. How far away others are is not asked: that is most of the work."""
+        return bool(np.isfinite(self.others.query(points, distance_upper_bound=PIECE_ROOM)[0]).any())
+
     def carries(self):
         """Ways to bring the held piece over the goal, lowest first, as ``(rise, way, down, heading)``. Raises ``NoPlan``."""
         arm, demo, recorder = self.arm, self.demo, self.recorder
@@ -391,13 +395,13 @@ class Place(Going):
                 way[:, 5] = CLOSED
                 way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
                 shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
-                if any(arm.hits(q, self.others, touch=True) or self.others.query(held(q))[0].min() < PIECE_ROOM for q in shown):
+                if any(arm.hits(q, self.others, touch=True) or self.meets(held(q)) for q in shown):
                     why = 'a piece is in the way'
                 elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
                     why, jammed = 'hand would jam against the arm', True
                 elif not arm.camera_clear([*shown, *down[-1:]], self.others):
                     why = 'camera would pass through a piece'
-                elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.others.query(held(down[-1]))[0].min() < PIECE_ROOM):
+                elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.meets(held(down[-1]))):
                     why = 'no room at the goal'
                 else:
                     some.append((rise, way, down, turned))
@@ -445,7 +449,7 @@ class Place(Going):
         shown = way[np.unique(np.linspace(0, len(way) - 1, 25).astype(int))]
         sites = [arm.site(q) for q in shown]
         pieces = [in_hand @ rotation(there[3:]).T + there[:3] for there in sites]
-        if any(arm.hits(q, self.others, touch=True) for q in shown) or min(self.others.query(piece)[0].min() for piece in pieces) < PIECE_ROOM:
+        if any(arm.hits(q, self.others, touch=True) for q in shown) or any(self.meets(piece) for piece in pieces):
             return 'a piece is in the slanted way'
         return None if arm.camera_clear([*shown], self.others) else 'camera would pass through a piece'
 

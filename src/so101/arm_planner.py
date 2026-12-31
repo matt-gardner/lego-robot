@@ -7,6 +7,7 @@ simulated pile. ``plan`` returns joint waypoints for one command or raises
 import copy
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -24,6 +25,7 @@ REACH = (0.15, 0.26)
 AZIMUTH = math.radians(75)
 MARGIN = 0.001  # Added to every arm shape in clearance tests.
 FINGERS = (4, 5)  # Gripper body with the fixed jaw, and the hinged jaw.
+KNOWN = 200_000  # Answers about the hand that an arm remembers, some 60 MB.
 TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reaching in.
 FULL_LEAD = 0.04  # Jaw angle over which the full-size finger touches a piece before the one shrunk by TOUCH; 3 mm.
 PITCHES = tuple(math.radians(d) for d in (0, -15, 15, -30, 30, -45, -60))
@@ -212,6 +214,33 @@ class Camera:
         return deepest
 
 
+@lru_cache(maxsize=8)
+def thinned(tree, step=24, least=5000):
+    """A tree of every ``step``-th point of a large ``tree``, made once; None for a small one."""
+    return cKDTree(np.asarray(tree.data)[::step]) if tree.n >= least else None
+
+
+def ball_of(hull):
+    """Middle and radius of a ball that holds a ``Delaunay`` hull, made once."""
+    if not hasattr(hull, 'ball'):
+        middle = (hull.points.min(0) + hull.points.max(0)) / 2
+        hull.ball = middle, float(np.linalg.norm(hull.points - middle, axis=1).max()) + 1e-4
+    return hull.ball
+
+
+def box_of(hull):
+    """Lowest and highest corner of a box that holds a ``Delaunay`` hull, made once. Whether a point is in the box is far quicker to tell than whether it is in the hull."""
+    if not hasattr(hull, 'box'):
+        hull.box = hull.points.min(0) - 1e-6, hull.points.max(0) + 1e-6
+    return hull.box
+
+
+@lru_cache(maxsize=32)
+def contents(tree):
+    """What tells a tree from others with other points. The planner makes the same trees anew for each of its tries."""
+    return hashlib.sha256(np.ascontiguousarray(tree.data).tobytes()).digest()
+
+
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
     touch, slope, shover = TOUCH, MAX_SIDE_SLOPE, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
@@ -228,6 +257,7 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+        self.known = {}  # Answers of ``hand_hits``, shared with the ``shoving`` arms made from this one.
         boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
@@ -314,7 +344,16 @@ class Arm:
             back = rotation(pose[3:]).T
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
-        return self._hits(links, FINGERS, tree, touch)
+        # Remembered for each finger: only one of them moves with the jaw, and the next try of a command asks the same again.
+        return any(self._known(link, links, tree, touch) for link in FINGERS)
+
+    def _known(self, link, links, tree, touch):
+        key = self.touch, link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()
+        if key not in self.known:
+            if len(self.known) >= KNOWN:
+                self.known.clear()
+            self.known[key] = self._hits(links, (link,), tree, touch)
+        return self.known[key]
 
     def contact(self, site, turn, piece):
         """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
@@ -351,21 +390,32 @@ class Arm:
         return other
 
     def _hits(self, links, moving, tree, touch):
+        """A thinned tree answers first: a point inside it is one of the whole tree as well. Only if it has none is every point asked."""
+        few = thinned(tree)
+        return few is not None and self._hits_all(links, moving, few, touch) or self._hits_all(links, moving, tree, touch)
+
+    def _hits_all(self, links, moving, tree, touch):
         for link, kind, position, turn, shapes, radius in self.shapes:
             if link not in moving:
                 continue
             frame = links[link]
             origin, base = frame if isinstance(links, dict) else (np.asarray(frame[:3]), rotation(frame[3:]))
             centre = origin + base @ position
-            near = tree.query_ball_point(centre, radius)
-            if not near:
-                continue
             soft = touch and link in FINGERS
             data, margin = shapes[soft], -self.touch if soft else MARGIN
+            if kind == 'mesh':
+                middle, reach = ball_of(data)  # Much smaller than the ball round the shape's own origin.
+                near = tree.query_ball_point(centre + base @ (turn @ middle), reach)
+            else:
+                near = tree.query_ball_point(centre, radius)
+            if not near:
+                continue
             local = (tree.data[near] - centre) @ (base @ turn)
             if kind == 'box':
                 inside = (np.abs(local) <= data + margin).all(1)
             elif kind == 'mesh':
+                low, high = box_of(data)
+                local = local[((local >= low) & (local <= high)).all(1)]
                 inside = data.find_simplex(local) >= 0
             else:
                 local[:, 2] -= np.clip(local[:, 2], -data[1], data[1])
