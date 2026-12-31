@@ -1613,10 +1613,10 @@ def main():
             if unknown := set(asked) - {line['attempt'] for line in lines}:
                 parser.error(f'--at names attempts that are not there: {sorted(unknown)}')
             jobs = [job for job in jobs if job[1].rsplit('/', 1)[1] in asked]
-        if args.near_goal or args.after_pick:
+        if (args.near_goal or args.after_pick) and not args.at:  # With ``--at`` the file says which, also of those that succeeded.
             failed = {f"{args.attempts}/{line['attempt']}" for line in lines if line['command'] == 'place' and not line['success']}
             jobs = [job for job in jobs if job[1] in failed]
-        if args.before_push:
+        if args.before_push and not args.at:
             failed = {f"{args.attempts}/{line['attempt']}" for line in lines if not line['success']}
             jobs = [job for job in jobs if job[1] in failed]
     elif args.starts:
