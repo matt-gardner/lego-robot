@@ -26,6 +26,10 @@ const ROLLED: f64 = 0.001;
 const QUICKLY: f64 = 0.5;
 const PER_PLANE: usize = 4;
 const PER_PAIR: usize = 8;
+/// Points no more than this (mm) further away than the deepest touch or are about to. Where few of those chosen do, others are
+/// added that widen the touching area by at least `WIDER` (mm).
+const LEVEL: f64 = 0.03;
+const WIDER: f64 = 1.;
 
 #[cfg(feature = "python")]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -811,6 +815,40 @@ fn choose(near_first: f64, found: Vec<Known>, relative: &Isometry3<f64>, kept: &
             }
         }
         plane += 1;
+        // The wide ones may all hang in the air, and the piece stand on corners close together. Handing over only the deepest
+        // of those makes the support jump from one to the next as the piece tips. So where fewer than three touch, up to four
+        // do with those that widen what touches; the added ones are a plane of their own.
+        let touching = |k: &Known| k.normal.dot(&(relative * k.on[1] - k.on[0])) <= deepest + LEVEL;
+        let mut stands = out[from..].iter().filter(|k| touching(k)).count();
+        if stands >= 3 {
+            continue;
+        }
+        here.retain(|(g, _)| *g <= deepest + LEVEL);
+        let across = if lead.x.abs() < 0.6 { Vector3::x() } else { Vector3::y() }.cross(&lead).normalize();
+        let along = lead.cross(&across);
+        let sides: [Vector3<f64>; 16] = std::array::from_fn(|i| { let a = i as f64 * std::f64::consts::TAU / 16.; across * a.cos() + along * a.sin() });
+        let mut reached = sides.map(|s| out[from..].iter().filter(|k| touching(k)).map(|k| s.dot(&k.on[0].coords)).fold(f64::NEG_INFINITY, f64::max));
+        let extra = out.len();
+        while out.len() < PER_PAIR && stands < PER_PLANE {
+            let beyond = |k: &Known| sides.iter().zip(&reached).map(|(s, r)| s.dot(&k.on[0].coords) - r).fold(f64::NEG_INFINITY, f64::max) * if k.id != u32::MAX { 1.5 } else { 1. };
+            let Some((i, far)) = here.iter().map(|(_, k)| beyond(k)).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)) else { break };
+            if far < WIDER {
+                break;
+            }
+            let (g, mut k) = here.swap_remove(i);
+            for (s, r) in sides.iter().zip(&mut reached) {
+                *r = r.max(s.dot(&k.on[0].coords));
+            }
+            (k.plane, k.normal) = (plane, lead);
+            stands += 1;
+            k.on[1] = relative.inverse_transform_point(&(k.on[0] + lead * g));
+            if k.id == u32::MAX {
+                k.id = *next;
+                *next += 1;
+            }
+            out.push(k);
+        }
+        plane += u8::from(out.len() > extra);
     }
     out.sort_by_key(|k| (k.plane, k.id));
     out
@@ -827,6 +865,28 @@ fn near_first() -> f64 {
 #[cfg(test)]
 mod choice_tests {
     use super::*;
+
+    /// A plate whose far end stands on one of three corners close together, as met in a settled pile, and hangs elsewhere.
+    #[test]
+    fn corners_close_together_that_may_all_carry_are_handed_over() {
+        let known = |x: f64, y: f64, gap: f64| Known { on: [Point3::new(x, y, 0.), Point3::new(x, y, gap)], normal: Vector3::z(), friction: 1., plane: 0, id: u32::MAX };
+        let at = Isometry3::identity();
+        let has = |out: &[Known], x: f64, y: f64| out.iter().any(|k| (k.on[0] - Point3::new(x, y, 0.)).norm() < 1e-9);
+        let end = |a: f64, b: f64, c: f64| vec![known(32., -7.44, a), known(32., -5.27, b), known(29.23, -9.6, c), known(28.5, 0., 0.09), known(-3.01, -9.6, 0.21), known(15.68, 0., 0.15), known(-8.8, -9.6, 0.29)];
+        let mut next = 0;
+        let first = choose(f64::NEG_INFINITY, end(-0.015, -0.006, -0.004), &at, &[], &mut next);
+        let then = choose(f64::NEG_INFINITY, end(-0.006, -0.011, 0.002), &at, &first, &mut next);
+        for out in [&first, &then] {
+            assert!(has(out, 32., -7.44) && has(out, 32., -5.27) && has(out, 29.23, -9.6), "{:?}", out.iter().map(|k| k.on[0]).collect::<Vec<_>>());
+            assert!(out.len() <= PER_PAIR && out.iter().filter(|k| k.plane == 0).count() == PER_PLANE);
+        }
+        // The same corners keep their names, so what they carried goes on.
+        let id = |out: &[Known]| out.iter().find(|k| (k.on[0].x, k.on[0].y) == (32., -5.27)).unwrap().id;
+        assert_eq!(id(&first), id(&then));
+        // A face that lies flat has all it needs in its four corners.
+        let flat = (0..25).map(|i| known(f64::from(i % 5) * 4., f64::from(i / 5) * 4., 0.)).collect();
+        assert_eq!(choose(f64::NEG_INFINITY, flat, &at, &[], &mut next).len(), PER_PLANE);
+    }
 
     #[test]
     fn a_spinning_piece_hands_over_every_corner_that_can_strike() {
