@@ -182,11 +182,11 @@ def answers(arm, moment, slot, hand, place, most, out=False):
 class Repeated(PolicyTrial):
     """The run from its first tick, moved by its own orders."""
 
-    def __init__(self, arm, pile, play, motion):
+    def __init__(self, arm, pile, play, motion, exact=True):
         ended = play['ended']
         self.own_build, self.command, self.goal = True, ended['command'], None if ended['goal'] is None else np.asarray(ended['goal'], float)
         scene = planner.Scene(pile.part_bytes, motion['body_poses_xyz_wxyz'][0].astype(float), [])
-        self.start(Demonstration(elsewhere.posed(arm, motion['tick_joint_positions_rad'][0]), scene, ended['command'], ended['target'], {} if self.goal is None else dict(goal=self.goal), saved=True), np.asarray(arm.world.arm_limits(), float))
+        self.start(Demonstration(elsewhere.posed(arm, motion['tick_joint_positions_rad'][0]), scene, ended['command'], ended['target'], {} if self.goal is None else dict(goal=self.goal), saved=exact), np.asarray(arm.world.arm_limits(), float))
         self.demo.arm, self.motion, self.off, self.moved = arm, motion, 0., 0.
         self.began = False
 
@@ -209,6 +209,7 @@ def main():
     parser.add_argument('out')
     parser.add_argument('--at', type=float, nargs='*', default=[])
     parser.add_argument('--tries', type=int, default=6)
+    parser.add_argument('--rough', action='store_true', help='the start may differ in the last bit; looking for the exact one takes forever in a run whose pieces were moved by the page')
     parser.add_argument('--out-of', type=lambda word: word == 'yes', help='yes or no; by itself: whether the hand touches another piece than the told one')
     args = parser.parse_args()
     arm, play = new_starts.begin(args.data), json.loads((args.play / 'play.json').read_text())
@@ -218,7 +219,7 @@ def main():
         motion = {key: file[key] for key in file.files}
     motion['begins'] = round(motion['time_s'][play['first']] / DT)
     pile, target = load_pile(args.data / 'piles' / play['pile']), play['ended']['target']
-    trial, name = Repeated(arm, pile, play, motion), f"{play['pile']}-play-{play['play']}"
+    trial, name = Repeated(arm, pile, play, motion, not args.rough), f"{play['pile']}-play-{play['play']}"
     if args.out == 'check':
         for second in range(0, int(motion['time_s'][-1]) + 1):
             k = int(np.searchsorted(motion['time_s'], second))
