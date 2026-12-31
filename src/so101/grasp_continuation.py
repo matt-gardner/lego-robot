@@ -30,7 +30,8 @@ from scipy.spatial import cKDTree
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101.arm_planner import CLOSED, FINGERS, TABLE_Z, rotation
-from so101.demo_recorder import DT
+from so101.correction_selection import spreads
+from so101.demo_recorder import DT, FPS
 
 LEVER = .05  # Metres. Turning the hand by an angle counts like moving it by the arc at this distance, 0.9 mm a degree.
 WIDE_COSTS = .005  # Metres. Wider pieces slip more easily, so an easy grasp may be this much farther away.
@@ -46,6 +47,7 @@ LEAST_S, OPEN_S = .2, 1.  # For one leg of the way, and for each radian that the
 PEAK = 1.875 * 1.9 / 2.5, 1.875 * .05 / 1.5  # Radians and metres a second: the most that recordings reach on their way from home and on their way down.
 QUICK, QUICK_SETTLE_S = (.15, .2), (.1, .2)  # Seconds to speed up and to brake on a quick way; and to wait and to take out the remaining error after it.
 EARLY = .3, .35  # The same two for hands that are still moving: gentler, as they also have to leave their old course.
+GENTLE, MOST_LONGER = 4.5, 2.  # Of the spreads in ``correction_selection``, whose limit is 6: the rest is for an order that is ahead of the hand.
 TURNS = .1  # Radians a second of an arm joint's order, from which a hand is under way even if it stays in place.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
@@ -294,6 +296,17 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
 
 
 def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
+    """``quickest_way``, but taking just as much longer as its targets need to stay within ``GENTLE`` usual changes, up to ``MOST_LONGER`` times."""
+    way = quickest_way(arm, points, speed, seconds, least, peak, ramps)
+    first, shown = len(way) * DT, (np.arange(1, 51) / FPS / DT).round().astype(int) - 1
+    for longer in np.arange(1.1, MOST_LONGER + .01, .1):
+        if spreads(way[np.minimum(shown, len(way) - 1)], points[0]) <= GENTLE:
+            break
+        way = quickest_way(arm, points, speed, seconds, first * longer, peak, ramps)
+    return way
+
+
+def quickest_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
     """``smooth_way``'s path through ``points``, travelled so that a hand that stands gets going at once: it speeds up within
     ``ramps[0]`` s, goes on at the greatest speed that recordings have on their way down (or turn at), and brakes over ``ramps[1]`` s.
 
