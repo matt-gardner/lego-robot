@@ -212,6 +212,27 @@ class Camera:
         return deepest
 
 
+@lru_cache(maxsize=8)
+def thinned(tree, step=24, least=5000):
+    """A tree of every ``step``-th point of a large ``tree``, made once; None for a small one."""
+    return cKDTree(np.asarray(tree.data)[::step]) if tree.n >= least else None
+
+
+def ball_of(hull):
+    """Middle and radius of a ball that holds a ``Delaunay`` hull, made once."""
+    if not hasattr(hull, 'ball'):
+        middle = (hull.points.min(0) + hull.points.max(0)) / 2
+        hull.ball = middle, float(np.linalg.norm(hull.points - middle, axis=1).max()) + 1e-4
+    return hull.ball
+
+
+def box_of(hull):
+    """Lowest and highest corner of a box that holds a ``Delaunay`` hull, made once. Whether a point is in the box is far quicker to tell than whether it is in the hull."""
+    if not hasattr(hull, 'box'):
+        hull.box = hull.points.min(0) - 1e-6, hull.points.max(0) + 1e-6
+    return hull.box
+
+
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
 
@@ -336,22 +357,33 @@ class Arm:
         return -lowest
 
     def _hits(self, links, moving, tree, touch):
+        """A thinned tree answers first: a point inside it is one of the whole tree as well. Only if it has none is every point asked."""
+        few = thinned(tree)
+        return few is not None and self._hits_all(links, moving, few, touch) or self._hits_all(links, moving, tree, touch)
+
+    def _hits_all(self, links, moving, tree, touch):
         for link, kind, position, turn, shapes, radius in self.shapes:
             if link not in moving:
                 continue
             frame = links[link]
             origin, base = frame if isinstance(links, dict) else (np.asarray(frame[:3]), rotation(frame[3:]))
             centre = origin + base @ position
-            near = tree.query_ball_point(centre, radius)
-            if not near:
-                continue
             soft = touch and link in FINGERS
             data, margin = shapes[soft], -TOUCH if soft else MARGIN
+            if kind == 'mesh':
+                middle, reach = ball_of(data)  # Much smaller than the ball round the shape's own origin.
+                near = tree.query_ball_point(centre + base @ (turn @ middle), reach)
+            else:
+                near = tree.query_ball_point(centre, radius)
+            if not near:
+                continue
             local = (tree.data[near] - centre) @ (base @ turn)
             if kind == 'box':
                 inside = (np.abs(local) <= data + margin).all(1)
             elif kind == 'mesh':
-                inside = data.find_simplex(local) >= 0
+                low, high = box_of(data)
+                local = local[((local >= low) & (local <= high)).all(1)]
+                inside = data.find_simplex(local) >= 0 if len(local) else np.zeros(0, bool)
             else:
                 local[:, 2] -= np.clip(local[:, 2], -data[1], data[1])
                 inside = np.linalg.norm(local, axis=1) <= data[0] + margin
