@@ -234,7 +234,7 @@ def one_number(job):
         if args.command == 'place':
             arm.slanted = True
             row['goal_radius_m'] = goal_radius = drawn_radius(rng, args.far)
-        thin = args.far and rng.random() < THIN_SHARE
+        thin = args.far and (args.only or rng.random() < THIN_SHARE)
         row.update(pile=name, pieces=len(pile.poses), start=kind, radius_m=radius)
         for _ in range(PLACES):
             if time.process_time() - began > SEARCH_S:
@@ -353,14 +353,16 @@ def main():
     parser.add_argument('--count', type=int, default=1200)
     parser.add_argument('--numbers', type=int, nargs='*', help='only these')
     parser.add_argument('--far', action='store_true', help='nearly half of the pieces and goals 30 to 36 cm away, and more thin pieces that stand upright')
+    parser.add_argument('--only', type=Path, help='with --far: only piles named in this file, and always a thin standing piece if one is free')
     parser.add_argument('--more-big-from', type=int, default=10 ** 6, help='from this number on three of four piles have 40 pieces or more')
     args = parser.parse_args()
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
     names, hashes = reserved_piles(args.data)
+    args.only = set(args.only.read_text().split()) if args.only else None
     banned = names | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
     small, big = [], []
     for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
-        if path.parent.name not in banned and not int(hashlib.sha256(path.parent.name.encode()).hexdigest(), 16) % 5 == 0 and ((args.data / 'trajectories' / path.parent.name).is_dir() or args.far and int(path.parent.name.split('_')[1]) > 5000):  # Only piles that training has already, or those built for it.
+        if path.parent.name not in banned and (not args.only or path.parent.name in args.only) and not int(hashlib.sha256(path.parent.name.encode()).hexdigest(), 16) % 5 == 0 and ((args.data / 'trajectories' / path.parent.name).is_dir() or args.far and int(path.parent.name.split('_')[1]) > 5000):  # Only piles that training has already, or those built for it.
             count = len(json.loads(path.read_text())['plan'])
             if count > 1 and load_pile(path).sha256 not in hashes:
                 (big if FEWEST_BIG <= count <= 170 else small).append(path.parent.name)
