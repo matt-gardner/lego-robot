@@ -49,6 +49,9 @@ def run(file, engine, label, settings):
     demo_recorder.engine = lambda *a, **k: legophys
     name, target, scene, p = pickle.loads(file.read_bytes())
     arm = planner.Arm(str(next((DATA / 'robot').glob('robot-6d84*.json'))))
+    if table := float(os.environ.get('TABLE', 0)):  # Half its width in m; the play page has 5, recordings 0.6.
+        for thing in arm.robot.doc['description']['fixed']:
+            if thing['kind'] == 'plane': thing['size'][:2] = [table, table]
     demo = demo_recorder.Demonstration(arm, scene, 'push', target, p)
     try: good, report = demo.run()
     except demo_recorder.Failed as error: good, report = False, dict(failure=str(error))
