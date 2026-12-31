@@ -20,6 +20,8 @@ pub struct Law {
     pub weight: f64,
     /// Seconds that overlap takes to fall by a factor of e, on top of the step.
     pub ease: f64,
+    /// Gap (mm) below which a load that is remembered yields as slowly.
+    pub hair: f64,
     pub step: f64,
     /// Share of the last load that is remembered.
     pub keep: f64,

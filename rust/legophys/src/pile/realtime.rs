@@ -11,6 +11,7 @@ struct Settings {
     /// Stiffness of a contact point, N/m.
     stiffness: f64,
     ease: f64,
+    hair: f64,
     keep: f64,
     /// Damping of the arm's contacts with pieces, N s/m, and of those with nothing light between: with the table and
     /// with itself.
@@ -35,6 +36,8 @@ struct Settings {
     inner: bool,
     /// The same with load and friction in one cone.
     cone: bool,
+    /// Pieces at rest that nothing comes near are left out.
+    sleep: bool,
     /// Its path, and steps in which the slip follows.
     cone_path: crate::inner::Path,
     follow: usize,
@@ -49,13 +52,14 @@ fn settings() -> &'static Settings {
     S.get_or_init(|| Settings {
         stiffness: setting("LEGOPHYS_SOFT_K", 3e4),
         ease: setting("LEGOPHYS_SOFT_EASE", 0.02),
+        hair: setting("LEGOPHYS_SOFT_HAIR", 0.01),
         sweeps: setting("LEGOPHYS_SOFT_SWEEPS", 0.) as usize,
         memory: setting("LEGOPHYS_SOFT_MEMORY", 0.) as usize,
         loads: setting("LEGOPHYS_SOFT_LOADS", 1.) as usize,
         damp: setting("LEGOPHYS_SOFT_DAMP", 300.),
         firm_damp: setting("LEGOPHYS_SOFT_FIRM_DAMP", 3000.),
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
-        steps: setting("LEGOPHYS_SOFT_STEPS", 16.) as usize,
+        steps: setting("LEGOPHYS_SOFT_STEPS", 12.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
         round: setting("LEGOPHYS_SOFT_ROUND", 0.),
         shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
@@ -65,6 +69,7 @@ fn settings() -> &'static Settings {
         trouble: setting("LEGOPHYS_SOFT_TROUBLE", 0.),
         inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
         cone: setting("LEGOPHYS_SOFT_CONE", 1.) > 0.,
+        sleep: setting("LEGOPHYS_SOFT_SLEEP", 1.) > 0.,
         cone_path: crate::inner::Path {
             begin: setting("LEGOPHYS_CONE_BEGIN", 10.),
             rub: setting("LEGOPHYS_CONE_SHARE", 0.5),
@@ -98,6 +103,61 @@ pub(crate) struct Memory {
     changed: f64,
     /// The pull of each joint's dry friction while it moves; 0: the joint is held.
     pull: [f64; 6],
+    rest: Vec<Rest>,
+}
+
+/// How long a piece has stayed near one place.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Rest {
+    ticks: u32,
+    place: Isometry3<f64>,
+}
+
+/// Ticks for which every piece of a group that touches must stay within DRIFT (mm) before the group sleeps.
+const CALM: u32 = 100;
+const DRIFT: f64 = 0.01;
+
+/// Which pieces sleep: those in groups that have long been still, and that neither the arm nor a moving piece is near.
+/// They keep their places and what their contacts carry, and take no part in the solve.
+fn asleep(rest: &mut Vec<Rest>, poses: &[Isometry3<f64>], bodies: &[Body], touches: &[Touch]) -> Vec<bool> {
+    let n = poses.len();
+    if rest.len() != n {
+        *rest = poses.iter().map(|&place| Rest { ticks: 0, place }).collect();
+    }
+    for ((r, now), body) in rest.iter_mut().zip(poses).zip(bodies) {
+        let turn = 2. * (r.place.rotation.inverse() * now.rotation).imag().norm();
+        // No piece reaches much farther than 50 mm from its middle.
+        let drift = (now.translation.vector - r.place.translation.vector).norm() + 50. * turn;
+        if drift > DRIFT || body.velocity.norm() + 50. * body.spin.norm() > 1. {
+            *r = Rest { ticks: 0, place: *now };
+        } else {
+            r.ticks = r.ticks.saturating_add(1);
+        }
+    }
+    let mut group: Vec<usize> = (0..n).collect();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    let fixed = |b: usize| b < n && bodies[b].inverse_mass == 0.;
+    for t in touches {
+        let [a, b] = t.pair.map(|b| b as usize);
+        if b < n && !fixed(a) && !fixed(b) {
+            let (a, b) = (root(&mut group, a), root(&mut group, b));
+            group[a.max(b)] = a.min(b);
+        }
+    }
+    let mut awake = vec![false; n];
+    for i in (0..n).filter(|&i| !fixed(i) && rest[i].ticks < CALM) {
+        awake[root(&mut group, i)] = true;
+    }
+    for t in touches.iter().filter(|t| t.pair[1] as usize >= n && !fixed(t.pair[0] as usize)) {
+        awake[root(&mut group, t.pair[0] as usize)] = true;
+    }
+    (0..n).map(|i| !fixed(i) && !awake[root(&mut group, i)]).collect()
 }
 
 impl Memory {
@@ -106,16 +166,16 @@ impl Memory {
     pub fn save(&self) -> Option<Saved> {
         let mut impulses: Vec<_> = self.impulses.iter().map(|(k, x)| (*k, *x)).collect();
         impulses.sort_unstable_by_key(|x| x.0);
-        self.finder.as_ref().map(|f| (f.save(), impulses, (self.changed, self.pull)))
+        self.finder.as_ref().map(|f| (f.save(), impulses, (self.changed, self.pull, self.rest.clone())))
     }
     #[cfg(feature = "python")]
-    pub fn load((finder, impulses, (changed, pull)): Saved) -> Self {
-        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed, pull }
+    pub fn load((finder, impulses, (changed, pull, rest)): Saved) -> Self {
+        Memory { finder: Some(fast_contacts::Finder::load(finder)), touches: Vec::new(), impulses: impulses.into_iter().collect(), changed, pull, rest }
     }
 }
 
 #[cfg(feature = "python")]
-pub(crate) type Saved = (fast_contacts::Saved, Vec<(([u32; 2], u32), V)>, (f64, [f64; 6]));
+pub(crate) type Saved = (fast_contacts::Saved, Vec<(([u32; 2], u32), V)>, (f64, [f64; 6], Vec<Rest>));
 
 /// Give what points that are gone have carried to the new points in about the same direction, or to all if none is new.
 fn inherit(spots: &mut [Spot], fresh: &[bool], gone: impl Iterator<Item = V>) {
@@ -165,7 +225,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let clock = busy();
     let t_now = t;
     let mut memory = rest::with_realtime(std::mem::take);
-    let Memory { finder, touches, impulses, changed, pull } = &mut memory;
+    let Memory { finder, touches, impulses, changed, pull, rest } = &mut memory;
     let frames = robot.frames();
     let links = fast_contacts::Links { shapes: robot.link_shapes(), poses: &frames, friction: std::array::from_fn(|i| robot.link_friction(i)) };
     static BOUND: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
@@ -177,13 +237,20 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
     finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, touches);
     let searched = busy();
+    let asleep = if o.sleep { asleep(rest, poses, bodies, touches) } else { vec![false; n] };
+    let idle = |t: &Touch| (t.pair[1] as usize) < n && t.pair.iter().any(|&b| asleep[b as usize]);
+    let still: Vec<Touch> = touches.iter().filter(|t| idle(t)).cloned().collect();
+    touches.retain(|t| !idle(t));
+    for b in (0..n).filter(|&b| asleep[b]) {
+        (bodies[b].velocity, bodies[b].spin) = (V::zeros(), V::zeros());
+    }
     let (before, _, _) = robot.direct();
     robot.prepare(t, dt, poses, bodies, geometry);
     let (free, inverse, _) = robot.direct();
     let armed = busy();
 
     let mut node = vec![FIXED; n];
-    let members: Vec<usize> = (1..n).filter(|&b| bodies[b].inverse_mass != 0.).collect();
+    let members: Vec<usize> = (1..n).filter(|&b| bodies[b].inverse_mass != 0. && !asleep[b]).collect();
     members.iter().enumerate().for_each(|(k, &b)| node[b] = k);
     let arm = members.len();
     let mut com: Vec<V> = (0..n).map(|b| (poses[b] * geometry.center(b)).coords).collect();
@@ -206,6 +273,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     // bodies in about the same direction: friction is bound by the last load, and a brick that slides fast gets new
     // points in every tick.
     let mut last: HashMap<[u32; 2], Vec<(u32, V)>> = HashMap::with_capacity(touches.len());
+    let carried: Vec<(([u32; 2], u32), V)> = still.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|s| (t.pair, s.id))).filter_map(|k| impulses.remove(&k).map(|x| (k, x))).collect();
     for ((pair, id), x) in impulses.drain() {
         last.entry(pair).or_default().push((id, x));
     }
@@ -272,7 +340,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         eprintln!("DEEP tick {} pair {:?} gap {:.2} id {} normal {:.2?} arms {:.1?} {:.1?} centres apart {apart:.1} speeds {:.0?}", (t_now / dt).round(), t.pair, deep.0, t.points[i].id, t.normal.as_slice(),
             t.points[i].arms[0].as_slice(), t.points[i].arms[1].as_slice(), t.pair.map(|b| if (b as usize) < n { bodies[b as usize].velocity.norm() } else { 0. }));
     }
-    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: o.follow, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, hair: o.hair, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: o.follow, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
     let start = u.clone();
     // The less the last tick changed, the nearer to its answer this one starts.
     let near = if o.calm > 0. { (*changed / o.calm).clamp(1e-3, 1.) } else { 1. };
@@ -340,12 +408,21 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
 
     impulses.clear();
+    impulses.extend(carried);
     impulses.extend(keys.into_iter().zip(&p.spots).map(|(id, s)| (id, V::from(if o.inner { s.kept } else { s.impulse }))));
     // For those who ask what pushed whom. The solver leaves a trace of load on every point that is near.
     let led = crate::impulse_ledger::active();
     if led {
         use crate::impulse_ledger::Endpoint;
         crate::impulse_ledger::gravity(bodies, gravity, dt);
+        for t in &still {
+            let [a, b] = t.pair.map(|b| b as usize);
+            let compound = |b: usize| geometry.shape(b).as_compound().is_some();
+            for s in &t.points[..t.count as usize] {
+                let Some(impulse) = impulses.get(&(t.pair, s.id)).filter(|x| x.norm() > TRACE) else { continue };
+                crate::impulse_ledger::pair("pile_realtime", "solver_final", Endpoint::body(a, None, compound(a)), Endpoint::body(b, None, compound(b)), com[a] + s.arms[0] + origin, s.arms, t.normal, s.gap, s.gap > 0.005, *impulse, V::zeros());
+            }
+        }
         for (t, c) in touches.iter().zip(&p.pairs) {
             let [a, b] = t.pair.map(|b| b as usize);
             for (s, x) in t.points[..t.count as usize].iter().zip(&p.spots[c.spots.clone()]).filter(|(_, x)| V::from(x.impulse).norm() > TRACE) {

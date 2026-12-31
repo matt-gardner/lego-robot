@@ -176,7 +176,10 @@ impl Problem {
             // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
             let firm = w + s.damp;
             let closing = if along > 0. { w } else { firm };
-            let push = law.keep * along.max(0.) - if s.gap > 0. { closing * s.gap / law.step } else { w * s.gap / (law.step + law.ease) };
+            // A load that is remembered yields to a hair's gap as slowly as it grows from overlap: at the full pace the
+            // load of a piece on few points jumps between them in every step, and it never comes to rest.
+            let pace = if s.gap > 0. && !(along > 0. && s.gap < law.hair) { law.step } else { law.step + law.ease };
+            let push = law.keep * along.max(0.) - if s.gap > 0. { closing } else { w } * s.gap / pace;
             let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
             let mut c = Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() };
             c.begin(w * speed);
