@@ -37,6 +37,9 @@ class View(planner.WristView):
 
     def __init__(self, arm, scene, target):
         super().__init__(arm, scene)
+        cloud = planner.surface_points(scene.parts[target])
+        middle = (cloud.min(0) + cloud.max(0)) / 2
+        self.told, self.ball = target, (middle, float(np.linalg.norm(cloud - middle, axis=1).max()) + .005)  # The surface points lie 2 mm apart.
         own = self.model.body(f'piece{target}').id
         self.model.geom_group[self.model.geom_bodyid == own] = TARGET
         focal = 240 / math.tan(math.radians(self.model.cam_fovy[self.camera]) / 2)
@@ -51,17 +54,27 @@ class View(planner.WristView):
         self.mj.mj_multiRay(self.model, self.data, self.data.cam_xpos[self.camera], (rays @ turn.T).ravel(), np.array(groups, np.uint8), True, self.model.body('camera_mount').id, hit, distance, None, len(rays), 10.)
         return hit
 
+    def toward(self, rays, poses):
+        """Those of ``rays`` that can meet the told piece: the others pass the ball round it."""
+        middle, reach = self.ball
+        to = poses[self.told, :3] + planner.rotation(poses[self.told, 3:]) @ middle - self.data.cam_xpos[self.camera]
+        far = np.linalg.norm(to)
+        if far <= reach:
+            return rays
+        return rays[rays @ (self.data.cam_xmat[self.camera].reshape(3, 3).T @ to) >= math.sqrt(far * far - reach * reach)]
+
     def look(self, q, poses):
         """Pixels: ``whole`` outline, wherever it is; ``inside`` the picture; ``visible``; hidden by other ``pieces`` and by ``fingers``."""
         self.data.qpos[self.joints] = q
         self.data.mocap_pos[self.mocap], self.data.mocap_quat[self.mocap] = poses[:, :3], poses[:, 3:]
         self.mj.mj_fwdPosition(self.model, self.data)
         only = [0, 0, 0, 0, 0, 1]
-        whole = 64 * int((self.cast(self.wide, only) >= 0).sum())
+        whole = 64 * int((self.cast(self.toward(self.wide, poses), only) >= 0).sum())
         if not whole:
             return dict(whole=0, inside=0, visible=0, pieces=0, fingers=0)
-        mine = np.flatnonzero(self.cast(self.rays, only) >= 0)
-        first = self.cast(self.rays[mine], SOME) if len(mine) else np.zeros(0, int)
+        rays = self.toward(self.rays, poses)
+        mine = rays[self.cast(rays, only) >= 0]
+        first = self.cast(mine, SOME) if len(mine) else np.zeros(0, int)
         group = self.model.geom_group[first] if len(first) else first
         kinds = self.kinds[first] if len(first) else np.zeros(0, str)
         return dict(whole=whole, inside=16 * len(mine), visible=16 * int((group == TARGET).sum()), pieces=16 * int(((group != TARGET) & (kinds == 'piece')).sum()), fingers=16 * int((kinds == 'finger').sum()))
