@@ -397,6 +397,10 @@ impl Robot {
     pub fn servo_kp(&self) -> f64 {
         self.model.kp
     }
+    /// Dry friction of every joint, N m.
+    pub(crate) fn joint_friction(&self) -> f64 {
+        self.model.frictionloss
+    }
     /// Static-friction band of the servo model: frictionloss / kp (rad).
     pub fn servo_friction_band(&self) -> f64 {
         self.model.frictionloss / self.model.kp
@@ -896,7 +900,9 @@ impl Robot {
         // Joint dry friction is passive, outside motor saturation. This stage
         // is qualified only without simultaneous contact/limit constraints.
         let kick_span = crate::narrow_profile::Span::new(crate::narrow_profile::ARM_PREP_KICK);
-        super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [self.model.frictionloss;6])
+        // The real-time step can take it into the solve with the contacts instead (LEGOPHYS_SOFT_JOINTS).
+        let passive = if crate::realtime() && crate::env_flag!("LEGOPHYS_SOFT_JOINTS") { 0. } else { self.model.frictionloss };
+        super::dry_friction::kick(&mut self.dq, inv, motor, bias, dt, [passive;6])
             .expect("invalid coupled joint dry-friction step");
         drop(kick_span);
         #[cfg(all(test, feature="python"))]

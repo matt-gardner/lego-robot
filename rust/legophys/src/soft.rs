@@ -49,6 +49,8 @@ pub struct Spot {
     /// Damping along the normal, impulse per speed, and the part of the impulse that the next step is to remember.
     pub damp: f64,
     pub kept: T,
+    /// The load that bounds friction, if not the last step's.
+    pub load: Option<f64>,
 }
 
 /// Points between two bodies, or between a link of the arm and a body.
