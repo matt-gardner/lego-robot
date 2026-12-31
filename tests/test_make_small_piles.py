@@ -10,9 +10,9 @@ sys.path.insert(0, str(Path(__file__).parents[1] / 'scripts'))
 import make_small_piles as small
 
 
-def write_pile(folder, shift, passed=True, count=2):
+def write_pile(folder, shift, passed=True, count=2, overlap=.01):
     folder.mkdir(parents=True)
-    doc = dict(passed=passed, plan=[dict(part_id='3001', manifest_sha256='a' * 64)] * count,
+    doc = dict(passed=passed, deepest_overlap_mm=overlap, plan=[dict(part_id='3001', manifest_sha256='a' * 64)] * count,
                final_poses_xyzwxyz=[[shift, i * .1, 0., 1., 0., 0., 0.] for i in range(count)])
     (folder / 'pile.json').write_text(json.dumps(doc))
 
@@ -33,6 +33,14 @@ def test_staging_takes_new_names_and_leaves_out_known_starts(tmp_path):
     assert (staged / 'pile_0008/pile.json').read_bytes() == (run / 'seed_2/pile_0001/pile.json').read_bytes()
     assert small.stage(data, staged, [run]) == {}  # A second run adds nothing.
     assert [path.name for path in (data / 'piles').iterdir()] == ['pile_0007']
+
+
+def test_staging_leaves_out_parts_pressed_into_each_other(tmp_path):
+    write_pile(tmp_path / 'run/seed_1/pile_0001', .1, overlap=.39)
+    write_pile(tmp_path / 'run/seed_2/pile_0001', .2, overlap=.24)
+    accept(tmp_path / 'run', 'seed_1/pile_0001', 'seed_2/pile_0001')
+    added = small.stage(tmp_path / 'data', tmp_path / 'staged', [tmp_path / 'run'])
+    assert [source for source, _ in added.values()] == [str(tmp_path / 'run/seed_2/pile_0001')]
 
 
 @pytest.mark.parametrize('wrong', (dict(passed=False), dict(count=131)))

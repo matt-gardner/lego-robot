@@ -28,6 +28,7 @@ KINDS = {  # Pieces and where they drop, as in the published piles of that size.
     'large crowd': ['--min-parts', '80', '--max-parts', '130', '--region-m', '0.04', '--resettle', '4'],
 }
 MOST = 130  # Pieces.
+DEEPEST_MM = .25  # Parts pressed further into each other than in any published crowded pile are left out.
 AT_REST = dict(LEGOPHYS_PROFILE='exact', POST_ACCEPT_SECONDS='30', POST_ACCEPT_PATH_MM='0.5', POST_ACCEPT_ROT_RAD='0.05',
                POST_ACCEPT_REJECT_MM='1.0', POST_ACCEPT_FLAG_MM='0.1', POST_ACCEPT_COLD='1')
 
@@ -73,6 +74,9 @@ def stage(data, staged, runs, first=1):
                 raise SystemExit(f'{source} was accepted but failed a check or has more than {MOST} pieces')
             if twin := starts.get(start_of(doc)):
                 print(f'{source} starts exactly like {twin}; left out')
+                continue
+            if doc['deepest_overlap_mm'] > DEEPEST_MM:
+                print(f"{source} has parts {doc['deepest_overlap_mm']:.2f} mm inside each other; left out")
                 continue
             number += 1
             name = f'pile_{number:04d}'
