@@ -9,11 +9,10 @@ import json
 from pathlib import Path
 import shutil
 
+import new_starts  # First: sets thread counts before numpy.
 import numpy as np
 
-from collect_trajectories import ROBOT
 from guard import guard_piles
-from so101 import arm_planner as planner
 from so101.trajectory_data import load_trajectory
 
 BESIDE, OVER, SHUT = .030, .035, -.1
@@ -24,7 +23,7 @@ parser.add_argument('made', type=Path, nargs='+')
 parser.add_argument('--to', type=Path, required=True)
 parser.add_argument('--most', type=int, default=50)
 args = parser.parse_args()
-arm, guards, near, seen = planner.Arm(str(args.data / 'robot' / ROBOT)), guard_piles(args.data), [], Counter()
+arm, guards, near, seen = new_starts.begin(args.data), guard_piles(args.data), [], Counter()
 for folder in args.made:
     for path in sorted((folder / 'all/trajectories').glob('*/traj_*/trajectory.json')):
         doc = json.loads(path.read_text())

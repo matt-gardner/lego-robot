@@ -1,0 +1,204 @@
+"""Many hands that stand at a piece with open jaws, a little off or right, each with the planner's answer: shift and turn, close, lift.
+
+usage: stand_mass.py DATA OUT --not-piles FILE [FILE ...] [--piles N] [--pieces 10] [--each 4] [--processes 8] [--seed 1]     goes on where it stopped; OUT/states/PILE-SEED.json, OUT/all/trajectories
+
+The policy's commonest failure from rest (31 Dec): it stands open at the piece, mostly turned wrong, and doesn't close. No travelling here: the joints are set where nothing is touched, the hand stands there for half a second and is then asked.
+A pile is taken as one of its recordings begins, with its walls. For every told piece the grasp comes first, as recordings choose it, and the hands are drawn around it: 0 to 30 mm beside, 0 to 30 mm higher, wrist 0 to 60 degrees off either way;
+every fourth stands right and only has to close. The answer goes to the grasp nearest to the hand, in one try; what fails is left out. Cheap checks come first: free of pieces, in the picture, one clear way round.
+``correction.side``: place "stands off" or "stands right", what was drawn and what the nearest grasp is off.
+"""
+import argparse
+from collections import Counter
+import json
+import math
+import multiprocessing
+from pathlib import Path
+import time
+import traceback
+import types
+import zlib
+
+import side_scenes as side  # First: sets thread counts before numpy.
+import numpy as np
+
+import elsewhere
+from guard import guard_piles
+import new_starts
+from other_targets import evaluation_piles, in_reach, reserved_piles
+from so101 import arm_planner as planner
+from so101 import demo_recorder
+from so101 import grasp_continuation as grasping
+from so101.demo_recorder import DT, Demonstration
+from so101.policy_trial import SETTLE_S, PolicyTrial
+from so101.trajectory_data import load_trajectory
+
+turning = side.turning
+BESIDE, HIGH, TURN, RIGHT = .030, .030, 60., .25  # Metres, metres, degrees; share that stands right.
+NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
+DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 24, .002, 60.
+
+
+class Standing(PolicyTrial):
+    """An episode that begins with the arm standing at ``q``."""
+
+    def __init__(self, arm, scene, target, q):
+        self.own_build, self.command, self.goal = True, 'grasp', None
+        self.start(Demonstration(elsewhere.posed(arm, q), scene, 'grasp', target, {}), np.asarray(arm.world.arm_limits(), float))
+        self.demo.arm = arm
+        recorder = self.demo.recorder
+        for _ in range(round(SETTLE_S / DT)):
+            self._tick(recorder.request)
+        while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+            self._tick(recorder.request)
+        self.begin(30.)
+
+
+def one_try(arm, slot, moment, hand, make):
+    """In place of ``turn_data.grasp``: the nearest grasp once, or nothing."""
+    demo_recorder.ATTEMPT_LIMIT, done = ONE_TRY_S, []
+    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 1, most=1, make=make):
+        done.append(report)
+    demo_recorder.ATTEMPT_LIMIT = turning.PATIENT_S
+    return done, going
+
+
+def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
+    """``(joints, what was drawn)`` of a hand near ``grasp`` that is free and near the piece, or None."""
+    origin = scene.poses[target][:3]
+    for _ in range(DRAWS):
+        way, size = rng.uniform(-math.pi, math.pi), 0. if right else BESIDE * math.sqrt(rng.uniform(.0, 1.)) * rng.uniform(.3, 1.)
+        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 1.5, rng.uniform(-TURN, TURN))
+        jaw = float(grasp['opened'] if rng.random() < .5 else rng.uniform(grasp['opened'], max(grasp['opened'], arm.opened)))
+        moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
+        if moved is None:
+            continue
+        q = np.r_[moved, jaw]
+        q[4] += math.radians(turn)
+        if not limits[4, 0] + .05 < q[4] < limits[4, 1] - .05:
+            continue
+        hand = arm.site(q)[:3]
+        if np.linalg.norm(hand[:2] - origin[:2]) > NEAR or hand[2] - origin[2] > OVER or not side.free(arm, obstacles, q) or arm.jams(q):
+            continue
+        return q, dict(beside_mm=round(size * 1e3, 1), high_mm=round(high * 1e3, 1), turn_deg=round(turn, 1), jaw=round(jaw, 3))
+    return None
+
+
+def one_pile(job):
+    args, name = job
+    began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{name}-{args.seed}.json', np.random.default_rng([args.seed, zlib.crc32(name.encode())]), [], Counter()
+
+    def spent(what, since):
+        clock[what] += time.process_time() - since
+        return time.process_time()
+    try:
+        arm = new_starts.begin(args.data)
+        folders = [folder for folder in sorted((args.data / 'trajectories' / name).glob('traj_*')) if json.loads((folder / 'trajectory.json').read_bytes())['command']['phrase'] in ('grasp', 'place', 'push')]
+        folder = folders[int(rng.integers(len(folders)))]
+        recording = load_trajectory(folder)
+        scene = planner.Scene(recording.pile.part_bytes, recording['body_poses_xyz_wxyz'][0].astype(float), recording.static_boxes)
+        limits, view = np.asarray(arm.world.arm_limits(), float), planner.WristViewAside(arm, scene)
+
+        def in_view(arm, scene, target, joints, poses):
+            def ask(view):
+                pixels = view.seen(joints, poses)[target]
+                local = (scene.clouds[target] - view.data.cam_xpos[view.camera]) @ view.data.cam_xmat[view.camera].reshape(3, 3)
+                ahead, half = -local[:, 2], math.tan(math.radians(view.model.cam_fovy[view.camera]) / 2)
+                return json.dumps([int(pixels), float(np.mean((ahead > 0) & (np.abs(local[:, 1]) < half * ahead) & (np.abs(local[:, 0]) < half * ahead * 4 / 3)))])
+            return json.loads(view.answer(ask))
+        turning.in_view, turning.grasp = in_view, one_try
+        since, pieces = spent('begin', began), 0
+        for target in map(int, rng.permutation(len(scene.clouds))):
+            if pieces == args.pieces:
+                break
+            since = time.process_time()
+            if not in_reach(scene.centre(target)) or planner.covered(scene, target):
+                continue
+            obstacles = grasping.Obstacles(scene, target)
+            seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
+            grasp = next((found for option in options[:OPTIONS] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)
+            since = spent('grasp', since)
+            if grasp is None:
+                rows.append(dict(piece=target, result='no grasp fits'))
+                continue
+            pieces += 1
+            for number in range(args.each):
+                right, since = bool(rng.random() < RIGHT), time.process_time()
+                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits)
+                since = spent('draw', since)
+                about = dict(piece=target, place='stands right' if right else 'stands off')
+                if found is None:
+                    rows.append(dict(about, result='no free hand'))
+                    continue
+                q, wanted = found
+                pixels, share = in_view(arm, scene, target, q, scene.poses)
+                since = spent('view', since)
+                if pixels < turning.SEEN or share < turning.INSIDE:
+                    rows.append(dict(about, wanted=wanted, result='piece not in view'))
+                    continue
+                trial = Standing(arm, scene, target, q)
+                since = spent('stand', since)
+                poses, start = np.asarray(trial.demo.world.poses(), float), np.asarray(trial.demo.recorder.q[-1], float)
+                if np.linalg.norm(poses[:, :3] - scene.poses[:, :3], axis=1).max() > STAYS:
+                    rows.append(dict(about, wanted=wanted, result='the pile moves'))
+                    continue
+                nearest, _ = side.right_grasp(arm, planner.Scene(trial.demo.scene.parts, poses, trial.demo.scene.walls), target, start)
+                since = spent('nearest', since)
+                if nearest is None:
+                    rows.append(dict(about, wanted=wanted, result='no grasp fits from there'))
+                    continue
+                level, above = side.beside(arm, start, nearest)
+                off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1))
+                label = f'{name}-stand{args.seed}-p{target}-{number}'
+                doc = dict(recording.doc, command=dict(phrase='grasp', target_index=target, goal_xy=None))
+                mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/{folder.name}', piece=target, own=None)
+                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/{folder.name}', late=None, what='W', turned=None, side=mark, target=target, weights=elsewhere.MADE_BY), label,
+                                     dict(about, wanted=wanted, off=off))
+                since = spent('answer', since)
+                rows.append(row)
+    except Exception as error:
+        rows.append(dict(result=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc()))
+    seconds = time.process_time() - began
+    path.write_text(json.dumps(dict(pile=name, rows=rows, seconds=round(seconds, 1), clock={key: round(value, 1) for key, value in clock.items()}), default=float, indent=1))
+    return name, sum('saved' in row for row in rows), 'of', len(rows), dict(Counter(row['result'][:46] for row in rows)), {key: round(value) for key, value in clock.items()}, round(seconds)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('data', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--not-piles', type=Path, nargs='+', required=True)
+    parser.add_argument('--piles', type=int, default=10 ** 6)
+    parser.add_argument('--pieces', type=int, default=10)
+    parser.add_argument('--each', type=int, default=4)
+    parser.add_argument('--processes', type=int, default=8)
+    parser.add_argument('--seed', type=int, default=1)
+    args = parser.parse_args()
+    vars(args).update(near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=False, corrections=args.out / 'all')
+    for name in ('states', 'all/trajectories'):
+        (args.out / name).mkdir(parents=True, exist_ok=True)
+    names, hashes = reserved_piles(args.data)
+    banned = names | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
+    sizes = {'small': [], 'middle': [], 'large': []}
+    for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
+        if path.parent.name not in banned and (args.data / 'trajectories' / path.parent.name).is_dir():
+            doc = json.loads(path.read_text())
+            count = len(doc['plan'])
+            if 1 < count <= 170 and planner_sha(path) not in hashes:
+                sizes['small' if count < 40 else 'middle' if count < 80 else 'large'].append(path.parent.name)
+    order = np.random.default_rng(args.seed)
+    lots = [[some[i] for i in order.permutation(len(some))] for some in sizes.values()]
+    mixed = [lot[k] for k in range(max(map(len, lots))) for lot in lots if k < len(lot)][:args.piles]
+    todo = [name for name in mixed if not (args.out / 'states' / f'{name}-{args.seed}.json').exists()]
+    print({key: len(value) for key, value in sizes.items()}, 'piles;', len(todo), 'to do', flush=True)
+    with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=2) as pool:
+        for row in pool.imap_unordered(one_pile, [(args, name) for name in todo], chunksize=1):
+            print(*row, flush=True)
+
+
+def planner_sha(path):
+    from so101.pile_state import load_pile
+    return load_pile(path).sha256
+
+
+if __name__ == '__main__':
+    main()
