@@ -287,10 +287,10 @@ class Obstacles:
         self.asked = {}
 
     def may_hold(self, arm, option):
-        """False only if ``fit`` would refuse this grasp because a finger has no room. Asked for its neighbours in the list at the same time."""
+        """``(free, first)``: False only if ``fit`` would refuse this grasp because a finger has no room, and the number of the jaw angle from which on ``contact`` has to ask. Asked for its neighbours in the list at the same time."""
         options = getattr(option, 'options', None)
         if options is None:  # Not from a list of ``nearest_grasps`` or ``recorded_grasps``.
-            return True
+            return True, 0
         if (id(arm), id(options)) not in self.asked:
             self.asked[id(arm), id(options)] = Roomy(arm, options, np.asarray(self.own.data), np.asarray(self.beside.data))  # Which holds both, so that no other gets their ids.
         return self.asked[id(arm), id(options)](option.number)
@@ -303,10 +303,11 @@ def clear_of_table(arm, site, turn, opened, meets):
 
 def fit(arm, obstacles, option, joints, as_recorded=False):
     """Turn one of ``nearest_grasps`` into joints and jaw angles, or None if the fingers or the arm do not fit."""
-    if not obstacles.may_hold(arm, option):
+    free, first = obstacles.may_hold(arm, option)
+    if not free:
         return None
     _, site, turn, lean, heading, pitch = option
-    meets = arm.contact(site, turn, obstacles.own)
+    meets = arm.contact(site, turn, obstacles.own, first)
     if meets is None:
         return None
     jaws = [*(planner.OPENINGS + meets), arm.opened]

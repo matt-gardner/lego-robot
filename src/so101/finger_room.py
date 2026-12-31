@@ -14,7 +14,7 @@ from so101 import arm_planner as planner
 CELL = .0005  # Metres.
 CLOSING = 24  # Jaw angles at which ``Arm.contact`` asks whether the closing hand meets the piece.
 FIXED = 1 << CLOSING  # The bit of the finger that stands still; the hinged one has a bit for each angle, widest first.
-NEAR = .15  # Metres from a grasp within which points can be in the fingers at all.
+NEAR = .06  # Metres from a grasp within which points are asked about. ``fit`` asks about all, and most of what is in the way is near the fingertips.
 BLOCK, FIRST = 64, 16  # Options asked at once; and as many go to ``fit`` unasked, as mostly one of them fits and the grid takes half a second to make.
 
 
@@ -64,12 +64,19 @@ class Fingers:
                 inside = (z >= low[..., None]) & (z <= high[..., None]) & (left[..., flat] >= 0).all(-1)[..., None]
                 cells[block] |= inside * np.uint32(bit)
         self.strides = np.array([self.size[1] * self.size[2], self.size[2], 1])
+        self.reach = float(np.linalg.norm(np.maximum(np.abs(self.low), np.abs(self.low + self.size * CELL)))) + 1e-3  # No finger point is farther from the grasp site.
 
     def places(self, sites, turns, points):
         """Which cell each point lies in, for each pose of the hand."""
-        at = (points[None] - sites[:, None]) @ turns  # Row vectors times a rotation: into the hand's frame.
-        at = np.clip((at - self.low) / CELL, 0, self.size - 1).astype(np.int64)
-        return at @ self.strides
+        middle = sites.mean(0)  # Single precision near the hand is good to a tenth of the 1e-6 m by which cells are on the safe side.
+        turns = turns.astype(np.float32)
+        at = (points - middle).astype(np.float32) @ turns  # Row vectors times a rotation: into the hand's frame.
+        at -= ((sites - middle).astype(np.float32)[:, None] @ turns) + self.low.astype(np.float32)
+        at /= np.float32(CELL)
+        np.maximum(at, 0, out=at)
+        np.minimum(at, (self.size - 1).astype(np.float32), out=at)
+        at = at.astype(np.int32)
+        return at[..., 0] * int(self.strides[0]) + at[..., 1] * int(self.strides[1]) + at[..., 2]
 
     def bits(self, cells, places):
         return np.bitwise_or.reduce(cells.ravel()[places], axis=1, initial=0).astype(np.int64)
@@ -81,12 +88,15 @@ def fingers_of(arm):
 
 
 def room(arm, options, own, points, steps=(40, 8, 2)):
-    """For each option whether the fingers may have room: False only where one surely stands in one of ``points`` as the jaws meet the piece, whose points are ``own``. A few points answer most of it, so every 40th is asked first."""
+    """``(free, first)`` for each option. ``free``: whether the fingers may have room, False only where one surely stands in one of ``points`` as the jaws meet the piece, whose points are ``own``. A few points answer most of it, so every 40th is asked first.
+
+    ``first``: of the ``CLOSING`` jaw angles the number of the first at which a finger may meet the piece, ``CLOSING`` if none does; 0 where it was not asked."""
     others = getattr(arm, 'shover', None) or arm
     mine, theirs = fingers_of(arm), fingers_of(others)
     sites, turns = np.array([o[1] for o in options]), np.array([o[2] for o in options])
     beside = sites - np.array([o[3][:, 2] for o in options]) * touch_of(others)
     free, hit, at_contact = np.ones(len(options), bool), np.zeros(len(options), np.int64), np.full(len(options), FIXED)
+    angle = np.zeros(len(options), int)
     for number, step in enumerate(steps):
         some = points[::step]
         for left in np.array_split(np.flatnonzero(free), int(free.sum() * len(some) / 3e5) + 1):  # Not too much memory at once.
@@ -96,10 +106,11 @@ def room(arm, options, own, points, steps=(40, 8, 2)):
             left = np.flatnonzero(free)
             places = mine.places(sites[left], turns[left], own)
             sure, maybe = (np.where(b & FIXED, 1, b) for b in (mine.bits(mine.sure, places), mine.bits(mine.maybe, places)))
+            angle[left] = [int(bit).bit_length() - 1 if bit else CLOSING for bit in maybe & -maybe]
             met, first = sure & -sure, maybe & -maybe  # The jaws meet the piece at one of the angles from ``first`` to ``met``.
             at_contact[left] = np.where(sure > 0, met | (met - first), FIXED)  # If never surely, ``fit`` has to say.
         free &= hit & at_contact != at_contact
-    return free
+    return free, angle
 
 
 class Option(tuple):
@@ -117,18 +128,19 @@ def numbered(found):
 
 
 class Roomy:
-    """``roomy(number)``: whether option ``number`` may have room, asked ``BLOCK`` at a time and only as far as one looks."""
+    """``roomy(number)``: ``(free, first)`` of ``room`` for one option, asked ``BLOCK`` at a time and only as far as one looks."""
 
     def __init__(self, arm, options, own, points):
         self.arm, self.options, self.own, self.points, self.known = arm, options, own, points, {}
 
     def __call__(self, number):
         if number < FIRST:
-            return True
+            return True, 0
         first = number - number % BLOCK
         if first not in self.known:
             some = self.options[first:first + BLOCK]
             sites = np.array([option[1] for option in some])
-            near = self.points[((self.points > sites.min(0) - NEAR) & (self.points < sites.max(0) + NEAR)).all(1)]
-            self.known[first] = room(self.arm, some, self.own, near)
-        return bool(self.known[first][number - first])
+            around = lambda points, reach: points[((points > sites.min(0) - reach) & (points < sites.max(0) + reach)).all(1)]
+            self.known[first] = room(self.arm, some, around(self.own, fingers_of(self.arm).reach), around(self.points, NEAR))
+        free, angle = self.known[first]
+        return bool(free[number - first]), int(angle[number - first])
