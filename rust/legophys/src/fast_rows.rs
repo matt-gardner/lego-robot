@@ -10,6 +10,11 @@ pub(crate) fn on() -> bool {
     crate::env_flag!("LEGOPHYS_FAST_ROWS")
 }
 
+/// LEGOPHYS_TRUE_SLIP=1: friction of a sliding contact points exactly against its slip.
+pub(crate) fn true_slip() -> bool {
+    crate::env_flag!("LEGOPHYS_TRUE_SLIP")
+}
+
 /// Two tangents side by side.
 type Two = [f64; 2];
 
@@ -214,7 +219,16 @@ impl Row {
             let radius = self.friction * load;
             let size = x.mul_add(x, y * y);
             if size > radius * radius {
-                let shrink = radius / size.sqrt();
+                // Sliding: the step must be the same along both tangents, or friction comes to rest against the speed
+                // weighted by the two masses instead of against the speed.
+                let (x, y) = if true_slip() {
+                    let stiff = |i: usize| if self.inverse_tangent[i] > 0. { 1. / self.inverse_tangent[i] } else { 0. };
+                    let step = 1. / (stiff(0).max(stiff(1)) + self.second.abs());
+                    (self.along[0] - s[0] * step, self.along[1] - s[1] * step)
+                } else {
+                    (x, y)
+                };
+                let shrink = (radius / x.mul_add(x, y * y).sqrt()).min(1.);
                 [x * shrink, y * shrink]
             } else {
                 [x, y]
