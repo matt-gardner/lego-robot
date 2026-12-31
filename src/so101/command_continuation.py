@@ -660,7 +660,7 @@ class Push(Going):
             elif kind == 'up and down':
                 demo.leave()
                 demo.phase('approach').move([stroke['above']], 1.5, run_on=.3)
-                demo.phase('descend').move(stroke['path'][:1], 1.5, run_on=.3)
+                demo.phase('descend').move(stroke['path'][:1], 1.5, run_on=.05)
             else:
                 recorder.phase = 'approach'
                 first_part = stroke.get('first_part', len(way))
