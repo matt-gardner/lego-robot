@@ -214,6 +214,7 @@ class Camera:
 
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
+    slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
 
     def __init__(self, path):
         from legophys import robot_file  # Optional native simulator dependency.
@@ -590,29 +591,32 @@ def plan_grasp(arm, scene, target, rng, tries=40):
     raise NoPlan(why)
 
 
-def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
+def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0., slanted=False):
     """Joints carrying a held piece until its bounding-box centre is over ``goal``, then lowering it onto the table.
 
     ``site`` and ``piece`` are the measured gripper and piece poses. On the way
-    the gripper turns with the arm's azimuth and straightens to vertical.
+    the gripper turns with the arm's azimuth and straightens to vertical, and turns by ``extra`` radians more in the first half of it.
+    ``slanted``: it does not straighten. So it gets farther out, and a piece that lay flat is put down flat.
     """
+    ends = pitch if slanted else 0.
     grip = rotation(site[3:])
     held, hold = grip.T @ (piece[:3] - site[:3]), grip.T @ rotation(piece[3:])
     first = math.atan2(site[1], site[0])
     angle = math.atan2(goal[1], goal[0])
     for _ in range(4):
-        turn = heading + angle - first
-        final = rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)])
+        turn = heading + angle - first + extra
+        by = turn - heading if slanted else turn
+        final = rotation([math.cos(by / 2), 0., 0., math.sin(by / 2)]) @ (grip if slanted else np.eye(3))
         there = cloud @ (final @ hold).T + final @ held  # The piece as it is let go, seen from the gripper.
         end = np.asarray(goal) - box_centre(there)[:2]
         angle = math.atan2(end[1], end[0])
     lowest = there[:, 2].min()
     r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
-    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1) / .005))
+    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1, abs(extra) * .1) / .005))
     across, down = [], []
     for u in np.arange(1, count + 1) / count:  # An arc about the base stays inside the reach band.
         a, r = first + (angle - first) * u, r0 + (r1 - r0) * u
-        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first, seed, pitch * (1 - u))
+        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first + extra * min(1., 2 * u), seed, pitch if slanted else pitch * (1 - u))
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
@@ -620,7 +624,7 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed):
     height, floor = site[2], TABLE_Z - .0005 - lowest
     count = max(1, int((height - floor) / .002))
     for i in range(1, count + 1):
-        q = arm.ik([*end, height + (floor - height) * i / count], turn, seed)
+        q = arm.ik([*end, height + (floor - height) * i / count], turn, seed, ends)
         if q is None:
             return None
         seed = np.r_[q, CLOSED]

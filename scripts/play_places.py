@@ -359,6 +359,7 @@ def one_job(job):
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = 3600.
         demo_recorder.engine(wheels=args.data / 'engine')
         arm = planner.Arm(str(args.data / 'robot' / ROBOT))
+        arm.slanted = True  # Goals far out are beyond an upright hand.
         if args.play:
             play_job(args, arm, name, rows)
         elif args.tests:
@@ -386,6 +387,7 @@ def main():
     parser.add_argument('--wrong', action='store_true', help='with --not-piles: another piece than the told one is in the jaws')
     parser.add_argument('--crowded', action='store_true')
     parser.add_argument('--hard', action='store_true', help='with --tests: only the pieces of these piles that could not be grasped')
+    parser.add_argument('--evaluation', action='store_true', help='mark what is saved \"evaluation only\"')
     parser.add_argument('--tests', type=Path, help='STARTS.json of grasps from rest, its recordings in data beside it and what was tried in states: the same pieces as places, for measuring only')
     parser.add_argument('--not-piles', type=Path, nargs='+', help='files that name piles never to be used, in any form')
     parser.add_argument('--piles', type=int, default=40)
@@ -398,7 +400,7 @@ def main():
     args = parser.parse_args()
     if bool(args.play) + args.crowded + args.wrong + bool(args.tests) != 1 or (args.crowded or args.wrong) and not args.not_piles:
         parser.error('one of --play, --tests, or --crowded or --wrong with --not-piles')
-    args.validation, args.goals = bool(args.tests), args.goals or (10 if args.play else 2)  # Test places are marked "evaluation only".
+    args.validation, args.goals = bool(args.tests) or args.evaluation, args.goals or (10 if args.play else 2)  # Test places are marked "evaluation only".
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     names, hashes = reserved_piles(args.data)
