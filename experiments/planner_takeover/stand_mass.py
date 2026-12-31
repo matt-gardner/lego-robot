@@ -3,12 +3,13 @@
 usage: stand_mass.py DATA OUT --not-piles FILE [FILE ...] [--piles N] [--pieces 10] [--each 4] [--processes 8] [--seed 1]     goes on where it stopped; OUT/states/PILE-SEED.json, OUT/all/trajectories
 
 The policy's commonest failure from rest (31 Dec): it stands open at the piece, mostly turned wrong, and doesn't close. No travelling here: the joints are set where nothing is touched, the hand stands there for half a second and is then asked.
-A pile is taken as one of its recordings begins, with its walls. For every told piece the grasp comes first, as recordings choose it, and the hands are drawn around it: 0 to 30 mm beside, 0 to 30 mm higher, wrist 0 to 60 degrees off either way;
+A pile is placed as for a recording, with its walls, but anew, and settles once. For every told piece the grasp comes first, as recordings choose it, and the hands are drawn around it: 0 to 30 mm beside, 0 to 30 mm higher, wrist 0 to 90 degrees off either way;
 every fourth stands right and only has to close. The answer goes to the grasp nearest to the hand, in one try; what fails is left out. Cheap checks come first: free of pieces, in the picture, one clear way round.
 ``correction.side``: place "stands off" or "stands right", what was drawn and what the nearest grasp is off.
 """
 import argparse
 from collections import Counter
+import hashlib
 import json
 import math
 import multiprocessing
@@ -30,12 +31,12 @@ from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
 from so101.demo_recorder import DT, Demonstration
+from so101.pile_state import load_pile
 from so101.policy_trial import SETTLE_S, PolicyTrial
-from so101.trajectory_data import load_trajectory
 import turned_near_piece
 
 turning = side.turning
-BESIDE, HIGH, TURN, RIGHT = .030, .030, 60., .25  # Metres, metres, degrees; share that stands right.
+BESIDE, HIGH, TURN, RIGHT = .030, .030, (30., 90.), .25  # Metres, metres, degrees; share that stands right. Half of the turns are from the whole range, half from the upper part: the policy's own hands need 37 degrees (median).
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 24, .002, 60.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
@@ -47,7 +48,7 @@ class Standing(PolicyTrial):
 
     def __init__(self, arm, scene, target, q):
         self.own_build, self.command, self.goal = True, 'grasp', None
-        self.start(Demonstration(elsewhere.posed(arm, q), scene, 'grasp', target, {}), np.asarray(arm.world.arm_limits(), float))
+        self.start(Demonstration(elsewhere.posed(arm, q), scene, 'grasp', target, {}, saved=True), np.asarray(arm.world.arm_limits(), float))
         self.demo.arm = arm
         recorder = self.demo.recorder
         for _ in range(round(SETTLE_S / DT)):
@@ -71,7 +72,7 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
     origin = scene.poses[target][:3]
     for _ in range(DRAWS):
         way, size = rng.uniform(-math.pi, math.pi), 0. if right else BESIDE * math.sqrt(rng.uniform(.0, 1.)) * rng.uniform(.3, 1.)
-        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 1.5, rng.uniform(-TURN, TURN))
+        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 1.5, rng.uniform(-TURN[1], TURN[1]) if rng.random() < .5 else rng.choice([-1., 1.]) * rng.uniform(*TURN))
         jaw = float(grasp['opened'] if rng.random() < .5 else rng.uniform(grasp['opened'], max(grasp['opened'], arm.opened)))
         moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
         if moved is None:
@@ -114,12 +115,17 @@ def one_pile(job):
         return time.process_time()
     try:
         arm = new_starts.begin(args.data)
-        folders = [folder for folder in sorted((args.data / 'trajectories' / name).glob('traj_*')) if json.loads((folder / 'trajectory.json').read_bytes())['command']['phrase'] in ('grasp', 'place', 'push')]
-        if not folders:
-            raise planner.NoPlan('no recording to begin from')
-        folder = folders[int(rng.integers(len(folders)))]
-        recording = load_trajectory(folder)
-        scene = planner.Scene(recording.pile.part_bytes, recording['body_poses_xyz_wxyz'][0].astype(float), recording.static_boxes)
+        pile = load_pile(args.data / 'piles' / name)
+        for _ in range(60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
+            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
+            scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], int(rng.integers(len(pile.poses))), *placement.values())
+            if planner.base_is_clear(arm, scene):
+                break
+        else:
+            raise planner.NoPlan('the pile overlaps the robot base')
+        settled = np.asarray(Demonstration(arm, scene, 'grasp', 0, {}).world.poses(), float)
+        scene = planner.Scene(pile.part_bytes, settled, scene.walls)
+        whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=scene.walls, placement=dict(placement, pieces_above=None))
         limits, view = np.asarray(arm.world.arm_limits(), float), planner.WristViewAside(arm, scene)
 
         def in_view(arm, scene, target, joints, poses):
@@ -179,9 +185,9 @@ def one_pile(job):
                     continue
                 off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1))
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
-                doc = dict(dict(placement=None), **dict(recording.doc, command=dict(phrase='grasp', target_index=target, goal_xy=None)))
-                mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/{folder.name}', piece=target, own=None)
-                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/{folder.name}', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), flow=FLOW), target=target, weights=elsewhere.MADE_BY), label,
+                doc = dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))
+                mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/none', piece=target, own=None)
+                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), flow=FLOW), target=target, weights=elsewhere.MADE_BY), label,
                                      dict(about, wanted=wanted, off=off))
                 since = spent('answer', since)
                 rows.append(row)
@@ -203,25 +209,30 @@ def main():
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--flow', choices=flowing.KINDS, default=FLOW)
-    parser.add_argument('--panel', action='store_true', help='guard piles only, for measuring; never for training')
+    parser.add_argument('--panel', type=Path, help='only the piles named in this file, for measuring; never for training. All must be ask-only or guard piles')
+    parser.add_argument('--first', type=Path, help='piles that come before all others')
     args = parser.parse_args()
-    assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel on guard piles needs EVALUATION-ONLY in its folder name'
-    vars(args).update(near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=args.panel, corrections=args.out / 'all')
+    assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel needs EVALUATION-ONLY in its folder name'
+    vars(args).update(near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=bool(args.panel), corrections=args.out / 'all')
     for name in ('states', 'all/trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     names, hashes = reserved_piles(args.data)
-    banned = names | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
+    everything, first = {path.name for path in (args.data / 'piles').glob('pile_*')}, set(args.first.read_text().split()) if args.first else set()
+    asked = {name for name in everything if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 5 == 0}  # Only ever asked about.
+    banned = names | asked | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
     if args.panel:
-        banned = {path.name for path in (args.data / 'piles').glob('pile_*')} - guard_piles(args.data) | names
+        only = set(args.panel.read_text().split())
+        assert only <= asked | guard_piles(args.data), 'a panel pile that training may use'
+        banned = everything - only | names
     sizes = {'small': [], 'middle': [], 'large': []}
     for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
-        if path.parent.name not in banned and (args.data / 'trajectories' / path.parent.name).is_dir():
+        if path.parent.name not in banned:
             doc = json.loads(path.read_text())
             count = len(doc['plan'])
             if 1 < count <= 170 and planner_sha(path) not in hashes:
                 sizes['small' if count < 40 else 'middle' if count < 80 else 'large'].append(path.parent.name)
     order = np.random.default_rng(args.seed)
-    lots = {key: iter([some[i] for i in order.permutation(len(some))]) for key, some in sizes.items()}
+    lots = {key: iter(sorted((some[i] for i in order.permutation(len(some))), key=lambda name: name not in first)) for key, some in sizes.items()}
     mixed = []
     while len(mixed) < min(args.piles, sum(map(len, sizes.values()))):  # Half small ones, as long as there are any.
         mixed += [name for key in ('large', 'small', 'middle', 'small') if (name := next(lots[key], None))]
