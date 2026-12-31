@@ -12,12 +12,18 @@ struct Settings {
     stiffness: f64,
     ease: f64,
     keep: f64,
+    memory: usize,
+    sweeps: usize,
     steps: usize,
     settled: f64,
     round: f64,
     shrink: f64,
     /// Ticks per line of the log; 0: none.
     log: usize,
+    dump: Option<String>,
+    /// Interior point steps instead of Newton's.
+    inner: bool,
+    path: crate::inner::Path,
 }
 
 fn settings() -> &'static Settings {
@@ -25,13 +31,24 @@ fn settings() -> &'static Settings {
     let setting = |name: &str, default: f64| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
     S.get_or_init(|| Settings {
         stiffness: setting("LEGOPHYS_SOFT_K", 3e4),
-        ease: setting("LEGOPHYS_SOFT_EASE", 4e-3),
+        ease: setting("LEGOPHYS_SOFT_EASE", 0.02),
+        sweeps: setting("LEGOPHYS_SOFT_SWEEPS", 0.) as usize,
+        memory: setting("LEGOPHYS_SOFT_MEMORY", 0.) as usize,
         keep: setting("LEGOPHYS_SOFT_KEEP", 1.),
         steps: setting("LEGOPHYS_SOFT_STEPS", 60.) as usize,
         settled: setting("LEGOPHYS_SOFT_SETTLED", 0.2),
         round: setting("LEGOPHYS_SOFT_ROUND", 0.),
         shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
         log: setting("LEGOPHYS_SOFT_LOG", 0.) as usize,
+        dump: std::env::var("LEGOPHYS_SOFT_DUMP").ok(),
+        inner: setting("LEGOPHYS_SOFT_INNER", 1.) > 0.,
+        path: crate::inner::Path {
+            begin: setting("LEGOPHYS_SOFT_BEGIN", 1.),
+            rub: setting("LEGOPHYS_SOFT_RUB", 10.),
+            shrink: setting("LEGOPHYS_SOFT_SHRINK", 0.3),
+            least: setting("LEGOPHYS_SOFT_LEAST", 0.01),
+            hold: 0.1,
+        },
     })
 }
 
@@ -74,6 +91,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let o = settings();
     let n = poses.len();
     let clock = busy();
+    let t_now = t;
     let mut memory = rest::with_realtime(std::mem::take);
     let Memory { finder, touches, impulses } = &mut memory;
     let frames = robot.frames();
@@ -121,8 +139,29 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let built = busy();
     let order = direct::order(arm + 1, p.joined());
     let ordered = busy();
-    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, trace: o.log == 1 };
-    let cost = p.solve(&law, &mut u, &order, o.steps, o.settled);
+    let mut deep = (0., 0);
+    for (i, s) in p.spots.iter().enumerate() {
+        if s.gap < deep.0 {
+            deep = (s.gap, i);
+        }
+    }
+    if o.log > 0 && deep.0 < -2. {
+        let k = p.pairs.iter().position(|c| c.spots.contains(&deep.1)).unwrap();
+        let (t, i) = (&touches[k], deep.1 - p.pairs[k].spots.start);
+        let place = |b: u32| if (b as usize) < n { poses[b as usize] } else { frames[b as usize - n] };
+        let apart = (place(t.pair[0]).translation.vector - place(t.pair[1]).translation.vector).norm();
+        eprintln!("DEEP tick {} pair {:?} gap {:.2} id {} normal {:.2?} arms {:.1?} {:.1?} centres apart {apart:.1} speeds {:.0?}", (t_now / dt).round(), t.pair, deep.0, t.points[i].id, t.normal.as_slice(),
+            t.points[i].arms[0].as_slice(), t.points[i].arms[1].as_slice(), t.pair.map(|b| if (b as usize) < n { bodies[b as usize].velocity.norm() } else { 0. }));
+    }
+    if let Some(folder) = &o.dump {
+        dump(folder, (t_now / dt).round() as usize, &p, &u);
+    }
+    let law = Law { weight: o.stiffness * dt * dt / arm::coupled::BRICK_KG, ease: o.ease, step: dt, keep: o.keep, round: o.round, shrink: o.shrink, follow: 0, memory: o.memory, sweeps: o.sweeps, trace: o.log == 1 };
+    let cost = if o.inner {
+        p.inner(&law, &o.path, &mut u, &order, o.steps, o.settled)
+    } else {
+        p.solve(&law, &mut u, &order, o.steps, o.settled)
+    };
     let solved = busy();
 
     impulses.clear();
@@ -150,6 +189,29 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     }
     rest::with_realtime(|m| *m = memory);
     deepest as f32
+}
+
+/// Write every 25th problem for experiments with solvers: sizes, then a line per node, pair and spot.
+fn dump(folder: &str, tick: usize, p: &Problem, u: &[[f64; 6]]) {
+    use std::fmt::Write;
+    if tick % 25 != 0 {
+        return;
+    }
+    let line = |x: &mut dyn Iterator<Item = f64>| x.map(|x| format!("{x:e}")).collect::<Vec<_>>().join(" ");
+    let mut s = format!("{} {} {}\n", p.mass.len(), p.pairs.len(), p.spots.len());
+    for i in 0..p.mass.len() {
+        writeln!(s, "{}", line(&mut u[i].iter().chain(&p.free[i]).chain(p.mass[i].iter().flatten()).copied())).unwrap();
+    }
+    for c in &p.pairs {
+        let node = |n: usize| if n == FIXED { -1. } else { n as f64 };
+        let head = [node(c.nodes[0]), node(c.nodes[1]), c.spots.start as f64, c.spots.end as f64];
+        let link: Vec<f64> = c.link.iter().flat_map(|l| l.iter().flatten().copied()).collect();
+        writeln!(s, "{}", line(&mut head.into_iter().chain(link))).unwrap();
+    }
+    for x in &p.spots {
+        writeln!(s, "{}", line(&mut x.at.into_iter().chain(x.normal).chain([x.gap, x.mu]).chain(x.impulse))).unwrap();
+    }
+    std::fs::write(format!("{folder}/{tick:06}.txt"), s).unwrap();
 }
 
 /// Print the mean of every `every` ticks.

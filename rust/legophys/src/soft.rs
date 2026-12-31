@@ -9,8 +9,8 @@
 use crate::newton::{Six, Symbolic, FIXED};
 use std::time::Instant;
 
-type T = [f64; 3];
-type S = [f64; 6];
+pub type T = [f64; 3];
+pub type S = [f64; 6];
 const ZERO: Six = [[0.; 6]; 6];
 
 /// Stiffness of a contact and time in which overlap is pushed out.
@@ -28,6 +28,10 @@ pub struct Law {
     pub shrink: f64,
     /// Steps in which the friction bound follows the load; after that it stays.
     pub follow: usize,
+    /// Sweeps over the bodies, each settled against its neighbours as they are, before every step.
+    pub sweeps: usize,
+    /// How many steps the cost may be above an earlier one; 0: an exact line search in every step.
+    pub memory: usize,
     /// Print every step.
     pub trace: bool,
 }
@@ -75,15 +79,15 @@ pub struct Cost {
 }
 
 #[inline(always)]
-fn dot(a: &T, b: &T) -> f64 {
+pub fn dot(a: &T, b: &T) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 #[inline(always)]
-fn cross(a: &T, b: &T) -> T {
+pub fn cross(a: &T, b: &T) -> T {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 #[inline(always)]
-fn times(m: &Six, x: &S) -> S {
+pub fn times(m: &Six, x: &S) -> S {
     let mut y = [0.; 6];
     for i in 0..6 {
         for j in 0..6 {
@@ -93,7 +97,7 @@ fn times(m: &Six, x: &S) -> S {
     y
 }
 #[inline(always)]
-fn turned_times(m: &Six, x: &S) -> S {
+pub fn turned_times(m: &Six, x: &S) -> S {
     let mut y = [0.; 6];
     for i in 0..6 {
         for j in 0..6 {
@@ -127,13 +131,91 @@ fn answer(f: &Fixed, bound: f64, w: f64, v: &T) -> (f64, T, f64) {
 }
 
 impl Problem {
-    fn between(&self, p: &Pair, u: &[S]) -> S {
+    pub fn between(&self, p: &Pair, u: &[S]) -> S {
         let [a, b] = p.nodes;
         let mut v = if b == FIXED { [0.; 6] } else if let Some(l) = &p.link { times(l, &u[b]) } else { u[b] };
         if a != FIXED {
             (0..6).for_each(|k| v[k] -= u[a][k]);
         }
         v
+    }
+
+    /// One Newton step for each body on its own.
+    fn sweep(&self, fixed: &[Fixed], bound: &[f64], w: f64, u: &mut [S], near: &[Vec<usize>]) {
+        for i in 0..near.len() - 1 {
+            // Pull on the body at its present speed, and its stiffness if asked for.
+            let look = |u: &[S], mut k: Option<&mut Six>| -> S {
+                let off: S = std::array::from_fn(|j| self.free[i][j] - u[i][j]);
+                let mut g = times(&self.mass[i], &off);
+                for &c in &near[i] {
+                    let pair = &self.pairs[c];
+                    let r = self.between(pair, u);
+                    let sign = if pair.nodes[0] == i { -1. } else { 1. };
+                    for s in pair.spots.clone() {
+                        let f = &fixed[s];
+                        let c = cross(&[r[3], r[4], r[5]], &f.at);
+                        let (x, q, part) = answer(f, bound[s], w, &[r[0] + c[0], r[1] + c[1], r[2] + c[2]]);
+                        if x <= 0. && part == 0. {
+                            continue;
+                        }
+                        let load = x.max(0.);
+                        let p: T = std::array::from_fn(|k| load * f.n[k] + part * q[k]);
+                        let t = cross(&f.at, &p);
+                        (0..3).for_each(|k| { g[k] += sign * p[k]; g[k + 3] += sign * t[k]; });
+                        if let Some(k) = &mut k {
+                            let mut line = |d: &T, w: f64| {
+                                let t = cross(&f.at, d);
+                                let l = [d[0], d[1], d[2], t[0], t[1], t[2]];
+                                for a in 0..6 {
+                                    for b in 0..6 {
+                                        k[a][b] += w * l[a] * l[b];
+                                    }
+                                }
+                            };
+                            let size = dot(&q, &q);
+                            for axis in 0..3 {
+                                line(&std::array::from_fn(|k| if k == axis { 1. } else { 0. }), w * part);
+                            }
+                            line(&f.n, w * (if x > 0. { 1. } else { 0. } - part));
+                            if part < 1. && part > 0. {
+                                line(&q, -w * part / size);
+                            }
+                        }
+                    }
+                }
+                g
+            };
+            let mut k = self.mass[i];
+            let g = look(u, Some(&mut k));
+            let d = solve_six(&mut k, &g);
+            let start = u[i];
+            let first = inner(&g, &d);
+            let (mut low, mut high, mut at_low, mut t) = (0., f64::INFINITY, first, 1.);
+            for _ in 0..4 {
+                u[i] = std::array::from_fn(|j| start[j] + t * d[j]);
+                let s = inner(&look(u, None), &d);
+                if s >= -0.1 * first {
+                    if s <= 0.1 * first || high.is_infinite() {
+                        break;
+                    }
+                    (low, at_low) = (t, s);
+                } else {
+                    high = t;
+                }
+                t = if s < 0. { low + (high - low) * at_low / (at_low - s) } else { 0.5 * (low + high) };
+            }
+        }
+    }
+
+    /// Speeds of all points: of the second body against the first.
+    pub fn point_speeds(&self, u: &[S]) -> Vec<T> {
+        self.pairs.iter().flat_map(|p| {
+            let r = self.between(p, u);
+            self.spots[p.spots.clone()].iter().map(move |s| {
+                let c = cross(&[r[3], r[4], r[5]], &s.at);
+                [r[0] + c[0], r[1] + c[1], r[2] + c[2]]
+            })
+        }).collect()
     }
 
     pub fn joined(&self) -> Vec<(usize, usize)> {
@@ -176,11 +258,24 @@ impl Problem {
         let (mut h, mut g, mut dv) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n], Vec::with_capacity(m));
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
         let arm = n - 1;
+        let mut near: Vec<Vec<usize>> = vec![Vec::new(); if law.sweeps > 0 { n } else { 0 }];
+        if law.sweeps > 0 {
+            for (k, p) in self.pairs.iter().enumerate() {
+                p.nodes.iter().filter(|&&b| b != FIXED && b != arm).for_each(|&b| near[b].push(k));
+            }
+        }
+        let mut level: Vec<f64> = vec![0.];
         for _ in 0..limit {
             cost.steps += 1;
             let soften = law.shrink.powi(cost.steps as i32 - 1) * (law.round > 0.) as u8 as f64;
             let round = 2. * w * law.round * soften;
             let began = Instant::now();
+            for _ in 0..law.sweeps {
+                self.sweep(&fixed, &bound, w, u, &near);
+            }
+            if law.sweeps > 0 {
+                speeds(self, u, &mut v);
+            }
             h.fill(ZERO);
             for i in 0..n {
                 let off: S = std::array::from_fn(|k| self.free[i][k] - u[i][k]);
@@ -319,9 +414,34 @@ impl Problem {
                 }
                 (s, c)
             };
+            let mut full = false;
+            if law.memory > 0 {
+                // The whole step will do unless the cost rises above the highest of the last few.
+                let energy = |t: f64| -> f64 {
+                    let mut e = t * flat + 0.5 * t * t * steep;
+                    for i in 0..m {
+                        let at: T = std::array::from_fn(|k| v[i][k] + t * dv[i][k]);
+                        let (x, q, _) = answer(&fixed[i], bound[i], w, &at);
+                        let size = dot(&q, &q);
+                        let b = bound[i];
+                        e += (if x > 0. { 0.5 * x * x } else { 0. } + if size <= b * b { 0.5 * size } else { b * size.sqrt() - 0.5 * b * b }) / w;
+                    }
+                    e
+                };
+                let (now, then) = (energy(0.), energy(1.));
+                // Energies are relative to this step's start; `gone` is what the steps before have taken off.
+                let gone = *level.last().unwrap_or(&0.);
+                let first = level.len().saturating_sub(law.memory);
+                let highest = level[first..].iter().fold(gone, |a, &b| a.max(b));
+                if gone + then - now <= highest {
+                    full = true;
+                    level.push(gone + then - now);
+                }
+                cost.searches += 2;
+            }
             let (mut low, mut high, mut t) = (0., f64::INFINITY, 1.);
-            let whole = slope(0.).0.abs();
-            for _ in 0..12 {
+            let whole = if full { 0. } else { slope(0.).0.abs() };
+            for _ in 0..if full { 0 } else { 12 } {
                 cost.searches += 1;
                 let (s, c) = slope(t);
                 if s.abs() <= 0.1 * whole {
@@ -361,8 +481,27 @@ impl Problem {
     }
 }
 
+/// a x = b for a symmetric positive block; a is used up.
+fn solve_six(a: &mut Six, b: &S) -> S {
+    let l = crate::newton::cholesky(a);
+    let mut x = *b;
+    for j in 0..6 {
+        for m in 0..j {
+            x[j] -= l[j][m] * x[m];
+        }
+        x[j] *= l[j][j];
+    }
+    for j in (0..6).rev() {
+        for m in j + 1..6 {
+            x[j] -= l[m][j] * x[m];
+        }
+        x[j] *= l[j][j];
+    }
+    x
+}
+
 #[inline(always)]
-fn add(to: &mut Six, k: &Six, sign: f64) {
+pub fn add(to: &mut Six, k: &Six, sign: f64) {
     for r in 0..6 {
         for j in 0..6 {
             to[r][j] += sign * k[r][j];
