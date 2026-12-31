@@ -61,7 +61,7 @@ OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 1200, 1  # Seconds; an
 MASS = dict(pieces=60, each=1, fewest=40, right=.25, tries=2, used=[], until=None, like=[])  # One hand a piece, as many different pieces as can be grasped.
 NEW_FROM, LIVE = 5001, Path('/mnt/dockyard/lego-robot-data/data/piles')  # Piles from this number on were built for the loop and come first.
 TRIES, SPACED, BESIDE = 7, .3, 2  # Moments of one play asked about at most; seconds between two of them; how many of the later ones are asked about at a time.
-MOMENT_S, GONE_S, FEW, MOST_GB = 45, 240, 4, 8.  # Processor's seconds for one moment (half of 64 took under 13, nine in ten under 25); seconds after which its job counts as lost; processes at work while no play waits; memory over which no more than FEW jobs are begun.
+MOMENT_S, GONE_S, FEW, MOST_GB = 90, 300, 4, 8.  # Processor's seconds for one moment (with the finer grasps half of 88 took under 33, and 17 were not done after 45); seconds after which its job counts as lost; processes at work while no play waits; memory over which no more than FEW jobs are begun.
 WRONG, HELD_S = 'wrong piece in the jaws', .3
 ADOPT_FROM, LOT = 104, 6  # Mass runs from this seed on are audited and handed over here; recordings a job.
 CHANGED, KEPT = (side, side.turning, demo_recorder, grasping, stand_mass), []  # Modules whose names some jobs replace.

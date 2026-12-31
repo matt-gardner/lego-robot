@@ -70,7 +70,7 @@ NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot b
 LOOKS_AWAY = math.radians(15)  # Of the base, from the direction to the piece: beyond it leans are taken for a base that faces the piece.
 TWISTS = 0.,  # Radians between the jaws' closing way and a piece's sides, in the order in which they are tried. Recordings always close square on.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
-TWIN_FROM, TWIN_LIKE, TWINS_ASKED = 80., (.03, math.radians(8)), 24  # Degrees of the wrist from which the same grasp half a turn round is asked for; metres and turn within which one is that; and how many are tried.
+TWIN_FROM, TWIN_LIKE, NEARLY_TWIN, TWINS_ASKED = 80., (.03, math.radians(8)), (.02, math.radians(29)), (24, 400)  # Degrees of the wrist from which the same grasp half a turn round is asked for; metres and turn within which one is that; the same for one with other leans or jaws askew, asked for where the very twin is blocked; and how many of each are tried.
 
 
 def turn_between(a, b):
@@ -584,15 +584,16 @@ class Continuation:
             elif min(abs(angle - math.degrees(joints[4])) for angle in wrists) > abs(mine) + 5:
                 why = 'the other side is longer still'
             else:
-                why, asked = 'no place for the pads on that side', 0
-                for option in options:
+                why = 'no place for the pads on that side'
+                off = lambda option: (np.linalg.norm(option[1] - plan['pose'][:3]), turn_between(quaternion(option[2]), half))
+                very = [option for option in options if (away := off(option))[0] <= TWIN_LIKE[0] and away[1] <= TWIN_LIKE[1]]
+                nearly = [option for option in options if (away := off(option))[0] <= NEARLY_TWIN[0] and TWIN_LIKE[1] < away[1] <= NEARLY_TWIN[1]]
+                for option in [*very[:TWINS_ASKED[0]], *nearly[:TWINS_ASKED[1]]]:
                     pose = np.r_[option[1], quaternion(option[2])]
-                    if turn_between(pose[3:], half) > TWIN_LIKE[1] or np.linalg.norm(pose[:3] - plan['pose'][:3]) > TWIN_LIKE[0]:
-                        continue
                     if any(np.linalg.norm(pose[:3] - old[:3]) < APART[0] * len(skip) and turn_between(pose[3:], np.asarray(old)[3:]) < APART[1] * len(skip) for old in skip):
                         why = 'it failed when carried out'
                         continue
-                    found, asked = make(option), asked + 1
+                    found = make(option)
                     if isinstance(found, str):
                         why = found
                     elif abs(turns(found)) < abs(mine):
@@ -600,8 +601,6 @@ class Continuation:
                         break
                     else:
                         why = 'the other side is longer still'
-                    if asked == TWINS_ASKED:
-                        break
         plan['twin'] = dict(wrist_deg=round(mine, 1), other_deg=None if other is None else round(other, 1), short_side_blocked=why, near_90=80 <= abs(mine) <= 100)
         return plan
 
