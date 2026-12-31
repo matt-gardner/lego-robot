@@ -45,7 +45,7 @@ from stand_mass import switches
 from turned_near_piece import fitting
 
 turning = side.turning
-NEAR, STAYS, FITS, AIMS, APART, ONE_IN, MOST = .04, (.004, 6.), (.006, 12.), (.010, 15.), 1., 5, 4
+NEAR, STAYS, FITS, AIMS, APART, ONE_IN, MOST, EMPTIES = .04, (.004, 6.), (.006, 12.), (.010, 15.), 1., 5, 4, 3
 DATA = Path('/mnt/data/lego-planner-takeover')
 
 
@@ -81,9 +81,10 @@ def look(arm, line, recording, motion, taken):
     rows = line['outcome']['touches']['rows']
     clear = lambda tick: not any(piece != target for _, piece, *_ in last_touch(rows, tick)) and not (last_touch(rows, tick) and held_up(arm, told, joints, tick))  # Later ones can only be answered by going up and over.
     near = [k for k, tick in enumerate(ticks) if 0 < tick < min(until, len(joints)) and told[tick - 1, 5] >= grasping.SHUT and at(tick)[1] < NEAR and clear(tick)]
-    if line['success']:
+    place, empties = line['command'] == 'place', 0
+    if line['success'] and not place:
         return [(near[0], 'at the piece, succeeded', right(ticks[near[0]]))] if near else [], seen
-    for k in near:
+    for k in near if not place else ():
         plan = taken['plan_rad'][k].astype(float)
         here, ends = at(ticks[k])[0], [arm.site(q) for q in plan[[15, 32, 49]]]
         if grasping.shut(plan) is None and all(np.linalg.norm(end[:3] - here[:3]) < STAYS[0] and math.degrees(grasping.turn_between(end[3:], here[3:])) < STAYS[1] for end in ends):
@@ -101,9 +102,13 @@ def look(arm, line, recording, motion, taken):
         seen.append(dict(tick=tick, closes=True, empty=empty))
         if empty:
             before = [k for k in near if ticks[k] < tick]
+            empties += 1
             if before and all(abs(ticks[before[-1]] - ticks[k]) * DT >= APART for k, *_ in chosen) and (fits := right(ticks[before[-1]])):
                 chosen.append((before[-1], 'closes empty', fits))
-            break
+            if not place or len(chosen) == EMPTIES:
+                break
+    if place and line['success'] and empties < 2:
+        return [], seen  # One that did well enough.
     if not chosen:
         for k in near:
             plan = taken['plan_rad'][k].astype(float)
@@ -159,7 +164,7 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
     right = row['off']['beside_mm'] <= 6 and abs(row['off']['high_mm']) <= 6 and turn <= 5
     extra = dict(moment=facts['moment'], state_repeats=True, attempt=f'{folder.parent.name}/{attempt}', source_state='attempt', made=f"own {line['command']}, " + ('right already' if right else 'stands free'), same_state=dict(id=label), play_moment=name,
                  play_success=bool(line['success']), policy=dict(set=folder.parent.name, attempt=attempt, decision=int(k), of=len(taken['time_s']), success=bool(line['success']), start=line.get('kind'), furthest=line['outcome'].get('furthest')),
-                 side=dict(id=label, place=name, way='stand', off=row['off'], source=line['trajectory'], piece=int(target), own=None), flow='held0', near_switch=row['near_switch'],
+                 side=dict(id=label, place=name, way='stand', off=row['off'], source=line['trajectory'], piece=int(target), own=None), flow='arrived', near_switch=row['near_switch'],
                  right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits])
     limits = trial.limits
     saved = keep_correction(types.SimpleNamespace(data=DATA / 'data', corrections=args.out), dict(name=label, recording=line['trajectory'], late=line['late'], weights=line['weights'], motion=str(folder / 'motion' / f'{attempt}.npz')), recording,
@@ -200,9 +205,8 @@ def main():
     parser.add_argument('--not-piles', type=Path, nargs='+', required=True)
     parser.add_argument('--processes', type=int, default=6)
     parser.add_argument('--watch', action='store_true')
-    parser.add_argument('--places', type=Path, help='instead of the grasps the failed places named in this file (first word of a line that ends with "the grasp fails")')
+    parser.add_argument('--places', action='store_true', help='the places instead of the grasps: up to EMPTIES of their empty closings, of those that succeeded only where there were two or more')
     args = parser.parse_args()
-    places = {line.split()[0] for line in args.places.read_text().splitlines() if line.strip().endswith('the grasp fails')} if args.places else set()
     (args.out / 'looked').mkdir(parents=True, exist_ok=True)
     for name in ('piles', 'robot', '.rust-pile-flat-index.json'):
         if not (args.out / name).is_symlink():
@@ -220,9 +224,9 @@ def main():
                 if key in asked:
                     continue
                 asked.add(key)
-                if (key not in places if args.places else line['command'] != 'grasp') or not line.get('motion', True) or line['pile'] in barred or ask_only(line['pile']):
+                if line['command'] != ('place' if args.places else 'grasp') or not line.get('motion', True) or line['pile'] in barred or ask_only(line['pile']):
                     words['not for this'] += 1
-                elif line['success'] and int(hashlib.sha256(key.encode()).hexdigest(), 16) % ONE_IN:
+                elif not args.places and line['success'] and int(hashlib.sha256(key.encode()).hexdigest(), 16) % ONE_IN:
                     words['succeeded, not drawn'] += 1
                 elif not (args.out / 'looked' / f'{key}.json').exists():
                     yield args, line
