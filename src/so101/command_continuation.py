@@ -405,13 +405,13 @@ class Place(Going):
             way[:, 5] = CLOSED
             way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
             shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
-            if any(arm.hits(q, self.others, touch=True) or self.others.query(held(q))[0].min() < PIECE_ROOM for q in shown):
+            if any(arm.hits(q, self.others, touch=True) or planner.any_within(self.others, held(q), PIECE_ROOM) for q in shown):
                 why = 'a piece is in the way'
             elif not arm.passes_itself([*shown, *down[::10], *down[-1:]]):
                 why = JAMMED
             elif not arm.camera_clear([*shown, *down[-1:]], self.others):
                 why = 'camera would pass through a piece'
-            elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or self.others.query(held(down[-1]))[0].min() < PIECE_ROOM):
+            elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or planner.any_within(self.others, held(down[-1]), PIECE_ROOM)):
                 why = 'no room at the goal'
             else:
                 found.append((rise, way, down, turned))
@@ -444,7 +444,7 @@ class Place(Going):
         shown = way[np.unique(np.linspace(0, len(way) - 1, 25).astype(int))]
         sites = [arm.site(q) for q in shown]
         pieces = [in_hand @ rotation(there[3:]).T + there[:3] for there in sites]
-        if any(arm.hits(q, self.others, touch=True) for q in shown) or min(self.others.query(piece)[0].min() for piece in pieces) < PIECE_ROOM:
+        if any(arm.hits(q, self.others, touch=True) for q in shown) or any(planner.any_within(self.others, piece, PIECE_ROOM) for piece in pieces):
             return 'a piece is in the slanted way'
         return None if arm.camera_clear([*shown], self.others) else 'camera would pass through a piece'
 

@@ -6,6 +6,7 @@ simulated pile. ``plan`` returns joint waypoints for one command or raises
 """
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -16,6 +17,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 TABLE_Z = -0.003
+KNOWN = 200_000  # Answers that an arm remembers of each kind, some 60 MB.
 CLOSED = -0.17453
 OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring pieces.
 OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
@@ -218,6 +220,26 @@ def thinned(tree, step=24, least=5000):
     return cKDTree(np.asarray(tree.data)[::step]) if tree.n >= least else None
 
 
+@lru_cache(maxsize=32)
+def contents(tree):
+    """What tells a tree from others with other points. The planner makes the same trees anew for each of its tries."""
+    return hashlib.sha256(np.ascontiguousarray(tree.data).tobytes()).digest()
+
+
+def any_within(tree, points, reach):
+    """Whether any of ``points`` is nearer than ``reach`` to one in ``tree``. Far quicker than to measure how near each is."""
+    return bool(np.isfinite(tree.query(points, distance_upper_bound=reach)[0]).any())
+
+
+def remembered(known, key, find):
+    """``find()``, asked once for each ``key``."""
+    if key not in known:
+        if len(known) >= KNOWN:
+            known.clear()
+        known[key] = find()
+    return known[key]
+
+
 def ball_of(hull):
     """Middle and radius of a ball that holds a ``Delaunay`` hull, made once."""
     if not hasattr(hull, 'ball'):
@@ -246,6 +268,7 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+        self.known, self.solved, self.dropped = {}, {}, {}  # Answers of ``hand_hits``, ``ik`` and ``finger_drop``: a command that is tried again from the same state asks the same.
         boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
@@ -274,6 +297,11 @@ class Arm:
 
     def ik(self, position, heading, seed, pitch=0.):
         """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""
+        key = np.r_[np.asarray(position, float), float(heading), np.asarray(seed, float), float(pitch)].tobytes()
+        found = remembered(self.solved, key, lambda: self._ik(position, heading, seed, pitch))
+        return None if found is None else found.copy()
+
+    def _ik(self, position, heading, seed, pitch):
         solve = lambda seed, **extra: self.robot.ik(self.world, 'grasp', list(map(float, position)), float(heading), seed=list(map(float, seed)), **extra)
         q, _, _, ok = solve(seed)
         for _ in range(2 if pitch else 0):  # The arm's plane depends on the pan angle, so refine it once.
@@ -332,7 +360,8 @@ class Arm:
             back = rotation(pose[3:]).T
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
-        return self._hits(links, FINGERS, tree, touch)
+        # Remembered for each finger, as only one of them moves with the jaw.
+        return any(remembered(self.known, (link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()), lambda: self._hits(links, (link,), tree, touch)) for link in FINGERS)
 
     def contact(self, site, turn, piece):
         """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
@@ -345,6 +374,9 @@ class Arm:
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        return remembered(self.dropped, (float(jaw), turn.tobytes()), lambda: self._finger_drop(turn, jaw))
+
+    def _finger_drop(self, turn, jaw):
         self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
         lowest = 0.
         for link, kind, position, shape_turn, shapes, _ in self.shapes:
@@ -537,14 +569,13 @@ def grasp_sites(cloud, heading, floor=None):
         low, high = side.min(), side.max()
         if high - low > MAX_GRASP_WIDTH:
             continue
-        levels = []
-        for z in np.arange(height.max(), height.min() - 1e-9, -.0005):
-            level = side[np.abs(height - z) <= .0011]  # Wider than half the sampling spacing, so both sides appear.
-            if len(level) >= 2 and np.ptp(level) >= .8 * (high - low):
-                levels.append((z, level.min(), level.max()))
-        if not levels:
+        z = np.arange(height.max(), height.min() - 1e-9, -.0005)
+        level = np.abs(height - z[:, None]) <= .0011  # Wider than half the sampling spacing, so both sides appear.
+        left, right = np.where(level, side, np.inf).min(1), np.where(level, side, -np.inf).max(1)
+        good = (level.sum(1) >= 2) & (right - left >= .8 * (high - low))
+        if not good.any():
             continue
-        z, left, right = np.array(levels).T
+        z, left, right = z[good], left[good], right[good]
         if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > MAX_SIDE_SLOPE:
             continue
         grip = max(min((z[0] + z[-1]) / 2, height.mean(), z[0] - .003), z[-1])
