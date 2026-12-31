@@ -151,7 +151,7 @@ def play_job(args, arm, part, rows):
         wrong = arm if both and not pressed else None  # Something else is between the jaws, as a container's wall.
         print(f'{part}: jaws at {math.degrees(demo.world.joints()[5]):.0f} deg touch', Counter(touched), 'let go first' if wrong else '', flush=True)
         stage = 'gripped' if pressed else 'touching' if target in grasping.arm_touches(demo.world) else 'touching others' if grasping.arm_touches(demo.world) else 'near' if np.linalg.norm(now.clouds[target] - arm.site(demo.world.joints())[:3], axis=1).min() < .04 else 'on the way'
-        for number, there in enumerate([own, *continuation.places_free(now, target, 'place', rng, 2, own)]):
+        for number, there in enumerate([own, *continuation.places_free(now, target, 'place', rng, getattr(args, 'others', 2), own)]):
             rows.append(answer(args, slot, moment, target, there, number, state_of(f'{name}-at{rest}', tick, play['recording'], target, goal, 'play: went wrong', policy=dict(attempt=name, weights=weights), source_state='play'), whole, stage, pressed, own=not number, wrong=wrong))
     elif kind == 'rest':
         tick, moment, own = same(), Moment(trial), [float(v) for v in goal]
@@ -353,6 +353,8 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('--play', type=Path)
     parser.add_argument('--at', type=float, nargs='*', default=[2.5, 3.5, 4.5, 6.5, 8.5])
+    parser.add_argument('--parts', nargs='+', choices=('at', 'rest', 'held', 'turned'), default=['at', 'rest', 'held', 'turned'], help='with --play: only these')
+    parser.add_argument('--others', type=int, default=2, help='with --play: other goals asked from each of the moments --at')
     parser.add_argument('--held', type=int, default=16)
     parser.add_argument('--turned', type=int, default=4)
     parser.add_argument('--wrong', action='store_true', help='with --not-piles: another piece than the told one is in the jaws')
@@ -379,6 +381,7 @@ def main():
         if pile in names or not int(hashlib.sha256(pile.encode()).hexdigest(), 16) % 5:
             parser.error(f'{pile} is only for measuring')
         jobs = ['rest:0'] + [f'at:{at:g}' for at in args.at] + ['rest:1', 'rest:2', 'held:0', 'held:1'] + [f'turned:{n}' for n in range(args.turned)]
+        jobs = [job for job in jobs if job.split(':')[0] in args.parts]
     elif args.tests:
         jobs = [name + ':hard' * args.hard for name in sorted({row['trajectory'].split('/')[0] for row in json.loads(args.tests.read_text())})]
     else:
