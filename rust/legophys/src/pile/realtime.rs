@@ -480,7 +480,7 @@ fn dump(p: &Problem, u: &[[f64; 6]]) -> String {
         writeln!(s, "{}", line(&mut head.into_iter().chain(link))).unwrap();
     }
     for x in &p.spots {
-        writeln!(s, "{}", line(&mut x.at.into_iter().chain(x.normal).chain([x.gap, x.mu]).chain(x.impulse).chain([x.damp]))).unwrap();
+        writeln!(s, "{}", line(&mut x.at.into_iter().chain(x.normal).chain([x.gap, x.mu]).chain(x.impulse).chain([x.damp]).chain(x.reach).chain(x.couple))).unwrap();
     }
     s
 }

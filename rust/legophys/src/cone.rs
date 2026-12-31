@@ -247,7 +247,10 @@ impl Point {
 /// Steps that Newton's method may take where the quick way has not settled.
 const DESCENT: usize = 48;
 /// Solves with slips that stay, where slips that follow did not settle.
-const ROUNDS: usize = 3;
+const ROUNDS: usize = 2;
+/// Further steps that slips which follow may take until the change is small enough: often it nearly is, and to begin
+/// again takes longer.
+const LONGER: usize = 8;
 
 impl Problem {
     /// Mass times what is missing to the speeds without contacts, and all contacts' pulls and stiffnesses.
@@ -372,7 +375,10 @@ impl Problem {
         points.iter_mut().for_each(|c| c.begin(c.soft * speed));
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
-        for step in 1..=path.steps {
+        for step in 1..=path.steps + if follow { LONGER } else { 0 } {
+            if step > path.steps && cost.change < path.loose && cost.missed < path.missed {
+                return true;
+            }
             cost.steps += 1;
             let began = Instant::now();
             points.iter_mut().for_each(|c| c.prepare(c.soft * speed * speed, path.shrink));
