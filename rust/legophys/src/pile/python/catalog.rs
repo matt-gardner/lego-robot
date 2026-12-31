@@ -64,7 +64,7 @@ struct Material {
     density_kg_m3: f64,
     friction: f64,
     measured: bool,
-    /// Optional rolling-resistance length (m); default rolling::NOMINAL_M.
+    /// Optional rolling-resistance length (m); default NOMINAL_ROLLING_M.
     #[serde(default)]
     rolling_resistance_m: Option<f64>,
 }
@@ -396,8 +396,7 @@ pub(super) fn parse(text: &str) -> Result<Loaded, String> {
             center: Point3::from(center),
             inverse_inertia,
             friction: m.material.friction,
-            rolling_resistance: m.material.rolling_resistance_m.unwrap_or(crate::rolling::NOMINAL_M) * 1000.,
-            narrow_geometry: Default::default(),
+            rolling_resistance: m.material.rolling_resistance_m.unwrap_or(NOMINAL_ROLLING_M) * 1000.,
         },
         body: Body {
             velocity: V::zeros(),

@@ -497,7 +497,7 @@ fn speculative_vertices_inner<D: Copy + Default>(
     const MERGE_V: f32 = 0.5;
     let mut out = Vec::new();
     for m in manifolds {
-        if m.points.is_empty() || m.subshape1 == crate::spin_predict::MARK {
+        if m.points.is_empty() || m.subshape1 == u32::MAX {
             continue;
         }
         let (Some(l1), Some(l2)) = (leaf(first, m.subshape1), leaf(second, m.subshape2)) else { continue };
@@ -520,7 +520,7 @@ fn speculative_vertices_inner<D: Copy + Default>(
         let d = faces(face).unwrap()[k].1;
         // Existing rows, as points on the partner (its leaf frame).
         let existing: Vec<Point3<f32>> = m.points.iter().map(|p| if face_is_1 { p.local_p2 } else { p.local_p1 }).collect();
-        let mut mk = ContactManifold::<(), D>::with_data(crate::spin_predict::MARK, crate::spin_predict::MARK, ());
+        let mut mk = ContactManifold::<(), D>::with_data(u32::MAX, u32::MAX, ());
         let (sp1, sp2) = (m.subshape_pos1.unwrap_or_default(), m.subshape_pos2.unwrap_or_default());
         for q in vertices(other).unwrap() {
             let s = pos * q;

@@ -5,7 +5,7 @@ use super::*;
 fn legacy_bytes(world: &World, tag: u8) -> Vec<u8> {
     let mut framed = b"LEGOPHYS\x00".to_vec();
     framed.push(tag);
-    framed.extend(super::super::legacy_snapshot::with(|| bincode::serialize(world).unwrap()));
+    framed.extend(super::super::legacy_snapshot::with_version(7, || bincode::serialize(world).unwrap()));
     framed
 }
 
@@ -38,7 +38,7 @@ fn format6_snapshot_restores_and_steps() {
 #[test]
 fn old_contacts_are_read_past_in_every_format() {
     let shapes = [(SharedShape::cuboid(5., 5., 5.), Isometry3::translation(0f32, 0., 9.99))];
-    let mut pair = Pair { curved_warm: vec![(1, 2, Point3::origin(), V::x())], nstale_last: vec![(1, 2), (3, 4)], nstale_degenerate: vec![(5, 6)], ..Pair::default() };
+    let mut pair = OldPair { curved_warm: vec![(1, 2, Point3::origin(), V::x())], nstale_last: vec![(1, 2), (3, 4)], nstale_degenerate: vec![(5, 6)], ..OldPair::default() };
     for (shape, at) in &shapes {
         crate::guarded::manifolds(&crate::hull_support::Dispatcher, at, shape.as_ref(), shape.as_ref(), 0.1, &mut pair.manifolds, &mut pair.workspace);
     }

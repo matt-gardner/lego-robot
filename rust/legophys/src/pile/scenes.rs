@@ -25,7 +25,7 @@ impl Scene {
         Scene {
             table: SharedShape::cuboid(2000., 2000., 10.),
             static_friction: vec![],
-            parts: vec![Part { shape, annuli, center: mass.local_com.cast(), inverse_inertia, friction, rolling_resistance, narrow_geometry: Default::default() }],
+            parts: vec![Part { shape, annuli, center: mass.local_com.cast(), inverse_inertia, friction, rolling_resistance }],
             poses: vec![Isometry3::translation(0., 0., -10.), Isometry3::translation(at[0], at[1], at[2])],
             bodies: vec![still(0., M::zeros()), still(1., inverse_inertia)],
             memory: Default::default(),
@@ -44,7 +44,6 @@ impl Scene {
             parts: &self.parts,
             static_friction: &self.static_friction,
             table_annuli: &SOLID,
-            static_parts: None,
         }
     }
 

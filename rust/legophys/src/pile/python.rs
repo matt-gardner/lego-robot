@@ -18,8 +18,6 @@ mod overlap_query;
 mod arm_pile_unify;
 #[cfg(test)]
 mod snapshot_legacy;
-#[cfg(test)]
-pub(crate) mod target52;
 
 /// First reported id of a static box (ids are STATIC_ID_BASE + k, never body ids).
 pub(crate) const STATIC_ID_BASE: usize = 1_000_000;
@@ -101,8 +99,6 @@ struct World {
     table_leaves: Vec<(usize, f64)>,
     #[serde(skip)]
     table_annuli: crate::collision::Annuli,
-    #[serde(skip)]
-    static_leaves: Option<crate::pile::StaticLeaves>,
     #[serde(skip)]
     impulse_observer: crate::impulse_ledger::Observer,
     /// N1: set when a step panicked or left a non-finite pose/velocity.
@@ -206,15 +202,6 @@ impl World {
         self.memory = Default::default();
         self.table_leaves.clear();
         self.table_annuli = crate::collision::Annuli::new();
-        self.static_leaves = if self.static_parts.is_empty() {
-            None
-        } else {
-            let boxes = self.box_leaves();
-            let prefix = if boxes.len() == 1 { boxes[0].1.clone() } else { SharedShape::compound(boxes) };
-            let table_pose: Isometry3<f32> = self.poses[0].cast();
-            let bounds = self.static_part_leaves().iter().map(|(local, leaf)| leaf.compute_aabb(&(table_pose * local))).collect();
-            Some(crate::pile::StaticLeaves { prefix, bounds })
-        };
         for (k, s) in self.statics.iter().enumerate() {
             self.table_leaves.push((STATIC_ID_BASE + k, s.friction));
         }
@@ -274,7 +261,6 @@ impl World {
             static_parts: vec![],
             table_leaves: vec![],
             table_annuli: crate::collision::Annuli::new(),
-            static_leaves: None,
             impulse_observer: crate::impulse_ledger::Observer::default(),
             poisoned: None,
             initial_repaired: false,
@@ -644,22 +630,19 @@ impl World {
     /// exact fallbacks), for tests that require them to be 0 per scene:
     /// epa_panics (tube/annular support-map EPA), epa_fallbacks (answered by
     /// the exact support-function MTD instead of dropped), epa_inconsistent
-    /// (cold-query EPA rows rejected), manifold_warm_retries (pile pair
-    /// manifold recomputed cold after a caught panic). reset=True zeroes them.
+    /// (cold-query EPA rows rejected). reset=True zeroes them.
     #[staticmethod]
     #[pyo3(signature=(reset=false))]
     fn caught_panic_counters(reset: bool) -> std::collections::BTreeMap<&'static str, u64> {
         use std::sync::atomic::Ordering::Relaxed;
         let c = [("epa_panics", &crate::tube::EPA_PANICS), ("epa_fallbacks", &crate::tube::EPA_FALLBACKS),
-                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("epa_inconsistent_solver", &crate::tube::EPA_INCONSISTENT_SOLVER), ("manifold_warm_retries", &crate::pile::WARM_RETRIES), ("panics_repeated", &crate::guarded::PANICS)];
+                 ("epa_inconsistent", &crate::tube::EPA_INCONSISTENT), ("epa_inconsistent_solver", &crate::tube::EPA_INCONSISTENT_SOLVER), ("panics_repeated", &crate::guarded::PANICS)];
         c.iter().map(|(k, v)| (*k, if reset { v.swap(0, Relaxed) } else { v.load(Relaxed) })).collect()
     }
-    /// Toggle observational recording only; this does not change solver quality. `substeps=True` also
-    /// records substep-resolved detail (row `substep` tags, one row per substep, `body_velocities`) for exact
-    /// per-row work; default off keeps the per-tick aggregate (tick-total rows, the pre-substep field set).
-    #[pyo3(signature=(enabled=true, substeps=false))]
-    fn configure_impulse_ledger(&mut self, enabled: bool, substeps: bool) {
-        self.impulse_observer.configure_substeps(enabled, substeps);
+    /// Toggle observational recording only; this does not change what the step does.
+    #[pyo3(signature=(enabled=true))]
+    fn configure_impulse_ledger(&mut self, enabled: bool) {
+        self.impulse_observer.configure(enabled);
     }
     fn clear_impulse_ledger(&mut self) {
         self.impulse_observer.invalidate();
@@ -675,7 +658,7 @@ impl World {
         }
         let Some(last) = &self.impulse_observer.last else { return Ok(None) };
         let me = Some(body_id);
-        let contacts = last.all_pairs().filter(|r| r.a.body_id == me || r.b.body_id == me).map(|r| {
+        let contacts = last.pairs.iter().filter(|r| r.a.body_id == me || r.b.body_id == me).map(|r| {
             let body_is_a = r.a.body_id == me;
             let other = if body_is_a { &r.b } else { &r.a };
             (body_is_a, other.kind, other.link_id.or(other.body_id), r.impulse_on_b_world_ns, r.normal_impulse_on_b_world_ns)
@@ -689,37 +672,14 @@ impl World {
         if body_id.is_some_and(|id| id >= self.bodies.len()) {
             return Err(PyValueError::new_err("unknown body ID (arm link IDs use a separate namespace)"));
         }
-        let mut last = serde_json::to_value(self.impulse_observer.last.as_ref().map(|l| l.complete()))
+        let mut last = serde_json::to_value(self.impulse_observer.last.as_ref())
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        let detail = self.impulse_observer.last.as_ref().is_some_and(|l| l.substep_detail);
-        if let (false, Some(object)) = (detail, last.as_object_mut()) {
-            // Per-tick aggregate export: exactly the pre-substep-resolution field set.
-            object.remove("substeps");
-            object.remove("body_velocities");
-            if object.get("discarded_attempts").and_then(|v| v.as_u64()) == Some(0) {
-                object.remove("discarded_attempts");
-            }
-            if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
-                for row in rows.iter_mut() {
-                    if let Some(r) = row.as_object_mut() { r.remove("substep"); }
-                }
-            }
-        }
         if let (Some(id), Some(object)) = (body_id, last.as_object_mut()) {
             if let Some(rows) = object.get_mut("pairs").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["a"]["body_id"].as_u64() == Some(id as u64)
                     || row["b"]["body_id"].as_u64() == Some(id as u64));
             }
-            if let Some(rows) = object.get_mut("pose_corrections").and_then(|v| v.as_array_mut()) {
-                rows.retain(|row| row["endpoint"]["body_id"].as_u64() == Some(id as u64));
-            }
             if let Some(rows) = object.get_mut("gravity").and_then(|v| v.as_array_mut()) {
-                rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
-            }
-            if let Some(rows) = object.get_mut("integration_steps").and_then(|v| v.as_array_mut()) {
-                rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
-            }
-            if let Some(rows) = object.get_mut("body_velocities").and_then(|v| v.as_array_mut()) {
                 rows.retain(|row| row["body_id"].as_u64() == Some(id as u64));
             }
         }
@@ -889,11 +849,6 @@ impl World {
             .as_ref()
             .map_or_else(Vec::new, |r| r.current_self_contacts())
     }
-    /// perf (coordinator, generation): while `on`, the stick/exact path (STICK_FIRST, STICK_EXACT and so
-    /// COLLAPSE/SKIP) and DIAG_NO_PROJ are ignored and the stock solver runs. PROCESS-WIDE, not per world.
-    fn set_stock_override(&self, on: bool) {
-        crate::set_stock_override(on);
-    }
     /// Enable a rolling cumulative sampled-motion budget; never changes dynamics.
     #[pyo3(signature=(window_s, max_motion_m=0.0001))]
     fn configure_settlement(&mut self, window_s: f64, max_motion_m: f64) -> PyResult<()> {
@@ -996,62 +951,6 @@ impl World {
         )?;
         Ok(d)
     }
-    /// Diagnostic: drain per-sweep solver residual records (sweep, max squared update, worst row pair).
-    fn solver_curves(&self) -> Vec<(u32, f64, [usize; 2])> {
-        crate::narrow_profile::take_curves()
-    }
-    /// Opt-in current-thread inner narrowphase counters; not snapshot/physical state.
-    #[pyo3(signature=(reset=false))]
-    fn narrow_profile<'py>(&self, py: Python<'py>, reset: bool) -> PyResult<Bound<'py, PyDict>> {
-        let stats = crate::narrow_profile::snapshot(reset);
-        let result = PyDict::new(py);
-        result.set_item("enabled", crate::narrow_profile::enabled())?;
-        result.set_item("scope","current thread; nested wall timings; reset/capture immediately around step for step-only attribution")?;
-        let stages = PyDict::new(py);
-        for (i, name) in crate::narrow_profile::NAMES.iter().enumerate() {
-            let row = PyDict::new(py);
-            row.set_item("calls", stats.calls[i])?;
-            row.set_item("wall_s", stats.seconds[i])?;
-            stages.set_item(name, row)?;
-        }
-        result.set_item("stages", stages)?;
-        result.set_item("static_polys_prepared", stats.static_polys)?;
-        result.set_item("dynamic_polys_prepared", stats.dynamic_polys)?;
-        result.set_item("dynamic_points_prepared", stats.dynamic_points)?;
-        result.set_item("dynamic_normals_prepared", stats.dynamic_normals)?;
-        result.set_item("dynamic_edges_prepared", stats.dynamic_edges)?;
-        result.set_item("local_cache_hits", stats.cache_hits)?;
-        result.set_item("local_cache_builds", stats.cache_builds)?;
-        result.set_item("local_cache_identity_misses", stats.cache_identity_misses)?;
-        result.set_item("exact_bounds_tests", stats.exact_bounds_tests)?;
-        result.set_item("exact_bounds_rejects", stats.exact_bounds_rejects)?;
-        result.set_item("points_for_exact_bounds", stats.points_for_exact_bounds)?;
-        result.set_item("solver_rows", stats.solver_rows)?;
-        result.set_item("candidate_pairs", stats.candidate_pairs)?;
-        result.set_item("sweeps", stats.sweeps)?;
-        result.set_item("islands", stats.islands)?;
-        result.set_item("largest_island_rows", stats.largest_island_rows)?;
-        result.set_item("row_updates", stats.row_updates)?;
-        result.set_item("zero_delta_updates", stats.zero_delta_updates)?;
-        result.set_item("rows_computed", stats.rows_computed)?;
-        result.set_item("roll_rows", stats.roll_rows)?;
-        result.set_item("roll_active", stats.roll_active)?;
-        result.set_item("zero_plus_hits", stats.zero_plus_hits)?;
-        result.set_item("rounds", stats.rounds)?;
-        result.set_item("woken_by_arm", stats.woken_by_arm)?;
-        result.set_item("direct_solved_given_up", stats.direct.to_vec())?;
-        result.set_item("rounds_ended_settled_stuck_limit", stats.rounds_ended)?;
-        {
-            let pr: Vec<(usize, usize, u64, u64, u64)> = crate::narrow_profile::PAIR_ROWS.with(|m| {
-                let mut v: Vec<_> = m.borrow().iter().map(|(k, c)| (k[0], k[1], c[0], c[1], c[2])).collect();
-                if reset { m.borrow_mut().clear(); }
-                v.sort_unstable();
-                v
-            });
-            result.set_item("pair_rows", pr)?;
-        }
-        Ok(result)
-    }
     fn profile(&self) -> Option<[f64; 7]> {
         self.robot.as_ref()?.external.as_ref().map(|d| d.profile)
     }
@@ -1069,13 +968,13 @@ impl World {
     fn arm_depth(&self) -> f64 {
         self.robot.as_ref().map_or(0., |r| r.depth * 0.001)
     }
-    /// Normal force (N) of the two jaws on `body` in the last solver step, whose length is dt / substeps.
+    /// Normal force (N) of the two jaws on `body` over the last tick.
     fn jaw_loads(&self, body: usize) -> PyResult<[f64; 2]> {
         if body == 0 || body >= self.bodies.len() {
             return Err(PyValueError::new_err("unknown dynamic body"));
         }
         Ok(self.robot.as_ref().map_or([0.; 2], |r| {
-            r.jaw_loads(body, self.dt / arm_solver_steps(r, !self.parts.is_empty()) as f64)
+            r.jaw_loads(body, self.dt)
         }))
     }
     /// Pieces that slept in the last tick: they have long been still, and nothing that moves is near.
@@ -1175,34 +1074,6 @@ impl World {
                 [x.x, x.y, x.z, v.x, v.y, v.z, ke]
             })
             .collect())
-    }
-    fn fresh_depth_mm(&self) -> PyResult<(f64, usize, usize)> {
-        if !self.parts.is_empty() || self.robot.is_some() {
-            return Err(PyValueError::new_err("requires homogeneous arm-free pile"));
-        }
-        let shape = |i| if i == 0 { &self.table } else { &self.shape };
-        let boxes: Vec<_> = self
-            .poses
-            .iter()
-            .enumerate()
-            .map(|(i, p)| shape(i).compute_aabb(&p.cast()))
-            .collect();
-        let mut best = (0., 0, 0);
-        for b in 1..self.poses.len() {
-            for a in 0..b {
-                if !boxes[a].intersects(&boxes[b]) {
-                    continue;
-                }
-                let relative = self.poses[a].inv_mul(&self.poses[b]);
-                let hit = deepest_contact(shape(a), shape(b), &relative);
-                if let Some((depth, _, _)) = hit {
-                    if depth > best.0 {
-                        best = (depth, a, b);
-                    }
-                }
-            }
-        }
-        Ok(best)
     }
     /// How much each neighbour lifted a body in the last tick, in units of BRICK_KG * mm/s.
     fn support_impulses(&self, id: usize) -> Vec<(usize, f64)> {
@@ -1353,7 +1224,6 @@ impl World {
             parts: &self.parts,
             static_friction: &static_friction,
             table_annuli: &self.table_annuli,
-            static_parts: self.static_leaves.as_ref(),
         };
         let n = self.poses.len();
         let found = crate::pile::realtime::overlaps(&geometry, &self.poses, self.robot.as_ref().filter(|_| of_arm));
@@ -1401,7 +1271,6 @@ impl World {
             parts: &self.parts,
             static_friction: &static_friction,
             table_annuli: &self.table_annuli,
-            static_parts: self.static_leaves.as_ref(),
         };
         let mut depth = 0f32;
         if !self.initial_repaired && crate::pile::initial_repair_on() && !self.parts.is_empty() {

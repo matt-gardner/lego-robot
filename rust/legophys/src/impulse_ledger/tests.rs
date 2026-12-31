@@ -34,11 +34,9 @@ fn vector_couple_units_and_reference_moments_are_explicit() {
 fn arm_link_zero_never_aliases_static_body_zero() {
     let observer = Observer::default();
     let capture = Capture::begin(&observer, 0, 0.002, 0, true);
-    arm_template(0, ArmTemplate { producer: "test_self", a: Endpoint::arm(0,None,false),
-        b: Endpoint::arm(1,None,false), point_mm: V::zeros(), arms_mm: [V::zeros();2],
-        normal: V::x(), gap_mm: 0., speculative: false });
-    arm_final(0,V::x(),V::zeros());
-    arm_finish_pass(1);
+    assert!(pair("test_self", "solver_final", Endpoint::arm(0,None,false), Endpoint::arm(1,None,false),
+        V::zeros(), [V::zeros();2], V::x(), 0., false, V::x(), V::zeros()));
+    arm_finish_pass();
     let ledger = capture.finish();
     assert!(ledger.body_velocity_impulses_complete);
     assert!(!ledger.full_arm_momentum_complete && !ledger.static_reaction_impulses_complete);

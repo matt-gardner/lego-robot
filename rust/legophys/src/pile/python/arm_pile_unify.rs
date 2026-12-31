@@ -219,8 +219,8 @@ fn the_ledger_explains_every_change_of_speed_in_a_throw() {
     w.control(goal).unwrap();
     let n = w.bodies.len();
     w.bodies[n - 1].velocity = V::new(0., 3000., 0.);
-    w.impulse_observer.configure_substeps(true, true);
     let mut most = 0f64;
+    w.impulse_observer.configure(true);
     for tick in 0..300 {
         let v0: Vec<V> = w.bodies.iter().map(|b| b.velocity).collect();
         w.step(1).unwrap();
@@ -259,7 +259,7 @@ fn a_held_brick_is_moved_by_its_contacts_alone() {
     w.control([lift[0], lift[1], lift[2], lift[3], lift[4], lift[5]]).unwrap();
     w.step(1000).unwrap();
     assert!(w.poses[held].translation.z > 6.61 + 5., "fixture brick must be lifted in the jaws");
-    w.impulse_observer.configure_substeps(true, true);
+    w.impulse_observer.configure(true);
     let m = 1. / w.bodies[held].inverse_mass;
     let mut loaded = 0usize;
     for tick in 0..200 {

@@ -1,9 +1,8 @@
 //! The real-time step: one implicit step per tick for the pile and the arm together, from one contact search
-//! (fast_contacts.rs) and one solve with slightly soft contacts (src/soft.rs, src/cone.rs). LEGOPHYS_REALTIME=0 takes the
-//! older step with its substeps instead.
+//! (fast_contacts.rs) and one solve with slightly soft contacts (src/soft.rs, src/cone.rs).
 use super::*;
 use crate::fast_touch::Touch;
-use crate::newton::{Six, FIXED};
+use crate::newton::{Six, Symbolic, FIXED};
 use crate::soft::{Law, Pair as Couple, Path, Problem, Spot};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -309,6 +308,23 @@ pub(crate) fn part_overlaps(geometry: &Geometry, poses: &mut [Isometry3<f64>], b
 /// Each takes away about a tenth of an overlap.
 const PARTINGS: usize = 200;
 
+/// The order of elimination; that of the last solve if the same bodies touch.
+fn order_of(nodes: usize, joined: Vec<(usize, usize)>) -> std::rc::Rc<Symbolic> {
+    type Known = Option<(usize, Vec<(usize, usize)>, std::rc::Rc<Symbolic>)>;
+    thread_local! { static LAST: RefCell<Known> = const { RefCell::new(None) }; }
+    LAST.with(|last| {
+        let mut last = last.borrow_mut();
+        match &*last {
+            Some((n, j, s)) if *n == nodes && *j == joined => s.clone(),
+            _ => {
+                let s = std::rc::Rc::new(Symbolic::new(nodes, &joined));
+                *last = Some((nodes, joined, s.clone()));
+                s
+            }
+        }
+    })
+}
+
 /// How far (mm) a piece may end inside another for want of a contact before the tick is done again.
 const THROUGH: f64 = 0.05;
 
@@ -372,9 +388,9 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], me
             before = a.before;
         } else {
             before = robot.direct().0;
-            robot.prepare(t, dt, poses, bodies, geometry);
+            robot.prepare(t, dt, poses);
         }
-        let (speeds, inverse, _) = robot.direct();
+        let (speeds, inverse) = robot.direct();
         (free, joints) = (speeds, inverse.try_inverse().expect("the arm's mass matrix"));
     }
     let armed = busy();
@@ -468,7 +484,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], me
         }
     }
     let built = busy();
-    let order = direct::order(arm + 1, p.joined());
+    let order = order_of(arm + 1, p.joined());
     let ordered = busy();
     let mut deep = (0., 0);
     for (i, s) in p.spots.iter().enumerate() {
@@ -621,8 +637,7 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], me
         poses[b].translation.vector = middle.coords - poses[b].rotation * centre.coords;
     }
     if let Some(robot) = robot {
-        robot.take_direct(u[arm].into(), std::iter::empty());
-        robot.integrate(dt, bodies, &[], false);
+        robot.integrate(dt, u[arm].into());
         robot.record(&frames, dt, at_arm.into_iter());
     }
     let deepest = p.spots.iter().fold(0f64, |d, s| d.max(-s.gap));
@@ -698,8 +713,8 @@ mod tests {
         let annuli = crate::collision::Annuli::new();
         let mass = shape.mass_properties(1.);
         let inertia = (mass.reconstruct_inverse_inertia_matrix() * mass.mass()).cast::<f64>();
-        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(), inverse_inertia: inertia, friction: 0.5, rolling_resistance: 0., narrow_geometry: Default::default() }];
-        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let parts = vec![Part { shape: shape.clone(), annuli: annuli.clone(), center: mass.local_com.cast(), inverse_inertia: inertia, friction: 0.5, rolling_resistance: 0. }];
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &annuli, center: mass.local_com.cast(), inertia, parts: &parts, static_friction: &[], table_annuli: &crate::collision::SOLID };
         let turn = UnitQuaternion::from_axis_angle(&V::z_axis(), turned);
         let tilt = UnitQuaternion::from_axis_angle(&V::y_axis(), 0.4);
         let mut poses = vec![Isometry3::translation(0., 0., -10.), Isometry3::from_parts(V::new(0., 0., 12.).into(), turn * tilt)];

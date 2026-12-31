@@ -833,7 +833,7 @@ mod choice_tests {
         // A plate with many corners just above the table: at rest four of them, spinning fast all.
         let corners: Vec<_> = (0..24).flat_map(|i| { let a = i as f32 * std::f32::consts::TAU / 24.; [Point3::new(30. * a.cos(), 30. * a.sin(), 1.), Point3::new(30. * a.cos(), 30. * a.sin(), -1.)] }).collect();
         let (table, shape) = (SharedShape::cuboid(500., 500., 10.), SharedShape::convex_hull(&corners).unwrap());
-        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID };
         let links = Links { shapes: &[], poses: &[], friction: [0.; 6] };
         let at = |tilt: f64| [Isometry3::identity(), Isometry3::new(Vector3::new(0., 0., 11.1), Vector3::x() * tilt)];
         let (mut finder, mut out) = (Finder::new(0.1), Vec::new());
@@ -883,7 +883,7 @@ mod choice_tests {
     fn the_points_of_a_rolling_rod_stay_under_its_axis() {
         // A rod of 1 mm radius rolls 0.02 mm per tick over the table, about its own axis (y).
         let (table, shape) = (SharedShape::cuboid(500., 500., 10.), SharedShape::cylinder(3.6, 1.));
-        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID };
         let links = Links { shapes: &[], poses: &[], friction: [0.; 6] };
         let (mut finder, mut out) = (Finder::new(0.1), Vec::new());
         for k in 0..60 {
@@ -902,7 +902,7 @@ mod choice_tests {
     fn a_second_search_in_a_tick_looks_as_far_as_told_and_loses_nothing() {
         // One box rests 2.6 mm above the table, another falls towards the table by 1 mm per tick from 0.9 mm above it.
         let (table, shape) = (SharedShape::cuboid(500., 500., 10.), SharedShape::cuboid(8., 8., 4.));
-        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID };
         let links = Links { shapes: &[], poses: &[], friction: [0.; 6] };
         let at = |x: f64, gap: f64| Isometry3::translation(x, 0., 14. + gap);
         let (before, now) = ([Isometry3::identity(), at(0., 2.6), at(50., 1.9)], [Isometry3::identity(), at(0., 2.6), at(50., 0.9)]);
@@ -950,9 +950,9 @@ fn threads() -> usize {
     *T.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1))
 }
 
-/// Report only (LEGOPHYS_DIAG_CONTACT_CHECK): every tenth tick each near pair is searched as the usual engine does, from
-/// scratch, and printed next to what the finder says: both deepest gaps, and for the worst touching point of the usual
-/// engine how far its direction is from any that was found.
+/// Report only (LEGOPHYS_DIAG_CONTACT_CHECK): every tenth tick each near pair is searched whole and from nothing, with all
+/// corrections, and printed next to what the finder says: both deepest gaps, and for the worst touching point of the whole
+/// search how far its direction is from any that was found.
 fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[Touch]) {
     const NEAR: f32 = 0.3;
     let pieces = poses.len();
@@ -969,25 +969,19 @@ fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[To
             }
             let relative = all[a].inv_mul(&all[b]);
             let rel: Isometry3<f32> = relative.cast();
-            let (first, second) = (if a == 0 { geometry.table_for(&boxes[b]) } else { geometry.shape(a) }, shape(b));
+            let (first, second) = (geometry.shape(a), shape(b));
             let (na, nb) = (geometry.annuli(a), if b < pieces { geometry.annuli(b) } else { &crate::collision::SOLID });
-            let mut pair = Pair::default();
-            if b < pieces {
-                pair.update_with(first, second, &relative, &rel, a == 0 && !geometry.parts.is_empty(), geometry.prepared(b), NEAR, true, true);
-                crate::face_normal::correct(first.as_ref(), second.as_ref(), &rel, NEAR, &mut pair.manifolds, &[],
-                    |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some() || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty());
-            } else {
-                crate::guarded::manifolds(&crate::hull_support::Dispatcher, &rel, first.as_ref(), second.as_ref(), NEAR, &mut pair.manifolds, &mut pair.workspace);
-                drop_gjk_duplicates(&mut pair.manifolds);
-            }
-            if !pair.static_face_rows {
-                if b >= pieces || tube::invalid_axis(first, second, &rel, &pair.manifolds) {
-                    refresh_deep_pair(first, second, &rel, &mut pair.manifolds, &mut pair.workspace);
-                    tube::repair_invalid(first, second, &rel, &mut pair.manifolds);
-                }
-                tube::refine(first, second, na, nb, &rel, NEAR, &mut pair.manifolds);
-            }
-            let theirs: Vec<(f64, V)> = pair.manifolds.iter().flat_map(|m| {
+            let mut manifolds: Vec<ContactManifold<(), V>> = Vec::new();
+            crate::guarded::manifolds(&crate::hull_support::Dispatcher, &rel, first.as_ref(), second.as_ref(), NEAR, &mut manifolds, &mut None);
+            drop_gjk_duplicates(&mut manifolds);
+            tube::repair_invalid(first, second, &rel, &mut manifolds);
+            crate::face_normal::correct_poly(first.as_ref(), second.as_ref(), &rel, NEAR, &mut manifolds);
+            crate::face_clip::refine(first.as_ref(), second.as_ref(), &rel, NEAR, &mut manifolds, &[]);
+            crate::seam::fix(first.as_ref(), second.as_ref(), &rel, &mut manifolds);
+            crate::face_normal::correct(first.as_ref(), second.as_ref(), &rel, NEAR, &mut manifolds, &[],
+                |s1, s2| na.get(&s1).is_some() || nb.get(&s2).is_some() || !na.end_clips(s1).is_empty() || !nb.end_clips(s2).is_empty());
+            tube::refine(first, second, na, nb, &rel, NEAR, &mut manifolds);
+            let theirs: Vec<(f64, V)> = manifolds.iter().flat_map(|m| {
                 let normal = all[a].rotation * (m.subshape_pos1.unwrap_or_default().rotation * m.local_n1).cast::<f64>();
                 m.points.iter().map(move |p| (f64::from(p.dist), normal))
             }).collect();
@@ -1001,24 +995,4 @@ fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[To
             }
         }
     }
-}
-
-/// Report only (LEGOPHYS_DIAG_FAST_CONTACTS=bound): what the finder would take and find beside the usual step.
-pub(crate) fn shadow(geometry: &Geometry, poses: &[Isometry3<f64>], robot: &arm::coupled::Robot) {
-    static BOUND: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
-    let Some(bound) = *BOUND.get_or_init(|| std::env::var("LEGOPHYS_DIAG_FAST_CONTACTS").ok().and_then(|s| s.parse().ok())) else { return };
-    thread_local! { static STATE: std::cell::RefCell<(Option<Finder>, Vec<Touch>)> = const { std::cell::RefCell::new((None, Vec::new())) }; }
-    STATE.with(|s| {
-        let (finder, out) = &mut *s.borrow_mut();
-        let finder = finder.get_or_insert_with(|| Finder::new(bound));
-        let links = Links { shapes: robot.link_shapes(), poses: &robot.frames(), friction: std::array::from_fn(|i| robot.link_friction(i)) };
-        let clock = busy();
-        finder.find(geometry, poses, &links, None, out);
-        let whole = busy() - clock;
-        let c = finder.count;
-        let deepest = out.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|p| p.gap)).fold(0., f64::min);
-        let x = PARTS.with(|p| p.replace([0.; 8]));
-        eprintln!("PART {:.4} {:.4} {:.4} {:.4} {:.4} {} {} {}", x[0] * 1e3, x[1] * 1e3, x[2] * 1e3, x[3] * 1e3, x[4] * 1e3, x[5], x[6], x[7]);
-        eprintln!("FAST {:.4} {:.4} {:.4} {:.4} {} {} {} {} {} {} {:.4}", whole * 1e3, c.sweep_s * 1e3, c.measure_s * 1e3, c.search_s * 1e3, c.near, c.measured, c.searched, c.touching, c.points, c.many, deepest);
-    });
 }
