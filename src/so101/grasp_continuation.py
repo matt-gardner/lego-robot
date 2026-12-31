@@ -67,6 +67,7 @@ STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and secon
 FINE_LEANS, FINE_TURNS = np.radians([0., -5., 5., -10., 10., -20., 20., -25., 25., -35., 35.]), np.radians([0., -6., 6., -12., 12.])  # Leans, and turns of the jaws against the piece's sides, that are tried once all usual ones fail.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
+TWIN_FROM, TWIN_LIKE, TWINS_ASKED = 80., (.03, math.radians(8)), 24  # Degrees of the wrist from which the same grasp half a turn round is asked for; metres and turn within which one is that; and how many are tried.
 
 
 def turn_between(a, b):
@@ -543,24 +544,65 @@ class Continuation:
         recorder.hold(.2)
         self.speed = np.zeros(6)
 
+    def shorter_twin(self, plan, options, skip, make):
+        """Of two grasps that differ by half a turn of the hand, the one that turns the wrist joint less from where it is. The jaws grip alike either way.
+
+        ``plan`` is the grasp found, ``make(option)`` gives a plan like it or says in a word why there is none. The plan returned
+        has ``twin``: the wrist's turn in degrees, that of the other one if it was asked for, and why the short side was not taken.
+        """
+        joints = self.recorder.request
+        turns = lambda plan: math.degrees(plan['at'][4] - joints[4])
+        mine, other, why = turns(plan), None, None
+        if abs(mine) > TWIN_FROM:
+            half = quaternion(rotation(plan['pose'][3:]) @ np.diag([-1., -1., 1.]))
+            low, high = np.degrees(self.trial.limits[4])
+            wrists = [angle for angle in (math.degrees(plan['at'][4]) - 180, math.degrees(plan['at'][4]) + 180) if low <= angle <= high]
+            if not wrists:
+                why = 'the wrist does not turn that far'
+            elif min(abs(angle - math.degrees(joints[4])) for angle in wrists) > abs(mine) + 5:
+                why = 'the other side is longer still'
+            else:
+                why, asked = 'no place for the pads on that side', 0
+                for option in options:
+                    pose = np.r_[option[1], quaternion(option[2])]
+                    if turn_between(pose[3:], half) > TWIN_LIKE[1] or np.linalg.norm(pose[:3] - plan['pose'][:3]) > TWIN_LIKE[0]:
+                        continue
+                    if any(np.linalg.norm(pose[:3] - old[:3]) < APART[0] * len(skip) and turn_between(pose[3:], np.asarray(old)[3:]) < APART[1] * len(skip) for old in skip):
+                        why = 'it failed when carried out'
+                        continue
+                    found, asked = make(option), asked + 1
+                    if isinstance(found, str):
+                        why = found
+                    elif abs(turns(found)) < abs(mine):
+                        plan, other, mine, why = found, mine, turns(found), None
+                        break
+                    else:
+                        why = 'the other side is longer still'
+                    if asked == TWINS_ASKED:
+                        break
+        plan['twin'] = dict(wrist_deg=round(mine, 1), other_deg=None if other is None else round(other, 1), short_side_blocked=why, near_90=80 <= abs(mine) <= 100)
+        return plan
+
     def choose(self, skip=()):
         """The nearest grasp that fits and has a free way, leaving out those like ``skip``. Raises ``NoPlan``."""
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
         obstacles = Obstacles(demo.scene, demo.target)
-        why = 'no graspable sides'
-        for option in nearest_grasps(arm, demo.scene, demo.target, self.toward, joints):
+        why, options = 'no graspable sides', nearest_grasps(arm, demo.scene, demo.target, self.toward, joints)
+
+        def make(option):
+            grasp = self.fit(obstacles, option, joints)
+            if grasp is None:
+                return 'no room for the hand'
+            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands)
+            return dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=found[0], bend=found[1]) if found else 'no free way to a grasp'
+        for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
             if failed_before(pose, skip, arm.avoid):
                 continue
-            grasp = self.fit(obstacles, option, joints)
-            if grasp is None:
-                why = 'no room for the hand' if why.startswith('no g') else why
-                continue
-            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands)
-            if found is None:
-                why = 'no free way to a grasp'
-                continue
-            return dict(grasp, cost=option[0], pose=pose, way=found[0], bend=found[1])
+            plan = make(option)
+            if not isinstance(plan, str):
+                return self.shorter_twin(plan, options, skip, make)
+            why = plan if why.startswith('no g') or plan.startswith('no free') else why
         raise planner.NoPlan(why)
 
     def choose_recorded(self, skip=()):
@@ -569,21 +611,26 @@ class Continuation:
         obstacles, why = Obstacles(demo.scene, demo.target), 'no graspable sides'
         seed, options = recorded_grasps(arm, demo.scene, demo.target, self.toward)
         fitting = 0
+
+        def make(option):
+            grasp = self.fit(obstacles, option, seed, as_recorded=True)
+            if grasp is None:
+                return 'no room for the hand'
+            found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
+            return dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=found[0], first_part=found[1], bend=found[2]) if found else 'no free way to a grasp'
         for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
             if failed_before(pose, skip, arm.avoid):
                 continue
-            grasp = self.fit(obstacles, option, seed, as_recorded=True)
-            if grasp is None:
-                why = 'no room for the hand' if why.startswith('no g') else why
-                continue
-            found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
-            if found is None:
-                why, fitting = 'no free way to a grasp', fitting + 1
+            plan = make(option)
+            if not isinstance(plan, str):
+                return self.shorter_twin(plan, options, skip, make)
+            if plan == 'no free way to a grasp':
+                why, fitting = plan, fitting + 1
                 if fitting == 40:  # As many as recordings try.
                     break
-                continue
-            return dict(grasp, cost=option[0], pose=pose, way=found[0], first_part=found[1], bend=found[2])
+            elif why.startswith('no g'):
+                why = plan
         raise planner.NoPlan(why)
 
     def loosen(self):
@@ -608,7 +655,15 @@ class Continuation:
             looked += 1
             if looked == NEARBY:
                 break
-        return sorted(found, key=lambda plan: plan['length'])
+        wrist = lambda plan: math.degrees(plan['at'][4] - joints[4])
+
+        def shorter(plan):
+            """Whether another of these plans is the same grasp from the side that turns the wrist less."""
+            half = quaternion(rotation(plan['pose'][3:]) @ np.diag([-1., -1., 1.]))
+            return abs(wrist(plan)) > TWIN_FROM and any(abs(wrist(other)) < abs(wrist(plan)) and np.linalg.norm(other['pose'][:3] - plan['pose'][:3]) < TWIN_LIKE[0] and turn_between(other['pose'][3:], half) < TWIN_LIKE[1] for other in found)
+        for plan in found:
+            plan['twin'] = dict(wrist_deg=round(wrist(plan), 1), other_deg=None, short_side_blocked='not among the nearest that fit' if abs(wrist(plan)) > TWIN_FROM else None, near_90=80 <= abs(wrist(plan)) <= 100)
+        return sorted((plan for plan in found if not shorter(plan)), key=lambda plan: plan['length'])
 
     def pick(self):
         """In place of ``Demonstration.pick``: the smooth way, then closing and lifting as in recordings."""
@@ -697,7 +752,7 @@ class Continuation:
                 demo.plan = plan = plan or (self.choose_recorded if kind == 'as recorded' else self.choose)(skip)
                 demo.pick = self.carry_on if self.nowhere_to_go(plan) else self.pick
                 report.update(grasp=plan['pose'].tolist(), cost_mm=plan['cost'] * 1e3, bend_mm=plan['bend'] * 1e3, opened=plan['opened'], way_s=len(plan['way']) * DT,
-                              grasp_joints=[*map(float, plan['at']), plan['opened']])
+                              grasp_joints=[*map(float, plan['at']), plan['opened']], twin=plan.get('twin'))
             success, measured = self.finish()
             report.update({key: float(value) for key, value in measured.items()}, success=bool(success), why=None if success else 'not held')
         except planner.NoPlan as error:

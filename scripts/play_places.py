@@ -125,10 +125,14 @@ def play_job(args, arm, part, rows):
     play = json.loads((args.play / 'play.json').read_text())
     motion, recording = np.load(args.play / 'motion.npz', allow_pickle=False), load_trajectory(args.data / 'trajectories' / play['recording'])
     target, goal, name, told = play['ended']['target'], play['ended']['goal'], play['play'], motion['requested_joint_targets_rad']
-    if any(play['base']) or play['ended']['command'] != 'place':
-        raise ValueError('only places with the robot where the recording has it')
-    scene = planner.Scene(recording.pile.part_bytes, np.asarray(motion['body_poses_xyz_wxyz'][0], float), recording.static_boxes)
-    whole = {key: recording.doc[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed', 'static_boxes')} | dict(placement=dict(recording.doc['placement'], pieces_above=None))
+    if play['ended']['command'] != 'place':
+        raise ValueError('only places')
+    scene = planner.Scene(recording.pile.part_bytes, np.asarray(motion['body_poses_xyz_wxyz'][0], float), [])  # The page's table is open, whatever stood round the pile in its recording.
+    placement = dict(recording.doc['placement'], pieces_above=None)
+    if any(play['base']):  # The robot was moved over the table. Everything is told from the robot, so for it the pile lies elsewhere.
+        aim = scene.centre(target)
+        placement = dict(target_azimuth_rad=math.atan2(aim[1], aim[0]), target_radius_m=float(np.hypot(*aim[:2])), pile_turn_rad=float(placement.get('pile_turn_rad') or 0.) - play['base'][2], pieces_above=None)
+    whole = {key: recording.doc[key] for key in ('pile_id', 'pile_sha256', 'robot_sha256', 'seed')} | dict(static_boxes=[], placement=placement)
     ticks, rng, slot = np.rint(motion['time_s'] / DT).astype(int), np.random.default_rng([args.seed, zlib.crc32(part.encode())]), Slot()
     weights, first = dict(name=play['weights']), play['first']
     kind, _, rest = part.partition(':')
@@ -138,6 +142,38 @@ def play_job(args, arm, part, rows):
     if not exact:
         print(f'{part}: the pile does not lie as in the recording: {np.linalg.norm(motion["body_poses_xyz_wxyz"][0][:, :3] - recording["body_poses_xyz_wxyz"][0][:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
     trial = None if late else FromRest(arm, scene, target, goal, told[:round(SETTLE_S / DT)], exact)
+    posed = np.abs(told[0][:5] - arm.home[:5]).max() > SAME[0]  # He had put the arm somewhere first.
+    if posed and kind == 'rest':
+        trial = FromRest(arm, scene, target, goal, None, exact)
+        recorder, pose, before = trial.demo.recorder, np.asarray(told[round(SETTLE_S / DT) - 1], float), np.asarray(trial.demo.world.poses(), float)
+        recorder.phase, tree = 'move', cKDTree(np.vstack(scene.clouds))
+        inside = np.asarray(arm.world.arm_limits(), float) + [[.002, -.002]]  # The practice server clips what lies beyond the limits.
+        ups = [np.clip(np.r_[up[:5], pose[5]], *inside.T) for rise in (.12, .10, .08, .06, .04, .02) if (up := grasping.move_hand(arm, pose, (0., 0., rise))) is not None]
+        above = next((up for up in ups if arm.clear([np.r_[arm.home[:5], pose[5]], up], tree) and arm.clear([up, pose], tree, touch=True) and arm.passes_itself([np.r_[arm.home[:5], pose[5]], up, pose])), None)
+        if above is None:
+            raise RuntimeError('no free way from home to where he had put the arm')
+        recorder.move([above], 2.5)
+        recorder.move([pose], 1.5)
+        recorder.hold(1.)
+        wanted = motion['tick_joint_positions_rad'][round(SETTLE_S / DT)].astype(float)
+        for more in (1.5, 1.5, 1.):  # Friction keeps a joint on the side from which it came.
+            off = np.r_[(wanted - np.asarray(recorder.q[-1], float))[:5], 0.]
+            if np.abs(off).max() < .002:
+                break
+            recorder.move([np.clip(pose + more * off + np.sign(off) * .005 * (np.abs(off) > .002), *inside.T)], .4)
+            recorder.move([pose], .4)
+            recorder.hold(.3)
+        print(f'{part}: joints off by', np.round(wanted - np.asarray(recorder.q[-1], float), 4), flush=True)
+        recorder.hold(.5)
+        while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+            recorder.tick()
+        trial.begin(60.)
+        there, now = int(np.flatnonzero(ticks == round(SETTLE_S / DT))[0]), np.asarray(trial.demo.world.poses(), float)
+        joints = float(np.abs(np.asarray(recorder.q[-1]) - motion['tick_joint_positions_rad'][round(SETTLE_S / DT)]).max())
+        pieces = float(np.linalg.norm(now[:, :3] - motion['body_poses_xyz_wxyz'][there][:, :3], axis=1).max())
+        print(f'{part}: brought to his start: {joints:.5f} rad and {pieces * 1e3:.3f} mm off; pieces moved on the way there {np.linalg.norm(now[:, :3] - before[:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
+        if joints > SAME[1] or pieces > .001:
+            raise RuntimeError(f'not his start: {joints:.4f} rad, a piece {pieces * 1e3:.2f} mm off')
     demo, recorder = (None, None) if late else (trial.demo, trial.demo.recorder)
 
     def same(offset=0):
@@ -152,12 +188,12 @@ def play_job(args, arm, part, rows):
     if kind == 'at':
         begins = (end - LAST) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
         if late:  # Small differences have grown too large by then: begin with what the page kept of one moment, and repeat only what came after it.
-            posed, robot = copy.copy(arm), copy.copy(arm.robot)
+            posed_arm, robot = copy.copy(arm), copy.copy(arm.robot)
             robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in motion['joint_positions_rad'][begins]]))
-            posed.robot = robot
+            posed_arm.robot = robot
             trial = object.__new__(FromRest)
             trial.own_build, trial.command, trial.goal = True, 'place', list(map(float, goal))
-            trial.start(Demonstration(posed, planner.Scene(scene.parts, np.asarray(motion['body_poses_xyz_wxyz'][begins], float), scene.walls), 'place', target, dict(goal=np.asarray(goal, float))), np.asarray(arm.world.arm_limits(), float))
+            trial.start(Demonstration(posed_arm, planner.Scene(scene.parts, np.asarray(motion['body_poses_xyz_wxyz'][begins], float), scene.walls), 'place', target, dict(goal=np.asarray(goal, float))), np.asarray(arm.world.arm_limits(), float))
             trial.demo.arm = arm
             demo, recorder = trial.demo, trial.demo.recorder
         else:
@@ -176,7 +212,7 @@ def play_job(args, arm, part, rows):
         for number, there in enumerate([own, *continuation.places_free(now, target, 'place', rng, getattr(args, 'others', 2), own)]):
             rows.append(answer(args, slot, moment, target, there, number, state_of(f'{name}-at{rest}', tick, play['recording'], target, goal, 'play: went wrong', policy=dict(attempt=name, weights=weights), source_state='play'), whole, stage, pressed, own=not number, wrong=wrong))
     elif kind == 'rest':
-        tick, moment, own = same(), Moment(trial), [float(v) for v in goal]
+        tick, moment, own = len(recorder.requested) if posed else same(), Moment(trial), [float(v) for v in goal]
         goals = [own, *continuation.places_free(scene, target, 'place', np.random.default_rng([args.seed, 81]), args.goals, own)]
         for number in range(len(goals))[int(rest)::3]:
             rows.append(answer(args, slot, moment, target, goals[number], number, state_of(f'{name}-rest', tick, play['recording'], target, goal, 'play: from rest', **(dict(source_state='recording') if exact else {}), from_rest=True), whole, 'on the way', own=not number))
@@ -224,7 +260,7 @@ def crowded_places(args, arm, pile, name, rng, rows, label, placements, pieces, 
         for _ in range(PLACE_TURNS):
             aim = small[(placed + int(rng.integers(len(small)))) % len(small)]
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
-            scene = planner.place_scene(parts, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], aim, *placement.values())
+            scene = planner.place_scene(parts, pile.poses, [], aim, *placement.values())  # An open table, as on the play page.
             if planner.base_is_clear(arm, scene):
                 break
         else:
@@ -295,7 +331,7 @@ def wrong_places(args, arm, name, rows):
     pile, rng = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 13, zlib.crc32(name.encode())])
     for _ in range(PLACE_TURNS):
         placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
-        scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], int(rng.integers(len(pile.poses))), *placement.values())
+        scene = planner.place_scene(pile.part_bytes, pile.poses, [], int(rng.integers(len(pile.poses))), *placement.values())  # An open table, as on the play page.
         if planner.base_is_clear(arm, scene):
             break
     else:
@@ -355,6 +391,7 @@ def one_job(job):
         demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = 3600.
         demo_recorder.engine(wheels=args.data / 'engine')
         arm = planner.Arm(str(args.data / 'robot' / ROBOT))
+        arm.slanted = True  # Goals far out are beyond an upright hand.
         if args.play:
             play_job(args, arm, name, rows)
         elif args.tests:
@@ -382,6 +419,7 @@ def main():
     parser.add_argument('--wrong', action='store_true', help='with --not-piles: another piece than the told one is in the jaws')
     parser.add_argument('--crowded', action='store_true')
     parser.add_argument('--hard', action='store_true', help='with --tests: only the pieces of these piles that could not be grasped')
+    parser.add_argument('--evaluation', action='store_true', help='mark what is saved \"evaluation only\"')
     parser.add_argument('--tests', type=Path, help='STARTS.json of grasps from rest, its recordings in data beside it and what was tried in states: the same pieces as places, for measuring only')
     parser.add_argument('--not-piles', type=Path, nargs='+', help='files that name piles never to be used, in any form')
     parser.add_argument('--piles', type=int, default=40)
@@ -394,7 +432,7 @@ def main():
     args = parser.parse_args()
     if bool(args.play) + args.crowded + args.wrong + bool(args.tests) != 1 or (args.crowded or args.wrong) and not args.not_piles:
         parser.error('one of --play, --tests, or --crowded or --wrong with --not-piles')
-    args.validation, args.goals = bool(args.tests), args.goals or (10 if args.play else 2)  # Test places are marked "evaluation only".
+    args.validation, args.goals = bool(args.tests) or args.evaluation, args.goals or (10 if args.play else 2)  # Test places are marked "evaluation only".
     for name in ('states', 'trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     names, hashes = reserved_piles(args.data)
