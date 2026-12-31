@@ -327,6 +327,7 @@ def main():
     parser.add_argument('--command', choices=('grasp', 'place'), default='grasp', help='places need another OUT and seed than the grasps')
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=1200)
+    parser.add_argument('--numbers', type=int, nargs='*', help='only these')
     parser.add_argument('--more-big-from', type=int, default=10 ** 6, help='from this number on three of four piles have 40 pieces or more')
     args = parser.parse_args()
     (args.out / 'states').mkdir(parents=True, exist_ok=True)
@@ -340,7 +341,7 @@ def main():
                 (big if FEWEST_BIG <= count <= 170 else small).append(path.parent.name)
     order = np.random.default_rng(args.seed)
     args.small, args.big, args.ends = [small[i] for i in order.permutation(len(small))], [big[i] for i in order.permutation(len(big))], json.loads(args.ends.read_text())
-    todo = [number for number in range(args.count) if not (args.out / 'states' / f'{number:05d}.json').exists()]
+    todo = [number for number in (args.numbers or range(args.count)) if not (args.out / 'states' / f'{number:05d}.json').exists()]
     print(len(small), 'small piles,', len(big), 'of 40 and more;', len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=3) as pool:
         for row in pool.imap_unordered(study, [(args, number) for number in todo], chunksize=1):
