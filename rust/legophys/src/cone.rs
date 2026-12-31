@@ -18,7 +18,7 @@ const ZERO: Six = [[0.; 6]; 6];
 const LEAST_MU: f64 = 1e-3;
 /// A solve goes on past its limit of steps, up to so many times that, while a step still changes a speed by more than
 /// this, mm/s: such speeds would throw pieces about.
-const LOOSE: f64 = 20.;
+const LOOSE: f64 = 10.;
 const PATIENCE: usize = 4;
 
 #[derive(Clone, Copy, Default)]
@@ -173,7 +173,7 @@ impl Problem {
         let start = self.point_speeds(u);
         // Speed, mm/s: load and dual speed of a point come to its square times w.
         let mut speed = path.begin;
-        let mut points: Vec<Point> = self.spots.iter().zip(start).map(|(s, v)| {
+        let mut points: Vec<Point> = self.spots.iter().zip(&start).map(|(s, &v)| {
             let along = dot(&s.normal, &s.impulse);
             // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
             let firm = w + s.damp;
@@ -186,7 +186,11 @@ impl Problem {
         }).collect();
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
-        // Past the limit the slips stay as they are: that problem is convex, and steps lead to its answer.
+        // Should that not settle within the limit, the slips have led each other astray. Then once more, with those at the
+        // start of the step throughout: that problem is convex, and steps lead to its answer. A piece that begins to
+        // slide in just this step may lift a little.
+        let (first, begun) = (points.clone(), u.to_vec());
+        let mut follow = law.follow > 0;
         for _ in 0..PATIENCE * limit {
             cost.steps += 1;
             let began = Instant::now();
@@ -228,14 +232,20 @@ impl Problem {
                     c.given = std::array::from_fn(|k| p * c.n[k] + f[k]);
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     c.advance(p, &f, path.hold);
-                    if cost.steps <= law.follow && cost.steps <= limit {
+                    if follow && cost.steps <= law.follow {
                         c.follow();
                     }
                 }
             }
             cost.change = largest.sqrt();
-            if cost.change < settled && last || cost.steps >= limit && cost.change < LOOSE {
+            if cost.change < settled && last || cost.steps >= limit && cost.change < LOOSE && (follow || cost.steps >= limit + limit / 2) {
                 break;
+            }
+            if follow && cost.steps >= limit {
+                follow = false;
+                points.copy_from_slice(&first);
+                u.copy_from_slice(&begun);
+                speed = path.begin;
             }
         }
         for (s, c) in self.spots.iter_mut().zip(&points) {
