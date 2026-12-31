@@ -171,7 +171,7 @@ impl Problem {
         let mut cost = Cost::default();
         let start = self.point_speeds(u);
         // Speed, mm/s: load and dual speed of a point come to its square times w.
-        let mut speed = path.begin;
+        let mut speed = path.near;
         let mut points: Vec<Point> = self.spots.iter().zip(&start).map(|(s, &v)| {
             let along = dot(&s.normal, &s.impulse);
             // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
@@ -219,7 +219,7 @@ impl Problem {
             order.solve(&h, &mut x);
             (0..n).for_each(|i| du[i] = x[order.place(i)]);
             cost.factor += began.elapsed().as_secs_f64() * 1e6;
-            let mut largest = 0f64;
+            let (mut largest, mut missed) = (0f64, 0f64);
             for i in 0..n {
                 (0..6).for_each(|k| u[i][k] += du[i][k]);
             }
@@ -237,14 +237,18 @@ impl Problem {
                     c.given = std::array::from_fn(|k| p * c.n[k] + f[k]);
                     (0..3).for_each(|k| c.v[k] += dv[k]);
                     c.advance(p, &f, path.hold);
+                    let left: T = std::array::from_fn(|k| f[k] - c.f[k]);
+                    missed = missed.max(dot(&left, &left) + (p - c.p) * (p - c.p));
                     if follow {
                         c.follow(path.share);
                     }
                 }
             }
             cost.change = largest.sqrt();
+            // What the speeds contain that no contact may give: a pull, or more friction than its load allows.
+            cost.missed = missed.sqrt() / w;
             let enough = if follow { path.steps } else { path.steps + path.steps / 2 };
-            if cost.change < path.settled && last || cost.steps >= enough && cost.change < path.loose {
+            if cost.change < path.settled && last && cost.missed < path.settled || cost.steps >= enough && cost.change < path.loose && cost.missed < path.missed {
                 break;
             }
             if follow && cost.steps >= path.steps && path.patience > 1 {
@@ -252,6 +256,7 @@ impl Problem {
                 points.copy_from_slice(&first);
                 u.copy_from_slice(&begun);
                 speed = path.begin;
+                points.iter_mut().for_each(|c| c.begin(w * speed));
             }
         }
         for (s, c) in self.spots.iter_mut().zip(&points) {
