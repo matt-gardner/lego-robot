@@ -43,7 +43,7 @@ for k in rng.permutation(len(near)):
     turn[near[k][:2]] += 1
     if turn[near[k][:2]] <= 2:
         chosen.append((turn[near[k][:2]], near[k]))
-chosen = [row for _, row in sorted(chosen, key=lambda pair: pair[0])][:args.most]
+chosen = [row for _, row in sorted(chosen, key=lambda pair: ('down' not in pair[1][4], pair[0]))][:args.most]  # Hands on the way down first: they are the most in training and the fewest here.
 args.to.mkdir(parents=True, exist_ok=True)
 for name in ('piles', 'robot'):
     if not (args.to / name).exists():

@@ -22,6 +22,7 @@ import side_scenes as side  # First: sets thread counts before numpy.
 import numpy as np
 
 import elsewhere
+import flowing
 from guard import guard_piles
 import new_starts
 from other_targets import evaluation_piles, in_reach, reserved_piles
@@ -36,6 +37,7 @@ turning = side.turning
 BESIDE, HIGH, TURN, RIGHT = .030, .030, 60., .25  # Metres, metres, degrees; share that stands right.
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 24, .002, 60.
+FLOW = 'held15'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
 
 
 class Standing(PolicyTrial):
@@ -56,7 +58,7 @@ class Standing(PolicyTrial):
 def one_try(arm, slot, moment, hand, make):
     """In place of ``turn_data.grasp``: the nearest grasp once, or nothing."""
     demo_recorder.ATTEMPT_LIMIT, done = ONE_TRY_S, []
-    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 1, most=1, make=make):
+    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 1, most=1, make=flowing.KINDS[FLOW]):
         done.append(report)
     demo_recorder.ATTEMPT_LIMIT = turning.PATIENT_S
     return done, going
@@ -84,7 +86,9 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
 
 
 def one_pile(job):
+    global FLOW
     args, name = job
+    FLOW = args.flow
     began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{name}-{args.seed}.json', np.random.default_rng([args.seed, zlib.crc32(name.encode())]), [], Counter()
 
     def spent(what, since):
@@ -149,7 +153,7 @@ def one_pile(job):
                 level, above = side.beside(arm, start, nearest)
                 off = dict(beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1))
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
-                doc = dict(recording.doc, command=dict(phrase='grasp', target_index=target, goal_xy=None))
+                doc = dict(dict(placement=None), **dict(recording.doc, command=dict(phrase='grasp', target_index=target, goal_xy=None)))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/{folder.name}', piece=target, own=None)
                 row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/{folder.name}', late=None, what='W', turned=None, side=mark, target=target, weights=elsewhere.MADE_BY), label,
                                      dict(about, wanted=wanted, off=off))
@@ -172,12 +176,17 @@ def main():
     parser.add_argument('--each', type=int, default=4)
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--flow', choices=flowing.KINDS, default=FLOW)
+    parser.add_argument('--panel', action='store_true', help='guard piles only, for measuring; never for training')
     args = parser.parse_args()
-    vars(args).update(near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=False, corrections=args.out / 'all')
+    assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel on guard piles needs EVALUATION-ONLY in its folder name'
+    vars(args).update(near=True, three=True, two=False, small=False, alone=False, sinking=True, hands_three=True, evaluation=args.panel, corrections=args.out / 'all')
     for name in ('states', 'all/trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
     names, hashes = reserved_piles(args.data)
     banned = names | evaluation_piles(args.data) | guard_piles(args.data) | set().union(*(path.read_text().split() for path in args.not_piles))
+    if args.panel:
+        banned = {path.name for path in (args.data / 'piles').glob('pile_*')} - guard_piles(args.data) | names
     sizes = {'small': [], 'middle': [], 'large': []}
     for path in sorted((args.data / 'piles').glob('pile_*/pile.json')):
         if path.parent.name not in banned and (args.data / 'trajectories' / path.parent.name).is_dir():
