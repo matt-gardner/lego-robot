@@ -196,6 +196,11 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
     let n = poses.len();
     let clock = busy();
     let t_now = t;
+    // A piece's inertia turns with it.
+    for (b, body) in bodies.iter_mut().enumerate().skip(1).filter(|(_, x)| x.inverse_mass != 0.) {
+        let turn = poses[b].rotation.to_rotation_matrix().into_inner();
+        body.inverse_inertia = turn * geometry.inertia(b) * turn.transpose();
+    }
     let mut memory = rest::with_realtime(std::mem::take);
     let Memory { finder, touches, impulses, changed, pull, rest } = &mut memory;
     let frames = robot.as_ref().map_or([Isometry3::identity(); 6], |r| r.frames());
