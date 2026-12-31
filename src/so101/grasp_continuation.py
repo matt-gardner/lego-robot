@@ -138,7 +138,7 @@ def nearest_grasps(arm, scene, target, toward, seed):
             width = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)])
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = LEVER * turn_between(quaternion(turn), toward[3:])
-            for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+            for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
@@ -167,7 +167,7 @@ def recorded_grasps(arm, scene, target, toward):
             wide = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > planner.EASY_GRASP_WIDTH
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = turn_between(quaternion(turn), toward[3:])
-            for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None)):
+            for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope)):
                 site = lean @ local
                 found.append(((wide, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     return seed, [option for _, option in sorted(found, key=lambda row: row[0])]
@@ -209,8 +209,12 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
     turned = turn_between(here[3:], arm.site(end)[3:])
     pace = lambda usual, q, least: max(least, min(usual[0] * math.sqrt(min(1., max(np.abs(q - joints)[:5].max() / usual[1], np.linalg.norm(arm.site(q)[:3] - here[:3]) / usual[2]))),
                                                 time_left(usual[0], (q - joints)[:5], np.asarray(speed, float)[:5])))
-    free = lambda way, touch: not any(arm.hits(q, obstacles.others, touch=bool(touch or np.linalg.norm(arm.site(q)[:3] - here[:3]) < SOFT)) or arm.hits(q, obstacles.own, touch=True)
-                                      for q in way[::max(1, min(25, len(way) // 12))]) and arm.camera_clear(way[::50], obstacles.others) and arm.passes_itself(way[::25])
+    def free(way, touch):
+        for q in way[::max(1, min(25, len(way) // 12))]:
+            soft = bool(touch or np.linalg.norm(arm.site(q)[:3] - here[:3]) < SOFT)
+            if ((arm.shover or arm) if soft else arm).hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True):
+                return False
+        return arm.camera_clear(way[::50], obstacles.others) and arm.passes_itself(way[::25])
     if aside < OVER[0] and turned < OVER[1] and 0 < height <= STOPS[0] + OVER[0]:
         way = np.clip(smooth_way([joints, end], speed, [pace(DESCENT, end, LEAST_S)]), limits[:, 0], limits[:, 1])
         return (way, 0, height) if free(way, True) else None
@@ -259,8 +263,9 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
     jaws = [*(planner.OPENINGS + meets), arm.opened]
     if not as_recorded:
         jaws.insert(0, float(joints[5]))  # As open as now, if that will do.
+    fingers = arm.shover or arm
     opened = next((float(jaw) for jaw in jaws if meets + planner.OPENINGS[1] - 1e-9 <= jaw <= arm.opened + .1 and not any(
-        arm.hand_hits(site - lean[:, 2] * planner.TOUCH, turn, float(j), obstacles.beside) for j in np.linspace(jaw, meets, 4))), None)
+        fingers.hand_hits(site - lean[:, 2] * fingers.touch, turn, float(j), obstacles.beside) for j in np.linspace(jaw, meets, 4))), None)
     if opened is None:
         return None
     raises = clear_of_table(arm, site, turn, opened, meets)
@@ -363,7 +368,7 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
 def blocked(arm, obstacles, q, start, end):
     here = arm.site(q)[:3]
     soft = bool(min(np.linalg.norm(here - start), np.linalg.norm(here - end)) < SOFT)
-    return arm.hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True)
+    return ((arm.shover or arm) if soft else arm).hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True)
 
 
 def move_hand(arm, joints, shift):
