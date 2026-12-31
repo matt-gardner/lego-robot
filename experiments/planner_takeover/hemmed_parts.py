@@ -20,7 +20,9 @@ import place_error
 from so101 import arm_planner as planner
 from so101.grasp_continuation import turn_between
 from so101.trajectory_data import load_trajectory
+from arrival import with_arrival
 
+load_trajectory = with_arrival(load_trajectory)  # The hand's place is judged where it has arrived, not where the jaws begin.
 E = Path('/mnt/data/lego-planner-takeover')
 OVER_LEAST, HIGHEST = 1.15, 100
 
