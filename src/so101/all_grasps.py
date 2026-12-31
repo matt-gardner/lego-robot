@@ -138,11 +138,22 @@ def finer(arm, scene, target, toward, seed, askew):
     return sorted(found, key=lambda option: (abs(option[5]), option[0]))
 
 
+def facing(arm, centre, seed):
+    """``seed`` with the base turned toward a piece that is too far out for an upright hand. Leans are in the plane of the arm, so it must point there."""
+    for share in (.9, .8, .7, .6, .5):
+        start = arm.ik([*(share * np.asarray(centre[:2])), max(centre[2], planner.TABLE_Z + .015)], 0., arm.home)
+        if start is not None:
+            return np.r_[start[0], seed[1:]]
+    return seed
+
+
 def candidates(arm, scene, target, toward, fine=True):
     """Yields ``(seed, options)`` in the order in which they should be tried: those of recordings, then finer leans, then jaws more and more askew. Made only when asked for."""
     seed, options = grasping.recorded_grasps(arm, scene, target, toward)
     yield seed, options
     if fine:
+        if np.array_equal(seed[:5], arm.home[:5]):  # No upright hand gets there.
+            seed = facing(arm, scene.centre(target), seed)
         for askew in FINE_TURNS:
             yield seed, finer(arm, scene, target, toward, seed, askew)
 

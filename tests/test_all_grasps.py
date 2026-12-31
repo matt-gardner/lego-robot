@@ -47,6 +47,14 @@ def test_only_hands_without_room_are_refused():
     assert (~free).sum() > .7 * (~truly).sum()  # and most bad ones are found.
 
 
+def test_the_base_turns_toward_a_piece_too_far_for_an_upright_hand():
+    def ik(position, heading, seed):
+        return np.r_[np.arctan2(position[1], position[0]), .1, .2, .3, .4] if np.hypot(*position[:2]) < .3 else None
+    arm, seed = SimpleNamespace(ik=ik, home=np.zeros(6)), np.r_[0., 1., 2., 3., 4., 0.]
+    assert np.allclose(all_grasps.facing(arm, np.array([.25, .25, .02]), seed), [np.pi / 4, 1., 2., 3., 4., 0.])
+    assert np.array_equal(all_grasps.facing(arm, np.array([2., 2., .02]), seed), seed)
+
+
 def test_like_grasps_count_once():
     one = (0., np.zeros(3), np.eye(3), np.eye(3), 0., 0.)
     half_turn = (0., np.zeros(3), np.diag([-1., -1., 1.]), np.eye(3), 0., 0.)
