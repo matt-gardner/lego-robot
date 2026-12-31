@@ -58,4 +58,5 @@ for name in names:
     e = np.asarray(w.poses()); w.step(100); f = np.asarray(w.poses()); moved = np.linalg.norm(f[:, :3] - e[:, :3], axis=1)
     over = sorted([(round(x[2] * 1e3, 2), x[0], x[1]) for x in w.current_contacts() if -20e-3 < x[2] < -.3e-3])[:3]
     lost = int((f[:, 2] < -.02).sum() + (np.linalg.norm(f[:, :2] - a.far, axis=1) > .6).sum())
+    if os.environ.get('SAVE_END'): Path(os.environ['SAVE_END']).write_bytes(w.save())
     print(f'{name} {n:3d} pieces, {len(up)} dropped: lost {lost} | fastest {fast:.2f} m/s | lowest ever {sunk * 1e3:6.2f}, at the end {low() * 1e3:6.2f} mm | moving at the end {(moved > 1e-5).sum()} (most {moved.max() * 1e3:.3f} mm) | overlaps over 0.3 mm at the end {over} | {took / 3:.2f} s per s', flush=True)
