@@ -309,6 +309,27 @@ def test_a_push_on_open_table_takes_one_stroke_and_ends_at_the_goal(arm):
         assert success and report['goal_error_mm'] < 6 and report['lifts'] == 0 and report['strokes'] <= 2, report
 
 
+def test_a_stroke_that_would_press_the_hand_against_the_shoulder_ends_and_another_side_is_taken(arm):
+    from so101 import demo_recorder
+
+    began = np.r_[.87471, -.42265, .93955, 1.02188, 2.06872, planner.CLOSED]  # Free of itself, but not once the hand has steered on: it would climb the shoulder and pass over the brick.
+    here, goal = arm.site(began), np.array([.19969, .07344])
+    heading = 2 * math.atan2(here[6], here[3])
+    above = np.r_[arm.ik(here[:3] + [0, 0, .05], heading, began), planner.CLOSED]
+    scene = planner.Scene((block('brick', .016, .016, .0096),), np.array([[.12614, -.08886, REST, *FLAT]]), [])
+    demo = demo_recorder.Demonstration(arm, scene, 'push', 0, dict(above=above, path=[began], heading=heading, aim=goal, goal=goal.tolist()))
+    recorder, tick, folded = demo.recorder, demo.recorder.tick, []
+
+    def watched():
+        tick()
+        if recorder.phase == 'push' and not len(recorder.requested) % 10:
+            folded.append(arm.jams(recorder.request))
+    recorder.tick = watched
+    success, report = demo.run()
+    assert report['ends'][0] == 'blocked by the arm itself' and not any(folded)
+    assert success and report['goal_error_mm'] < 8 and len(report['ends']) <= 3, report
+
+
 def test_the_jaws_go_round_a_piece_on_the_table_unless_something_stands_there(arm):
     centre, cloud = np.array([.2, 0., REST]), planner.surface_points(BRICK) + [.2, 0., REST]
     first, then = (planner.push_stroke(arm, cloud, centre, goal, arm.home) for goal in ([.2, .05], [.24, .03]))

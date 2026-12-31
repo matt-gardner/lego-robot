@@ -60,6 +60,7 @@ PUSH_DONE = .006  # Metres from the goal at which a push ends; up to 8 mm count 
 SLIDE_SPEED, SLIDE_RAMP, SHIFT_SPEED = .03, .06, .04  # Metres a second, squared for the ramp.
 JOINT_SPEED = math.pi  # Radians a second that an arm joint is told to turn at most: the greatest in ordinary recordings of grasps. It then trails by 18 degrees.
 BEHIND_DEG = 20.  # Degrees behind its order at which an arm joint is not merely trailing but held up.
+GET_CLEAR, OTHER_SIDE = .01, .7  # Metres in which a hand that begins a stroke against the arm itself must get away from it, and radians by which it must be turned otherwise after it met the arm.
 LEASH = .03  # Farthest that the jaws' target runs ahead of them. Joint friction takes 5 to 9 mm, and more to start from rest.
 SCRAPE_LEASH = .01  # While the hand scrapes along the table.
 STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; radians a second for the way and for the hand.
@@ -325,6 +326,7 @@ class Recorder:
 class Demonstration:
     strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
     lifts, ends = 0, ()  # Of a push: times the hand rose between strokes, and why each stroke ended.
+    blocked = ()  # Of a push: how the hand was turned each time it met the arm itself.
     lean = 0.  # Of a place: how far the hand leans as it lets go.
 
     def __init__(self, arm, scene, command, target, plan, saved=False):
@@ -545,7 +547,7 @@ class Demonstration:
         recorder, goal = self.recorder, np.asarray(self.plan['goal'])
         first = self.centre() if first is None else first
         stroke, shift, idle = self.plan, None, 0
-        self.ends, self.lifts, self.strokes, self.first_idle = [], 0, 0, False
+        self.ends, self.lifts, self.strokes, self.first_idle, self.blocked = [], 0, 0, False, []
 
         def to_begin(seconds=1.5):
             if shift is None:
@@ -602,16 +604,17 @@ class Demonstration:
         others = self.other_points()
         others = np.vstack(others) if others else np.empty((0, 3))
         plan = lambda **which: planner.next_stroke(arm, points, centre, goal, (request, arm.home), cKDTree(np.vstack([others, points])), **which)
+        met = lambda stroke: any(abs(planner.turned_by(stroke['heading'], turn)) < OTHER_SIDE for turn in self.blocked)  # The hand would stand as it did when it met the arm itself.
         here, there = arm.site(request), math.atan2(*(goal - centre[:2])[::-1])
         now = 2 * math.atan2(here[6], here[3])
         for quarter in sorted((1, -1, 0, 2), key=lambda k: abs(planner.turned_by(there + k * math.pi / 2, now)) + (k in (0, 2)) * .5):  # Turn the hand as little as possible.
             stroke = plan(quarters=(quarter,))
-            if stroke is not None and (shift := planner.around(arm, request, stroke, points, centre, others)) is not None:
+            if stroke is not None and not met(stroke) and (shift := planner.around(arm, request, stroke, points, centre, others)) is not None:
                 return stroke, shift
         above = arm.ik(here[:3] + [0, 0, .05], now, request)  # Where ``leave`` lifts the hand to, from which it goes straight to above the next stroke.
         begin = request if above is None else np.r_[above, CLOSED]
         for quarter in (1, 0, -1, 2):
-            if (stroke := plan(quarters=(quarter,))) is not None and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
+            if (stroke := plan(quarters=(quarter,))) is not None and not met(stroke) and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
                 return stroke, None
         return None, None
 
@@ -631,7 +634,7 @@ class Demonstration:
         jaws, z, start = face(here), arm.site(stroke['path'][0])[2], self.centre()[:2]
         way = facing = math.atan2(*(aim - start)[::-1])
         gone, met, trail, rise, high = 0., False, [], 0., max(0., here[2] - z)
-        met_at, climbing = None, 0
+        met_at, climbing, clear = None, 0, False
         while True:
             high = max(0., high - SINK_SPEED * STEER_DT)  # A hand that starts too high comes down at once, or it would pass over a flat piece.
             centre, there = self.centre()[:2], arm.site(self.world.joints())
@@ -675,6 +678,12 @@ class Demonstration:
             q = arm.ik([*site, z + high + rise], turn, recorder.request)
             if q is None:
                 return 'out of reach'
+            # The way was free when it was planned, but the hand has steered and turned since. Pushed against the arm it would ride up and pass over the piece.
+            folded = arm.jams(np.r_[q, CLOSED]) or any({one, other} & {0, 1} and {one, other} & {4, 5} for one, other, *_ in self.world.current_self_contacts())
+            if folded and (clear or gone > GET_CLEAR):
+                self.blocked.append(turn)
+                return 'blocked by the arm itself'
+            clear = clear or not folded
             first, last, count = recorder.request, np.r_[q, CLOSED], round(STEER_DT / DT)
             for i in range(1, count + 1):
                 recorder.request = first + (last - first) * i / count
