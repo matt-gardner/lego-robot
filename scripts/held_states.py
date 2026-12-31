@@ -54,7 +54,7 @@ DRAWS, OPTIONS, GRIPPED, STAYS, TRY_S = 25, 80, .010, .002, 60.
 class Held(PolicyTrial):
     """An episode in which the arm begins above the piece and grips and lifts it at once."""
 
-    def __init__(self, arm, scene, target, grasp):
+    def __init__(self, arm, scene, target, grasp, saved=True):
         self.own_build, self.command, self.goal = True, 'place', scene.centre(target)[:2].tolist()
         above = grasping.move_hand(arm, np.r_[grasp['at'], grasp['opened']], (0., 0., .02))
         if above is None:
@@ -62,7 +62,7 @@ class Held(PolicyTrial):
         posed, robot = copy.copy(arm), copy.copy(arm.robot)
         robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in np.r_[above[:5], grasp['opened']]]))
         posed.robot = robot
-        self.start(Demonstration(posed, scene, 'place', target, dict(grasp, goal=np.asarray(self.goal)), saved=True), np.asarray(arm.world.arm_limits(), float))
+        self.start(Demonstration(posed, scene, 'place', target, dict(grasp, goal=np.asarray(self.goal)), saved=saved), np.asarray(arm.world.arm_limits(), float))
         self.demo.arm = arm
         demo, recorder = self.demo, self.demo.recorder
         demo.phase('descend').move([np.r_[grasp['at'], grasp['opened']]], .8)

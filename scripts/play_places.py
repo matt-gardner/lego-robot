@@ -185,7 +185,7 @@ def play_job(args, arm, part, rows):
         lifts = 0
         for grasp in fits[:6]:
             try:
-                held = Held(arm, scene, target, grasp)
+                held = Held(arm, scene, target, grasp, exact)
                 good = held.holds()
             except demo_recorder.Failed:
                 good = False
