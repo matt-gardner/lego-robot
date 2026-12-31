@@ -297,14 +297,22 @@ impl Finder {
         struct Job { pair: (usize, usize), relative: Isometry3<f64>, reach: f64, seen: Seen }
         let mut anew: Vec<std::sync::Mutex<Job>> = Vec::new();
         let mut found: Vec<Option<usize>> = Vec::with_capacity(near.len());
+        let mut reaches: Vec<f64> = Vec::with_capacity(near.len());
         for &(a, b) in &near {
             let seen = self.seen.entry((a as u32, b as u32)).or_default();
             seen.tick = self.tick;
             let relative = all[a].inv_mul(&all[b]);
-            let reach = (MARGIN + pace[a] + pace[b]).min(FAR);
+            let most = pace[a] + pace[b];
+            let (middle, radius) = region(&boxes[a], &boxes[b], (MARGIN + most).min(FAR));
+            let middle = all[b].inverse_transform_point(&middle);
+            // What counts is how fast the two move against each other where they can touch: pieces that are dragged along
+            // together do not close in on each other.
+            let before = self.last[a].inv_mul(&self.last[b]);
+            let turn = 2. * (before.rotation.inverse() * relative.rotation).imag().norm();
+            let closing = (relative * middle - before * middle).norm() + turn * radius;
+            let reach = (MARGIN + closing.min(most)).min(FAR);
+            reaches.push(reach);
             let old = seen.at.is_some_and(|at| {
-                let (middle, radius) = region(&boxes[a], &boxes[b], reach);
-                let middle = all[b].inverse_transform_point(&middle);
                 let turn = 2. * (at.rotation.inverse() * relative.rotation).imag().norm();
                 let moved = (relative * middle - at * middle).norm() + turn * radius;
                 if seen.points.is_empty() { moved + reach <= seen.apart } else { moved <= self.bound && reach <= seen.reach + self.bound }
@@ -327,12 +335,11 @@ impl Finder {
         });
         tube::QUICK.with(|q| q.set(false));
         let searching = busy() - clock2;
-        for (&(a, b), at) in near.iter().zip(&found) {
+        for ((&(a, b), at), &reach) in near.iter().zip(&found).zip(&reaches) {
             let seen = self.seen.get_mut(&(a as u32, b as u32)).unwrap();
             if let Some(k) = at {
                 *seen = std::mem::take(&mut anew[*k].get_mut().unwrap().seen);
             }
-            let reach = (MARGIN + pace[a] + pace[b]).min(FAR);
             let from = out.len();
             seen.measure(&all, (a, b), [centre(geometry, a, pieces), centre(geometry, b, pieces)], reach, out);
             let points: usize = out[from..].iter().map(|t| t.count as usize).sum();
