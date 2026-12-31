@@ -111,6 +111,8 @@ fn gather(pair: &Pair, at: impl Fn(usize) -> T, arm: usize, order: &Symbolic, h:
 struct Point {
     at: T,
     n: T,
+    /// Impulse per speed along the normal: the spring's and the damping's.
+    firm: f64,
     push: f64,
     held: T,
     bound: f64,
@@ -149,10 +151,14 @@ impl Problem {
         let start = self.point_speeds(u);
         let mut points: Vec<Point> = self.spots.iter().zip(start).map(|(s, v)| {
             let along = dot(&s.normal, &s.impulse);
-            let push = law.keep * along.max(0.) - w * s.gap / if s.gap > 0. { law.step } else { law.step + law.ease };
+            // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
+            let firm = w + s.damp;
+            let closing = if along > 0. { w } else { firm };
+            let push = law.keep * along.max(0.) - if s.gap > 0. { closing * s.gap / law.step } else { w * s.gap / (law.step + law.ease) };
             let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
-            let bound = s.mu * along.max(0.);
-            let x = push - w * dot(&s.normal, &v);
+            // Next to nothing counts as nothing: the square of a load that fades from tick to tick would become 0.
+            let bound = if along > 1e-6 { s.mu * along } else { 0. };
+            let x = push - firm * dot(&s.normal, &v);
             let root = (x * x + 4. * (w * path.begin).powi(2)).sqrt();
             let p = 0.5 * (x + root);
             // Friction starts at the last one, a little inside its bound.
@@ -160,7 +166,7 @@ impl Problem {
             let f = if size > 0.9 * bound { held.map(|h| h * 0.9 * bound / size) } else { held };
             let room = bound * bound - dot(&f, &f);
             let l = if bound > 0. { path.rub * bound * bound / room } else { 0. };
-            Point { at: s.at, n: s.normal, push, held, bound, v, p, s: p - x, f, l, aim: (0., [0.; 3]), share: 0., part: 0., bend: 0., room }
+            Point { at: s.at, n: s.normal, firm, push, held, bound, v, p, s: p - x, f, l, aim: (0., [0.; 3]), share: 0., part: 0., bend: 0., room }
         }).collect();
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
@@ -170,7 +176,7 @@ impl Problem {
             let began = Instant::now();
             for c in &mut points {
                 let along = dot(&c.n, &c.v);
-                let x = c.push - w * along;
+                let x = c.push - c.firm * along;
                 let both = 1. / (c.p + c.s);
                 c.share = c.p * both;
                 c.aim.0 = (mu + c.p * (x + c.s)) * both;
@@ -195,7 +201,7 @@ impl Problem {
             for pair in &self.pairs {
                 gather(pair, |i| points[i].at, arm, order, &mut h, &mut g, |i| {
                     let c = &points[i];
-                    Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: w * (c.share - c.part), d: c.f, slide: -w * c.bend, across: w * c.part }
+                    Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: c.firm * c.share - w * c.part, d: c.f, slide: -w * c.bend, across: w * c.part }
                 });
             }
             cost.assembly += began.elapsed().as_secs_f64() * 1e6;
@@ -220,8 +226,8 @@ impl Problem {
                     // The load follows its forecast where that leaves slack; the slack always fits the speed, or load
                     // and slack could both vanish before they agree with it, and the point would be stuck.
                     let least = path.hold * mu.sqrt();
-                    let x = c.push - w * dot(&c.n, &c.v);
-                    c.p = (c.aim.0 - w * c.share * along).max(x.max(0.) + least);
+                    let x = c.push - c.firm * dot(&c.n, &c.v);
+                    c.p = (c.aim.0 - c.firm * c.share * along).max(x.max(0.) + least);
                     c.s = c.p - x;
                     if c.bound > 0. {
                         let across: T = std::array::from_fn(|k| dv[k] - along * c.n[k]);
@@ -245,6 +251,9 @@ impl Problem {
             rub = (rub * path.shrink).max(1e-6);
         }
         for (s, c) in self.spots.iter_mut().zip(&points) {
+            // What damping gives is not remembered: it would add up instead of calming anything.
+            let load = (c.p + s.damp * dot(&c.n, &c.v)).clamp(0., 2. * c.p);
+            s.kept = std::array::from_fn(|k| load * c.n[k] + c.f[k]);
             s.impulse = std::array::from_fn(|k| c.p * c.n[k] + c.f[k]);
         }
         cost.rest = clock.elapsed().as_secs_f64() * 1e6 - cost.assembly - cost.factor;

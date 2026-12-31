@@ -46,6 +46,9 @@ pub struct Spot {
     pub mu: f64,
     /// On the second body; that of the last step before a solve, that of this one after it.
     pub impulse: T,
+    /// Damping along the normal, impulse per speed, and the part of the impulse that the next step is to remember.
+    pub damp: f64,
+    pub kept: T,
 }
 
 /// Points between two bodies, or between a link of the arm and a body.
