@@ -77,6 +77,8 @@ fn settings() -> &'static Settings {
             sure: true,
             loose: setting("LEGOPHYS_CONE_LOOSE", 30.),
             missed: setting("LEGOPHYS_CONE_MISSED", 5.),
+            rounds: setting("LEGOPHYS_CONE_ROUNDS", 4.) as usize,
+            agreed: setting("LEGOPHYS_CONE_AGREED", 3.),
         },
     })
 }
