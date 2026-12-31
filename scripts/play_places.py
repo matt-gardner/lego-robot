@@ -116,7 +116,9 @@ def answer(args, slot, moment, target, goal, number, state, whole, stage, presse
 
 
 def state_of(label, tick, recording, target, goal, made, **more):
-    return dict(id=label, tick=tick, policy_from_tick=tick, recording=recording, late=None, weights=None, shift_mm=0., own=('place', int(target), list(map(float, goal))), made=made, **more)
+    """The entry of a state. A correction needs the weights that played, or "planner start", unless a recording's own state is meant."""
+    weights = None if more.get('source_state') == 'recording' else (more.get('policy') or {}).get('weights') or dict(name='planner start')
+    return dict(id=label, tick=tick, policy_from_tick=tick, recording=recording, late=None, weights=weights, shift_mm=0., own=('place', int(target), list(map(float, goal))), made=made, **more)
 
 
 def play_job(args, arm, part, rows):
@@ -177,7 +179,7 @@ def play_job(args, arm, part, rows):
         tick, moment, own = same(), Moment(trial), [float(v) for v in goal]
         goals = [own, *continuation.places_free(scene, target, 'place', np.random.default_rng([args.seed, 81]), args.goals, own)]
         for number in range(len(goals))[int(rest)::3]:
-            rows.append(answer(args, slot, moment, target, goals[number], number, state_of(f'{name}-rest', tick, play['recording'], target, goal, 'play: from rest', source_state='recording', from_rest=True), whole, 'on the way', own=not number))
+            rows.append(answer(args, slot, moment, target, goals[number], number, state_of(f'{name}-rest', tick, play['recording'], target, goal, 'play: from rest', **(dict(source_state='recording') if exact else {}), from_rest=True), whole, 'on the way', own=not number))
     elif kind == 'held':
         obstacles, slots = grasping.Obstacles(scene, target), (slot, Slot())
         seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
@@ -242,7 +244,7 @@ def crowded_places(args, arm, pile, name, rng, rows, label, placements, pieces, 
             trial = FromRest(arm, scene, target, goals[0])
             tick, moment, worked = len(trial.demo.recorder.requested), Moment(trial), 0
             for number, there in enumerate(goals):
-                row = answer(args, slot, moment, target, there, number, state_of(f'{label}-{placed}-p{target}', tick, f'{name}/none', target, there, 'close to a large piece: from rest', source_state='recording', from_rest=True), whole, 'on the way')
+                row = answer(args, slot, moment, target, there, number, state_of(f'{label}-{placed}-p{target}', tick, f'{name}/none', target, there, 'close to a large piece: from rest', from_rest=True), whole, 'on the way')
                 rows.append(dict(row, piece=target, long_mm=round(longest[target] * 1e3, 1), beside=beside, gap_mm=round(gap * 1e3, 1), beside_mm=round(longest[beside] * 1e3, 1) if beside is not None else None))
                 worked += row['result'] == 'saved'
                 if not worked and number == 0 and 'no plan' in row['result']:

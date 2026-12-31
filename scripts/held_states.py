@@ -179,7 +179,7 @@ def one_state(args, arm, slots, lifted, grasp, goal, kind, rng, whole, label):
     if told['order_ahead'] > 1:
         return dict(row, result='the order was too far ahead of the hand')
     made = dict(over='over its goal', near='near its goal', low='carried too low', far='on its way', down='set down at its goal, jaws shut', off='set down beside its goal, jaws shut')[kind]
-    state = dict(id=label, tick=tick, policy_from_tick=tick, recording=f"{whole['pile_id']}/none", late=None, weights=None, shift_mm=0., own=('place', int(demo.target), trial.goal), made=f'held: {made}')
+    state = dict(id=label, tick=tick, policy_from_tick=tick, recording=f"{whole['pile_id']}/none", late=None, weights=dict(name='planner start'), shift_mm=0., own=('place', int(demo.target), trial.goal), made=f'held: {made}')
     saved = keep(args, types.SimpleNamespace(doc=whole), going, told, state)
     file = Path(saved) / 'trajectory.json'
     doc = json.loads(file.read_text())
