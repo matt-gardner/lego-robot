@@ -257,7 +257,7 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
-        self.known, self.solved, self.shoved = {}, {}, {}  # Answers of ``hand_hits`` and ``ik``, and shapes by how far they may shove; shared with the ``shoving`` arms made from this one.
+        self.known, self.solved, self.dropped, self.shoved = {}, {}, {}, {}  # Answers of ``hand_hits``, ``ik`` and ``finger_drop``, and shapes by how far they may shove; shared with the ``shoving`` arms made from this one.
         boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
@@ -375,6 +375,14 @@ class Arm:
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        key = float(jaw), turn.tobytes()  # Not how far fingers may press: that is another shape than the one with margin.
+        if key not in self.dropped:
+            if len(self.dropped) >= KNOWN:
+                self.dropped.clear()
+            self.dropped[key] = self._finger_drop(turn, jaw)
+        return self.dropped[key]
+
+    def _finger_drop(self, turn, jaw):
         self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
         lowest = 0.
         for link, kind, position, shape_turn, shapes, _ in self.shapes:
