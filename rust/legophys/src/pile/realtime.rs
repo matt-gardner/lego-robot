@@ -249,6 +249,23 @@ fn links_of<'a>(robot: Option<&'a arm::coupled::Robot>, frames: &'a [Isometry3<f
     }
 }
 
+/// Which bodies reach into each other at these poses, by how much (mm, deepest point of each pair; bodies, or body and link
+/// numbered after the bodies): what the step itself would find, but searched from nothing, so that it changes and
+/// inherits nothing.
+pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Option<&arm::coupled::Robot>) -> Vec<([usize; 2], f64)> {
+    let frames = robot.map_or([Isometry3::identity(); 6], |r| r.frames());
+    let mut touches = Vec::new();
+    fast_contacts::Finder::new(0.).find(geometry, poses, &links_of(robot, &frames), None, &mut touches);
+    let mut deepest = std::collections::BTreeMap::<[usize; 2], f64>::new();
+    for t in &touches {
+        for p in t.points[..t.count as usize].iter().filter(|p| p.gap < 0.) {
+            let d = deepest.entry(t.pair.map(|b| b as usize)).or_insert(0.);
+            *d = d.max(-p.gap);
+        }
+    }
+    deepest.into_iter().collect()
+}
+
 /// How far (mm) a piece may end inside another for want of a contact before the tick is done again.
 const THROUGH: f64 = 0.05;
 
