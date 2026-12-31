@@ -5,7 +5,7 @@ usage: stand_mass.py DATA OUT --not-piles FILE [FILE ...] [--piles N] [--pieces 
 The policy's commonest failure from rest (31 Dec): it stands open at the piece, mostly turned wrong, and doesn't close. No travelling here: the joints are set where nothing is touched, the hand stands there for half a second and is then asked.
 A pile is placed as for a recording, with its walls, but anew, and settles once. For every told piece the grasp comes first, as recordings choose it, and the hands are drawn around it: 0 to 30 mm beside, 0 to 30 mm higher, wrist 0 to 90 degrees off either way;
 every fourth stands right and only has to close. The answer goes to the grasp nearest to the hand, in one try; what fails is left out. Cheap checks come first: free of pieces, in the picture, one clear way round.
-``correction.side``: place "stands off" or "stands right", what was drawn and what the nearest grasp is off.
+``correction.side``: place "stands off" or "stands right", what was drawn and what the nearest grasp is off. ``correction.right_grasps``: every grasp that fits there, at most one in 4 mm: hand position (3), turn as a quaternion wxyz (4), closing way in degrees.
 """
 import argparse
 from collections import Counter
@@ -36,9 +36,9 @@ from so101.policy_trial import SETTLE_S, PolicyTrial
 import turned_near_piece
 
 turning = side.turning
-BESIDE, HIGH, TURN, RIGHT = .030, .030, (30., 90.), .25  # Metres, metres, degrees; share that stands right. Half of the turns are from the whole range, half from the upper part: the policy's own hands need 37 degrees (median).
+BESIDE, HIGH, TURN, MOSTLY, RIGHT = .030, .030, 90., (20., 60.), .2  # Metres, metres, degrees; share that stands right. A quarter of the turns are from the whole range, the rest from ``MOSTLY``: the policy's own hands need 37 degrees (median).
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
-DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 24, .002, 60.
+DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
 FLOW = 'held0'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
 
@@ -72,7 +72,7 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits):
     origin = scene.poses[target][:3]
     for _ in range(DRAWS):
         way, size = rng.uniform(-math.pi, math.pi), 0. if right else BESIDE * math.sqrt(rng.uniform(.0, 1.)) * rng.uniform(.3, 1.)
-        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 1.5, rng.uniform(-TURN[1], TURN[1]) if rng.random() < .5 else rng.choice([-1., 1.]) * rng.uniform(*TURN))
+        high, turn = (rng.uniform(0., .002), rng.uniform(-3., 3.)) if right else (HIGH * rng.uniform(0., 1.) ** 1.5, rng.uniform(-TURN[1], TURN[1]) if rng.random() < .25 else rng.choice([-1., 1.]) * rng.uniform(*MOSTLY))
         jaw = float(grasp['opened'] if rng.random() < .5 else rng.uniform(grasp['opened'], max(grasp['opened'], arm.opened)))
         moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
         if moved is None:
@@ -187,7 +187,7 @@ def one_pile(job):
                 label = f'{name}-stand{args.seed}-p{target}-{number}'
                 doc = dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/none', piece=target, own=None)
-                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), flow=FLOW), target=target, weights=elsewhere.MADE_BY), label,
+                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), flow=FLOW, right_grasps=[[*np.round(np.r_[site, turn], 5).tolist(), round(math.degrees(way), 1)] for site, turn, way in fits]), target=target, weights=elsewhere.MADE_BY), label,
                                      dict(about, wanted=wanted, off=off))
                 since = spent('answer', since)
                 rows.append(row)
@@ -234,8 +234,8 @@ def main():
     order = np.random.default_rng(args.seed)
     lots = {key: iter(sorted((some[i] for i in order.permutation(len(some))), key=lambda name: name not in first)) for key, some in sizes.items()}
     mixed = []
-    while len(mixed) < min(args.piles, sum(map(len, sizes.values()))):  # Half small ones, as long as there are any.
-        mixed += [name for key in ('large', 'small', 'middle', 'small') if (name := next(lots[key], None))]
+    while len(mixed) < min(args.piles, sum(map(len, sizes.values()))):  # Mostly crowded ones, as long as there are any.
+        mixed += [name for key in ('large', 'middle', 'large', 'small') if (name := next(lots[key], None))]
     mixed = mixed[:args.piles]
     todo = [name for name in mixed if not (args.out / 'states' / f'{name}-{args.seed}.json').exists()]
     print({key: len(value) for key, value in sizes.items()}, 'piles;', len(todo), 'to do', flush=True)
