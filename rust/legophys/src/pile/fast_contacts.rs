@@ -146,6 +146,8 @@ pub(crate) struct Count {
 pub(crate) struct Finder {
     seen: std::collections::HashMap<(u32, u32), Seen>,
     last: Vec<Isometry3<f64>>,
+    /// Where all were one tick before, for a second search in the same tick.
+    prior: Vec<Isometry3<f64>>,
     leaves: Vec<Leaves>,
     /// The arm's links, thinned.
     thin: Vec<SharedShape>,
@@ -252,7 +254,10 @@ impl Finder {
         Finder { bound, ..Default::default() }
     }
 
-    pub fn find(&mut self, geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &mut Vec<Touch>) {
+    /// `ways`: the search is done again within the tick, for bodies that were found to move farther than it looked: how far each
+    /// goes in this tick (mm; 0 or missing: as before). It only widens: what the first search handed over is handed over again.
+    pub fn find(&mut self, geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, ways: Option<&[f64]>, out: &mut Vec<Touch>) {
+        let way = |i: usize| ways.and_then(|w| w.get(i)).copied().unwrap_or(0.);
         let clock = busy();
         out.clear();
         self.tick = self.tick.wrapping_add(1);
@@ -261,6 +266,9 @@ impl Finder {
         if self.last.len() != all.len() {
             self.last.clone_from(&all);
             self.seen.clear();
+        } else if ways.is_some() && self.prior.len() == all.len() {
+            // The same tick again: it began where the first search began.
+            std::mem::swap(&mut self.last, &mut self.prior);
         }
         if self.leaves.len() != all.len() {
             self.thin = links.shapes.iter().map(thinned).collect();
@@ -278,7 +286,7 @@ impl Finder {
             if i == 0 { return 0. }
             let (now, before) = (&all[i], &self.last[i]);
             let turn = 2. * (before.rotation.inverse() * now.rotation).imag().norm();
-            (now.translation.vector - before.translation.vector).norm() + turn * f64::from(2. * boxes[i].half_extents().norm())
+            ((now.translation.vector - before.translation.vector).norm() + turn * f64::from(2. * boxes[i].half_extents().norm())).max(way(i))
         }).collect();
         // Sweep along x.
         let wide: Vec<Aabb> = boxes.iter().zip(&pace).map(|(b, p)| b.loosened((0.5 * MARGIN + p.min(FAR)) as f32)).collect();
@@ -316,7 +324,7 @@ impl Finder {
             let before = self.last[a].inv_mul(&self.last[b]);
             let turn = 2. * (before.rotation.inverse() * relative.rotation).imag().norm();
             let closing = (relative * middle - before * middle).norm() + turn * radius;
-            let reach = (MARGIN + closing.min(most)).min(FAR);
+            let reach = (MARGIN + closing.min(most).max(way(a) + way(b))).min(FAR);
             reaches.push(reach);
             let old = seen.at.is_some_and(|at| {
                 let turn = 2. * (at.rotation.inverse() * relative.rotation).imag().norm();
@@ -369,7 +377,7 @@ impl Finder {
         }
         let tick = self.tick;
         self.seen.retain(|_, s| s.tick == tick);
-        self.last = all;
+        self.prior = std::mem::replace(&mut self.last, all);
         count.search_s = searching;
         count.measure_s = busy() - clock - count.sweep_s - searching;
         self.count = count;
@@ -631,7 +639,11 @@ impl Seen {
             }
         }
         let kept = std::mem::take(&mut self.points);
-        self.points = choose(self.leaves.iter().flat_map(|l| l.points.iter().cloned()).collect(), relative, &kept, &mut self.next);
+        self.points = choose(if a == 0 { near_first() } else { f64::NEG_INFINITY }, self.leaves.iter().flat_map(|l| l.points.iter().cloned()).collect(), relative, &kept, &mut self.next);
+        if a == 0 && crate::env_flag!("LEGOPHYS_DIAG_CONTACT_CHOICE") {
+            let show = |k: &Known| { let y = k.on[1]; format!("({:.2} {:.2} {:.2} gap {:.4} id {} plane {})", y.x, y.y, y.z, k.normal.dot(&(relative * k.on[1] - k.on[0])), k.id as i32, k.plane) };
+            eprintln!("CHOICE {b} reach {reach:.3} from {} -> {}", self.leaves.iter().flat_map(|l| l.points.iter().map(show)).collect::<Vec<_>>().join(" "), self.points.iter().map(show).collect::<Vec<_>>().join(" "));
+        }
         // Nothing closer than `reach` was found among those that were looked at.
         self.apart = if self.leaves.is_empty() { f64::from(apart) } else { f64::from(apart).min(reach) };
         self.reach = reach;
@@ -643,7 +655,7 @@ impl Seen {
 
 /// At most four points per plane and eight in all: the deepest, then always the one that widens the support most; last
 /// tick's points come first while they are still among the found ones.
-fn choose(mut found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next: &mut u32) -> Vec<Known> {
+fn choose(near_first: f64, mut found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next: &mut u32) -> Vec<Known> {
     let gap = |k: &Known| k.normal.dot(&(relative * k.on[1] - k.on[0]));
     found.sort_by(|a, b| gap(a).total_cmp(&gap(b)));
     let mut used = vec![false; kept.len()];
@@ -662,12 +674,16 @@ fn choose(mut found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next
         let (mut here, rest): (Vec<Known>, Vec<Known>) = found.into_iter().partition(|k| k.normal.dot(&lead) > PLANE);
         found = rest;
         let from = out.len();
+        let deepest = gap(&here[0]);
         while !here.is_empty() && out.len() < PER_PAIR && out.len() - from < PER_PLANE {
             let spread = |k: &Known| out[from..].iter().map(|o| (o.on[0] - k.on[0]).norm_squared()).fold(f64::INFINITY, f64::min);
             // A point much further away than the deepest carries nothing yet. Known points get a head start.
             let worth = |k: &Known| {
                 let far = if out.len() == from { 1. } else { spread(k) };
-                far * if k.id != u32::MAX { 2. } else { 1. } / (1. + (gap(k) - gap(&here[0])).max(0.) * 20.)
+                // Those that can touch before the next search come first, however wide the others stand: the thin ends of a
+                // pin that lies on its collar hang 0.15 mm above the table and must not take the places of the collar's corners.
+                let first = if far >= 0.01 && gap(k) - deepest <= near_first { 1e6 } else { 1. };
+                first * far * if k.id != u32::MAX { 2. } else { 1. } / (1. + (gap(k) - gap(&here[0])).max(0.) * 20.)
             };
             let i = if out.len() == from { 0 } else { (0..here.len()).max_by(|&i, &j| worth(&here[i]).total_cmp(&worth(&here[j]))).unwrap() };
             // Two points in the same place are one.
@@ -695,6 +711,56 @@ fn choose(mut found: Vec<Known>, relative: &Isometry3<f64>, kept: &[Known], next
     out
 }
 
+/// On the table, points at most this much (mm) further away than the deepest are chosen first: they can touch before the pair
+/// is searched again (LEGOPHYS_CONTACT_NEAR_FIRST, e.g. 0.1; not set: only width and gap count).
+fn near_first() -> f64 {
+    static N: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_NEAR_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(f64::NEG_INFINITY))
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use super::*;
+
+    #[test]
+    fn a_second_search_in_a_tick_looks_as_far_as_told_and_loses_nothing() {
+        // One box rests 2.6 mm above the table, another falls towards the table by 1 mm per tick from 0.9 mm above it.
+        let (table, shape) = (SharedShape::cuboid(500., 500., 10.), SharedShape::cuboid(8., 8., 4.));
+        let geometry = Geometry { table: &table, shape: &shape, annuli: &crate::collision::SOLID, center: Point3::origin(), inertia: M::identity(), parts: &[], static_friction: &[], table_annuli: &crate::collision::SOLID, static_parts: None };
+        let links = Links { shapes: &[], poses: &[], friction: [0.; 6] };
+        let at = |x: f64, gap: f64| Isometry3::translation(x, 0., 14. + gap);
+        let (before, now) = ([Isometry3::identity(), at(0., 2.6), at(50., 1.9)], [Isometry3::identity(), at(0., 2.6), at(50., 0.9)]);
+        let count = |out: &[Touch], b: u32| out.iter().filter(|t| t.pair == [0, b]).map(|t| t.count).sum::<u8>();
+        let (mut finder, mut out) = (Finder::new(0.1), Vec::new());
+        finder.find(&geometry, &before, &links, None, &mut out);
+        finder.find(&geometry, &now, &links, None, &mut out);
+        assert_eq!((count(&out, 1), count(&out, 2)), (0, 4));
+        // Now something hits the resting one: it will go 5 mm in this tick.
+        for _ in 0..2 {
+            finder.find(&geometry, &now, &links, Some(&[0., 5.]), &mut out);
+            assert_eq!((count(&out, 1), count(&out, 2)), (4, 4));
+        }
+        // The next tick is an ordinary one again.
+        finder.find(&geometry, &now, &links, None, &mut out);
+        assert_eq!(count(&out, 1), 0);
+    }
+
+    #[test]
+    fn corners_about_to_land_come_before_wide_ones_that_hang_above() {
+        // A pin on its collar: two corners carry, two are 0.01 mm up, the thin ends 0.15 mm.
+        let at = |x: f64, y: f64, gap: f64, id: u32| Known { on: [Point3::new(x, y, 0.), Point3::new(x, y, gap)], normal: Vector3::z(), friction: 1., plane: 0, id };
+        let found = || vec![at(-10.4, 0.6, 0.159, u32::MAX), at(10.4, 0.6, 0.164, u32::MAX), at(-2.4, 0.67, -0.004, u32::MAX), at(2.4, 0.67, -0.008, u32::MAX), at(-2.4, 1.35, 0.014, u32::MAX), at(2.4, 1.35, 0.01, u32::MAX)];
+        // Even where the ends had places before.
+        let kept = [at(-10.4, 0.6, 0.159, 1), at(10.4, 0.6, 0.164, 2)];
+        let out = choose(0.1, found(), &Isometry3::identity(), &kept, &mut 3);
+        assert_eq!(out.len(), 4);
+        assert!(out.iter().all(|k| k.on[0].x.abs() < 3.), "{:?}", out.iter().map(|k| k.on[0]).collect::<Vec<_>>());
+        // Without anything nearer the ends still fill the places.
+        let out = choose(0.1, found().into_iter().take(4).collect(), &Isometry3::identity(), &[], &mut 3);
+        assert_eq!(out.len(), 4);
+    }
+}
+
 /// LEGOPHYS_DIAG_FAST_CONTACTS=bound: run the finder beside the usual engine, change nothing, and print what it takes.
 /// How far (mm) two sub-shapes may slide along their contact before they are searched again.
 fn slide() -> f64 {
@@ -719,7 +785,7 @@ fn check(geometry: &Geometry, poses: &[Isometry3<f64>], links: &Links, out: &[To
     let boxes: Vec<Aabb> = all.iter().enumerate().map(|(i, p)| shape(i).compute_aabb(&p.cast()).loosened(0.5 * NEAR)).collect();
     // What a finder without any memory says: tells an answer kept for too long from one the search itself gets wrong.
     let mut fresh = Vec::new();
-    Finder::new(0.1).find(geometry, poses, links, &mut fresh);
+    Finder::new(0.1).find(geometry, poses, links, None, &mut fresh);
     for a in 0..pieces {
         for b in a + 1..all.len() {
             if !boxes[a].intersects(&boxes[b]) {
@@ -771,7 +837,7 @@ pub(crate) fn shadow(geometry: &Geometry, poses: &[Isometry3<f64>], robot: &arm:
         let finder = finder.get_or_insert_with(|| Finder::new(bound));
         let links = Links { shapes: robot.link_shapes(), poses: &robot.frames(), friction: std::array::from_fn(|i| robot.link_friction(i)) };
         let clock = busy();
-        finder.find(geometry, poses, &links, out);
+        finder.find(geometry, poses, &links, None, out);
         let whole = busy() - clock;
         let c = finder.count;
         let deepest = out.iter().flat_map(|t| t.points[..t.count as usize].iter().map(|p| p.gap)).fold(0., f64::min);

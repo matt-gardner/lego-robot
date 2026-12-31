@@ -18,7 +18,8 @@ def plan(out, count, seed):
     from so101 import arm_planner as planner
     from so101.pile_state import load_pile
     rng = np.random.default_rng(seed); out.mkdir(parents=True, exist_ok=True); got = 0
-    piles = sorted(set(c.usable_piles(DATA, None, fewest=10)) - SEEN); arm = planner.Arm(str(DATA / 'robot' / c.ROBOT))
+    done = {f.stem for f in out.glob('*.plan')}  # Those planned already are kept.
+    piles = sorted(set(c.usable_piles(DATA, None, fewest=10)) - SEEN - done); count -= len(done); arm = planner.Arm(str(DATA / 'robot' / c.ROBOT))
     print(len(piles), 'training piles to choose from', flush=True)
     for name in rng.permutation(piles):
         if got == count: break
