@@ -160,7 +160,7 @@ impl Symbolic {
     }
 }
 
-fn cholesky(a: &mut Six) -> Six {
+pub fn cholesky(a: &mut Six) -> Six {
     for j in 0..6 {
         let mut d = a[j][j];
         for m in 0..j {
