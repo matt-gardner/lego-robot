@@ -701,7 +701,7 @@ def _():
     o1 = max_overlap(w)
     worst = max(o0, o1) * 1e3
     return result(worst < 0.1, worst, 0.1, "mm worst overlap (t=0, t=1 s)", t0_mm=o0 * 1e3, t1_mm=o1 * 1e3,
-                  methods=[list(c) for c in w.current_contacts_with_methods()][:4])
+                  contacts=[list(c) for c in w.current_contacts()][:4])
 
 
 @scene("arm_pick_primitive_after100", ["arm", "grasp", "report_only"])

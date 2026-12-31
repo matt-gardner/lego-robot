@@ -88,9 +88,7 @@ def check():
     assert hull.poses() == copy_world.poses() and hull.velocities() == copy_world.velocities()
     assert hull.settlement(criterion='envelope')['settled']
     assert abs(hull.poses()[0][2] - .002) < 1e-5, hull.poses()
-    detailed = hull.current_contacts_with_methods()
-    assert [(a, b, gap) for a, b, gap, method in detailed] == hull.current_contacts()
-    assert detailed and all(method == 'f64-static-polyhedral-sat' for a, b, gap, method in detailed)
+    assert [pair[:2] for pair in hull.contacts()] == [(0, 1)]
     initial = hull.body_mass_properties()[0]
     epoch = hull.settlement()['epoch']
     assert hull.add_catalog_part(encoded(m), [.02, 0, .05], [1, 0, 0, 0]) == 2
@@ -184,7 +182,6 @@ def actual(path, xyz=None, window_s=.5, report_path=None):
                           settled=report['settled'], path_status=report['path_status'],
                           envelope_status=report['envelope_status'],
                           worst_path_m=report['worst_path_m'], worst_envelope_m=report['worst_envelope_m'],
-                          solver_methods=world.solver_contact_methods() if hasattr(world, 'solver_contact_methods') else None,
                           physical_scope='same-build arm-free 3s one-body drop, not full catalog or grasp certification')
     if report_path:
         report_path.write_text(json.dumps(result, indent=2, allow_nan=False) + '\n')

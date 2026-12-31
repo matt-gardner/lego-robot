@@ -840,7 +840,8 @@ impl World {
     fn current_contacts(&self) -> Vec<(usize, usize, f64)> {
         self.step_overlaps(false)
     }
-    /// The same query for links (first) with bodies; the table and everything fixed is body 0.
+    /// Which links (first) touch which bodies at exactly the current poses; the table and everything fixed is body 0. Signed
+    /// gaps in metres, below 0 where they overlap: up to 3 um apart counts as touching, for even a firm grip overlaps by far less.
     fn current_arm_contacts(&self) -> Vec<(usize, usize, f64)> {
         self.step_overlaps(true)
     }

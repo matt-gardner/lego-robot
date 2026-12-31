@@ -264,17 +264,24 @@ fn links_of<'a>(robot: Option<&'a arm::coupled::Robot>, frames: &'a [Isometry3<f
     }
 }
 
-/// Where bodies reach into each other at these poses (bodies, or body and link numbered after the bodies): what the step
-/// itself would find, but searched from nothing, so that it changes and inherits nothing.
+/// How far apart (mm) a link of the arm and a piece may be and still count as touching. A firm grip presses in by only 0.02 um,
+/// less than the search is exact to: a brick held with 17 N was told as not touched in two of three ticks. In steady grips the
+/// gap was up to 0.6 um; with 3 um hardly anything is told that is not pressed.
+const TOUCHING: f64 = 3e-3;
+
+/// Where bodies reach into each other at these poses (bodies, or body and link numbered after the bodies; with an arm only its
+/// links, and also what they touch without overlap): what the step itself would find, but searched from nothing, so that
+/// it changes and inherits nothing.
 pub(crate) fn overlaps(geometry: &Geometry, poses: &[Isometry3<f64>], robot: Option<&arm::coupled::Robot>) -> Vec<Held> {
     let frames = robot.map_or([Isometry3::identity(); 6], |r| r.frames());
+    let within = if robot.is_some() { TOUCHING } else { 0. };
     let mut touches = Vec::new();
     fast_contacts::Finder::query(geometry, poses, &links_of(robot, &frames), robot.is_some(), &mut touches);
     let mut found = Vec::new();
     for t in &touches {
         let pair = t.pair.map(|b| b as usize);
         let com = (poses[pair[0]] * geometry.center(pair[0])).coords;
-        found.extend(t.points[..t.count as usize].iter().filter(|p| p.gap < 0.).map(|p| Held { pair, at: com + p.arms[0], gap: p.gap, impulse: V::zeros() }));
+        found.extend(t.points[..t.count as usize].iter().filter(|p| p.gap < within).map(|p| Held { pair, at: com + p.arms[0], gap: p.gap, impulse: V::zeros() }));
     }
     found
 }

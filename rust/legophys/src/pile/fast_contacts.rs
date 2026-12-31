@@ -345,7 +345,7 @@ impl Finder {
             }
         }
         if let Some(of_links) = self.overlaps_of {
-            near.retain(|&(a, b)| (b >= pieces || !of_links) && boxes[a].intersects(&boxes[b]));
+            near.retain(|&(a, b)| (b >= pieces || !of_links) && boxes[a].loosened(0.01).intersects(&boxes[b]));
         }
         near.sort_unstable();
         let mut count = Count { near: near.len(), sweep_s: busy() - clock, ..Default::default() };

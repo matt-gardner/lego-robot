@@ -29,6 +29,8 @@ The joints' dry friction is solved together with the contacts.
 ### What it does not do
 
 - Flat tiles pressed at the rim with 0.3 N tip over in 3 of 18 cases (`bench/turning.py`), in MuJoCo in none.
+- A grip at friction 0.02 lets go at about 95% of what ideal friction would carry (0.6: about 98%). A block of 0.4 g or less at that
+  friction is squeezed out when the finger comes down on its edge. Both are marked as known failures in `tests/test_grip_limit.py`.
 - On piles of about 100 pieces that the hand drags through, single ticks can take more than 2 ms.
 - Gravity is fixed. Sleeping pieces would not notice if it turned.
 - Contact stiffness, rolling resistance and friction are model values, not measured on real pieces.
@@ -106,7 +108,7 @@ the piece may slip.
 
 | Call | Gives |
 |---|---|
-| `current_contacts()`, `current_arm_contacts()` | Overlaps at the present poses, searched from nothing as the step does: `(a, b, gap)`, `(link, body, gap)`; gaps are negative metres. Changes nothing |
+| `current_contacts()`, `current_arm_contacts()` | Overlaps at the present poses, searched from nothing as the step does: `(a, b, gap)`, `(link, body, gap)`; gaps in metres, negative where they overlap. For the arm up to 3 um apart counts too, because a firm grip overlaps by far less. Changes nothing |
 | `current_self_contacts()` | The same between the arm's links |
 | `contacts()`, `arm_contacts()`, `self_contacts()` | What touched in the last tick (gap up to 5 um) |
 | `support_impulses(id)` | How much each neighbour lifted a body in the last tick, in units of 2.67e-6 N s |

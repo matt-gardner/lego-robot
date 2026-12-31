@@ -111,7 +111,7 @@ def main():
                 prs = [x for x in prs if x[4] > 1e-9]
                 watch_log.append({"t": round(w.time, 4), "speed": float(sp[ids.index(b - 1)]),
                                   "v": v[ids.index(b - 1)].tolist(),
-                                  "contacts": [list(c) for c in w.current_contacts_with_methods() if b in c[:2]],
+                                  "contacts": [list(c) for c in w.current_contacts() if b in c[:2]],
                                   "arm_contacts_all": [list(c) for c in w.current_arm_contacts()],
                                   "ledger_rows": prs,
                                   "top_speeds": sorted(((float(s), i + 1) for s, i in zip(sp, ids)), reverse=True)[:4]})
