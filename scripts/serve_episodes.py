@@ -40,6 +40,7 @@ from so101.touches import Touches
 from so101.trajectory_data import load_trajectory
 
 POLL, HISTORY, MOST_RESTARTS = .003, 4, 200  # Runs last for days; a process that dies costs only the tries it held.
+STATES_APART = round(2 / DT)  # Ticks between the states kept with ``--states``. Each takes about 1.2 MB; from the last one before a decision a planner repeats at most these two seconds.
 KEPT_STARTS = 4  # In each process. A start takes about 10 MB in memory and 10 ms to load again.
 
 
@@ -109,7 +110,7 @@ class Place:
         start = find(wanted['start'])
         self.trial = self.slot.begin(start)
         self.touches = Touches(self.trial.demo.recorder) if self.note else None
-        self.moments = None if self.arm is None or not wanted['keep_motion'] else Moments(self.arm, start, self.folder)
+        self.moments = None if self.arm is None or not wanted['keep_motion'] else Moments(self.arm, start, self.folder, STATES_APART)
         self.episode, self.start, self.keep = wanted['episode'], wanted['start'], wanted['keep_motion']
         self.tick, self.began, self.busy = start.late['tick'], time.time(), 0.
         self.best, self.best_tick = None, self.tick
@@ -251,7 +252,7 @@ def main():
     parser.add_argument('--time-limit', type=float, default=600., help='physics seconds before an episode is given up, reported as an error')
     parser.add_argument('--idle-limit', type=float, default=7200., help='seconds without any message before the server ends')
     parser.add_argument('--touches', action='store_true', help='also tell what the arm touched and when, see so101.touches; the motion stays the same')
-    parser.add_argument('--states', action='store_true', help='keep the state at every decision of failed attempts whose motion is kept, in EXCHANGE/states, see so101.moments; the motion stays the same')
+    parser.add_argument('--states', action='store_true', help='keep the state at a decision every two seconds of failed attempts whose motion is kept, in EXCHANGE/states, see so101.moments; the motion stays the same')
     parser.add_argument('--cache', type=Path, help='keep prepared starts here, on the disk of the temporary folder, for the next server')
     parser.add_argument('--wheels', type=Path, help='folder with the engine build; default DATA/engine')
     args = parser.parse_args()
