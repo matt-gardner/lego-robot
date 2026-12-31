@@ -22,6 +22,7 @@ from so101.grasp_continuation import turn_between
 from so101.trajectory_data import load_trajectory
 
 E = Path('/mnt/data/lego-planner-takeover')
+OVER_LEAST, HIGHEST = 1.15, 100
 
 
 def off_its_plan(folder):
@@ -75,10 +76,32 @@ def put_down(doc, row):
     return named
 
 
+def needed_rise(folder):
+    """``(passes, numbers)`` of the way rule for hands that begin anywhere (coordinator, 31 Dec), instead of 1.4 times the straight line: the hand's way at most ``OVER_LEAST`` times the way straight up to its highest point, level as an arc
+    about the base and straight down from there; the highest point at most ``HIGHEST`` mm over the higher end; once up and once down, reversals up to 3 mm."""
+    recording = load_trajectory(Path(folder), piles=E / 'data/piles', robots=E / 'data/robot')
+    begin = recording.doc['correction']['decision_tick']
+    close = begin + int(np.flatnonzero(recording['tick_phase'][begin:] == 'close')[0])
+    hands = np.array([place_error.ARM.site(q.astype(float))[:3] for q in recording['tick_joint_positions_rad'][begin:close + 1:10]]) * 1e3
+    pan, out, z = np.unwrap(np.arctan2(hands[:, 1], hands[:, 0])), np.hypot(hands[:, 0], hands[:, 1]), hands[:, 2]
+    share, top = np.linspace(0, 1, 100), int(z.argmax())
+    pans, outs = pan[0] + (pan[-1] - pan[0]) * share, out[0] + (out[-1] - out[0]) * share
+    arc = np.linalg.norm(np.diff(np.c_[outs * np.cos(pans), outs * np.sin(pans)], axis=0), axis=1).sum()
+    way, least = np.linalg.norm(np.diff(hands, axis=0), axis=1).sum(), (z[top] - z[0]) + arc + (z[top] - z[-1])
+    back = max((np.maximum.accumulate(z[:top + 1]) - z[:top + 1]).max(), (z[top:] - np.minimum.accumulate(z[top:])).max())
+    over = z[top] - max(z[0], z[-1])
+    return bool(way <= OVER_LEAST * least and over <= HIGHEST and back <= 3), dict(over_least=round(float(way / least), 2), highest_over_ends_mm=round(float(over)), reversal_mm=round(float(back), 1), start_high_mm=round(float(z[0])), swing_deg=round(float(np.degrees(abs(pan[-1] - pan[0])))))
+
+
 def left_out(doc, row, seen, banned):
     """The rules that speak against a recording."""
     limits = doc['correction']['hemmed']
     named, shoves = ['not measured'] if row is None else list(row['named']), limits['limits']['by'] > planner.TOUCH
+    if 'long way round' in named and doc['correction'].get('elsewhere'):
+        passes, row['way'] = needed_rise(row['folder'])
+        if passes:
+            named.remove('long way round')
+            row['way']['by_the_new_rule'] = True
     if shoves and row is not None:
         named = [rule for rule in named if rule not in ('moves another', 'out of place')]
         mm, degrees = off_its_plan(row['folder'])
@@ -113,7 +136,11 @@ def listed(name):
             why[key] = named
         else:
             tasks[task] += 1
-    use = sorted(set(docs) - set(why))
+    use, ways = sorted(set(docs) - set(why)), {key: row['way'] for key, row in rows.items() if 'way' in row}
+    (results / 'ways.json').write_text(json.dumps({key: dict(way, used=key in use) for key, way in ways.items()}, indent=0))
+    print('over 1.4 times the straight way', len(ways), ', of these fine by the rule for a needed rise', sum('by_the_new_rule' in way for way in ways.values()), ', used', sum('by_the_new_rule' in ways[key] for key in use if key in ways))
+    for key, way in ways.items():
+        print('  ', key[:9], way)
     kinds = {key: docs[key]['correction']['made'] for key in use}
     (results / 'use.txt').write_text(''.join(f'{key}\n' for key in use))
     (results / 'left-out.txt').write_text(''.join(f"{key} {', '.join(named)}\n" for key, named in why.items()))

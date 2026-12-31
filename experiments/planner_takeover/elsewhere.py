@@ -42,8 +42,8 @@ RADII = ((.05, .13, .15), (.45, .15, .24), (.5, .24, .32))  # Share, metres from
 MADE_BY = dict(name='planner start')  # No policy brought the arm to its start; the training build wants a name here.
 STARTS = {'after a grasp': .25, 'after a place': .2, 'after a push': .15, 'after a view': .15, 'anywhere free': .25}
 RISES, HIGH = (.03, .06, .10, .15), (.03, .25)  # Metres straight up before looking, the least that will do; and of a free start over what lies below.
-PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 60.  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles; processor's seconds to look for a grasp that fits.
-MORE_ROLL = math.radians(5)
+PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 30.  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles; processor's seconds to look for a grasp that fits.
+MORE_ROLL, SEARCH_S = math.radians(5), 150.  # Processor's seconds after which no further place is begun.
 FEWEST_BIG = 40
 
 
@@ -196,7 +196,7 @@ def study(job):
             row['goal_radius_m'] = goal_radius = drawn_radius(rng)
         row.update(pile=name, pieces=len(pile.poses), start=kind, radius_m=radius)
         for _ in range(PLACES):
-            if time.process_time() - began > 600:
+            if time.process_time() - began > SEARCH_S:
                 break
             resting = planner.Scene(pile.part_bytes, pile.poses, [])
             targets = [i for i in planner.target_order(resting.clouds, 'grasp', rng) if not planner.covered(resting, i)]
