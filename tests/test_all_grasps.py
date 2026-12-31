@@ -1,44 +1,50 @@
-"""The quick test of the fixed jaw against neighbours: it may let a bad candidate pass, but never refuses a good one."""
+"""The quick test of the fingers against neighbours: it may let a bad candidate pass, but never refuses a good one."""
 from types import SimpleNamespace
 
 import numpy as np
 
 from so101 import all_grasps
-from so101.arm_planner import rotation
+from so101.arm_planner import CLOSED, rotation
 
 HALF = np.array([.004, .012, .02])
+AT = np.array([.012, 0., .01])
+
+
+def about_y(angle):
+    return np.array([[np.cos(angle), 0., np.sin(angle)], [0., 1., 0.], [-np.sin(angle), 0., np.cos(angle)]])
 
 
 class Hand:
-    """A hand that is one box, 10 mm beside the grasp site and turned a little."""
+    """Two boxes: one stands still, the other swings about an axis above it as the jaws close."""
 
-    touch, opened, home = .002, 1., np.zeros(6)
-    turn, at = rotation([.98, .1, .05, .16] / np.linalg.norm([.98, .1, .05, .16])), np.array([.01, 0., .02])
+    touch, opened, shover = .002, .4, None
 
     def __init__(self):
-        self.shapes = [(4, 'box', np.zeros(3), np.eye(3), [HALF, HALF], .03)]
-        self.hands = {1.: {4: (self.at, self.turn)}}
+        self.shapes = [(link, 'box', np.zeros(3), np.eye(3), [HALF, HALF], .03) for link in (4, 5)]
+        self.hands = {}
 
-    def hand_hits(self, *_):
-        pass
-
-
-def really_in(site, turn, points):
-    local = (points - site) @ turn
-    return bool((np.abs((local - Hand.at) @ Hand.turn) <= HALF - Hand.touch).all(1).any())
+    def hand_hits(self, site, turn, jaw, tree, touch=True):
+        hinge, swing = np.array([-.005, 0., .05]), about_y(jaw)
+        self.hands[jaw] = {4: (AT, rotation([np.cos(.1), 0., 0., np.sin(.1)])), 5: (hinge + swing @ [0., 0., -.045], swing)}
+        local = (tree.data - site) @ turn
+        return any((np.abs((local - at) @ base) <= HALF - self.touch).all(1).any() for at, base in self.hands[jaw].values())
 
 
-def test_only_hands_that_stand_in_a_point_are_refused():
+def test_only_hands_without_room_are_refused():
+    from scipy.spatial import cKDTree
     arm, rng = Hand(), np.random.default_rng(0)
-    points, options = rng.uniform(-.05, .05, (400, 3)), []
+    points, own, options = rng.uniform(-.05, .05, (250, 3)), rng.uniform(-.012, .012, (60, 3)), []
     for _ in range(600):
         q = rng.normal(size=4)
-        turn = rotation(q / np.linalg.norm(q))
-        options.append((0., rng.uniform(-.05, .05, 3), turn, np.eye(3), 0., 0.))
-    free = all_grasps.jaw_free(arm, options, points, steps=(40, 8, 1))
-    truly = np.array([not really_in(option[1] - [0., 0., arm.touch], option[2], points) for option in options])
+        options.append((0., rng.uniform(-.02, .02, 3), rotation(q / np.linalg.norm(q)), np.eye(3), 0., 0.))
+    truly = []
+    for _, site, turn, *_ in options:  # As ``fit`` tells it.
+        meets = next((jaw for jaw in np.linspace(arm.opened, CLOSED, 24) if arm.hand_hits(site, turn, float(jaw), cKDTree(own))), None)
+        truly.append(meets is not None and not arm.hand_hits(site - [0., 0., arm.touch], turn, float(meets), cKDTree(points)))
+    free, truly = all_grasps.room(arm, options, own, points, steps=(40, 8, 1)), np.array(truly)
+    assert 20 < truly.sum() < 580
     assert not (truly & ~free).any()  # No good one is lost,
-    assert (~free).sum() > .8 * (~truly).sum() > 50  # and most bad ones are found.
+    assert (~free).sum() > .7 * (~truly).sum()  # and most bad ones are found.
 
 
 def test_like_grasps_count_once():
@@ -51,4 +57,5 @@ def test_like_grasps_count_once():
 def test_neighbours_leave_out_the_piece_itself():
     clouds = [np.zeros((5, 3)), np.full((7, 3), .01), np.full((9, 3), 1.)]
     pile = all_grasps.Pile(SimpleNamespace(clouds=clouds, wall_points=[], centre=lambda i: clouds[i].mean(0)))
-    assert len(pile.beside(0)) == 7 and len(pile.beside(1)) == 5
+    table = len(all_grasps.planner.table_points(np.zeros(3)))
+    assert len(pile.beside(0)) == 7 + table and len(pile.beside(1)) == 5 + table
