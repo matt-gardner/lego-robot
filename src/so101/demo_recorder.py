@@ -611,9 +611,10 @@ class Demonstration:
                 return stroke, shift
         above = arm.ik(here[:3] + [0, 0, .05], now, request)  # Where ``leave`` lifts the hand to, from which it goes straight to above the next stroke.
         begin = request if above is None else np.r_[above, CLOSED]
-        for quarter in (1, 0, -1, 2):
-            if (stroke := plan(quarters=(quarter,))) is not None and not met(stroke) and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
-                return stroke, None
+        for free in (True, False):  # Put down on another piece the hand would push from too high, but that is better than nothing.
+            for quarter in (1, 0, -1, 2):
+                if (stroke := plan(quarters=(quarter,), free=free)) is not None and not met(stroke) and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
+                    return stroke, None
         return None, None
 
     def leave(self):

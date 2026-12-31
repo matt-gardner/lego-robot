@@ -785,10 +785,11 @@ def around(arm, q, stroke, cloud, centre, others):
     return joints if clear else None
 
 
-def next_stroke(arm, cloud, centre, goal, seeds, pieces=None, quarters=(1, 0, -1, 2)):
+def next_stroke(arm, cloud, centre, goal, seeds, pieces=None, quarters=(1, 0, -1, 2), free=False):
     """The next stroke toward ``goal``: straight if possible, else a shorter or slanted one that still comes closer.
 
     Strokes that keep the wrist camera out of ``pieces`` come first, but any stroke is better than none.
+    With ``free`` only those count that the hand begins clear of ``pieces``. Put down on one it would stand too high and ride over it.
     """
     travel = np.asarray(goal) - centre[:2]
     for avoid in (pieces, None) if pieces is not None else (None,):
@@ -798,7 +799,7 @@ def next_stroke(arm, cloud, centre, goal, seeds, pieces=None, quarters=(1, 0, -1
             if np.linalg.norm(way) < .004:
                 continue
             for seed in seeds:
-                if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed, pieces=avoid, quarters=quarters)) is not None:
+                if (stroke := push_stroke(arm, cloud, centre, centre[:2] + way, seed, pieces=avoid, quarters=quarters)) is not None and (not free or arm.clear([stroke['above'], stroke['path'][0]], pieces, touch=True)):
                     return stroke
     return None
 

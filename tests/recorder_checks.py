@@ -341,6 +341,21 @@ def test_the_jaws_go_round_a_piece_on_the_table_unless_something_stands_there(ar
     assert planner.around(arm, q, then, cloud, centre, in_the_way) is None
 
 
+def test_the_next_stroke_starts_beside_a_plate_behind_the_piece_not_on_it(arm):
+    from so101 import demo_recorder
+
+    centre, goal = np.array([.2, 0., REST]), np.array([.2, .09])
+    parts = (block('brick', .016, .016, .0096), block('plate', .024, .024, .0096))
+    scene = planner.Scene(parts, np.array([[*centre, *FLAT], [.2, -.026, REST, *FLAT]]), [])
+    demo = demo_recorder.Demonstration(arm, scene, 'push', 0, dict(goal=goal.tolist()))
+    demo.blocked, everything = [], cKDTree(np.vstack([*demo.other_points(), demo.points()]))
+    straight = planner.next_stroke(arm, demo.points(), centre, goal, (arm.home,), everything)
+    assert not arm.clear([straight['above'], straight['path'][0]], everything, touch=True)  # The hand would come down on the plate.
+    stroke, shift = demo.again(goal)
+    assert shift is None and arm.clear([stroke['above'], stroke['path'][0]], everything, touch=True)
+    assert np.linalg.norm(goal - stroke['aim']) < np.linalg.norm(goal - centre[:2])
+
+
 def test_a_push_reports_what_it_did_to_the_other_pieces():
     from types import SimpleNamespace
     from so101 import demo_recorder
