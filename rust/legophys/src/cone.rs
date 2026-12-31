@@ -8,8 +8,10 @@
 //!
 //! In each step every contact moves its r and its y as far as their cones allow, so that only the speeds are shared and
 //! no contact holds up another. What is then missing from r - z = W y is part of the next step.
-use crate::newton::Symbolic;
-use crate::soft::{cross, dot, gather, times, Cost, Law, Path, Problem, Push, S, T, ZERO};
+//!
+//! That way is quick but has no guarantee. A solve that does not settle is done again by `descend`, which has one.
+use crate::newton::{Six, Symbolic};
+use crate::soft::{cross, dot, gather, times, Cost, Law, Path, Problem, Push, Spot, S, T, ZERO};
 use std::time::Instant;
 
 /// Friction coefficients below this count as this: the cone must have an inside.
@@ -164,53 +166,166 @@ impl Point {
     }
 }
 
+impl Point {
+    /// A contact at speed `v`.
+    fn of(s: &Spot, v: T, law: &Law) -> Self {
+        let w = law.weight;
+        let along = dot(&s.normal, &s.impulse);
+        // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
+        let firm = w + s.damp;
+        let closing = if along > 0. { w } else { firm };
+        // A load that is remembered yields to a hair's gap as slowly as it grows from overlap: at the full pace the load
+        // of a piece on few points jumps between them in every step, and it never comes to rest.
+        let pace = if s.gap > 0. && !(along > 0. && s.gap < law.hair) { law.step } else { law.step + law.ease };
+        let push = law.keep * along.max(0.) - if s.gap > 0. { closing } else { w } * s.gap / pace;
+        let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
+        Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() }
+    }
+
+    /// The impulse at the present speed: the springs' answer, moved to the nearest place in the cone, nearest as the
+    /// springs measure it. It is the slope of a convex function of the speed. Sets `aim` to it and the stiffness to its
+    /// own slope.
+    fn project(&mut self) {
+        let (x, q) = self.springs();
+        let (mu, firm, soft) = (self.mu, self.firm, self.soft);
+        let size = dot(&q, &q).sqrt();
+        (self.along, self.slide, self.twist, self.across) = (0., 0., 0., 0.);
+        self.d = [0.; 3];
+        self.aim = if size <= mu * x {
+            (self.along, self.across) = (firm, soft);
+            (x, q)
+        } else if -x / firm >= mu * size / soft {
+            (0., [0.; 3])
+        } else {
+            let whole = 1. / firm + mu * mu / soft;
+            let p = (x / firm + mu * size / soft) / whole;
+            self.d = q.map(|k| k / size);
+            (self.along, self.twist, self.across) = (1. / whole, mu / whole, mu * p * soft / size);
+            self.slide = mu * mu / whole - self.across;
+            (p, self.d.map(|k| k * mu * p))
+        };
+    }
+
+    /// Speed along the normal and across it.
+    fn split(&self, v: &T) -> (f64, T) {
+        let along = dot(&self.n, v);
+        (along, std::array::from_fn(|k| v[k] - along * self.n[k]))
+    }
+}
+
+/// Steps that Newton's method may take where the quick solve has not settled.
+const DESCENT: usize = 48;
+
 impl Problem {
+    /// Mass times what is missing to the speeds without contacts, and all contacts' pulls and stiffnesses.
+    fn assemble(&self, u: &[S], points: &[Point], order: &Symbolic, h: &mut [Six], g: &mut [S]) {
+        h.fill(ZERO);
+        for i in 0..u.len() {
+            let off: S = std::array::from_fn(|k| self.free[i][k] - u[i][k]);
+            g[i] = times(&self.mass[i], &off);
+            h[order.at(i, i).0] = self.mass[i];
+        }
+        for pair in &self.pairs {
+            gather(pair, |i| points[i].at, u.len() - 1, order, h, g, |i| {
+                let c = &points[i];
+                Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: c.along - c.across, d: c.d, slide: c.slide, twist: c.twist, across: c.across }
+            });
+        }
+    }
+
+    /// The sure way: Newton's method with a line search. For given slips the equations are the slope of a convex
+    /// function, and every step goes down on it; its impulses never leave the cones, so whatever comes out cannot pull.
+    /// It takes more steps than the quick solve where many contacts change between holding, sliding and open. The slips
+    /// follow once the speeds are near.
+    fn descend(&self, points: &mut [Point], path: &Path, u: &mut [S], order: &Symbolic, cost: &mut Cost) {
+        let n = u.len();
+        let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
+        let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
+        let mut dv = vec![[0.; 3]; points.len()];
+        points.iter_mut().for_each(|c| { c.follow(1.); c.project(); });
+        for _ in 0..DESCENT {
+            cost.steps += 1;
+            self.assemble(u, points, order, &mut h, &mut g);
+            order.factor(&mut h);
+            (0..n).for_each(|i| x[order.place(i)] = g[i]);
+            order.solve(&h, &mut x);
+            (0..n).for_each(|i| du[i] = x[order.place(i)]);
+            // Slope of the function on the way along du: a line from the masses, and what the contacts give.
+            let (mut a, mut b) = (0., 0.);
+            for i in 0..n {
+                let off: S = std::array::from_fn(|k| u[i][k] - self.free[i][k]);
+                let (m, d) = (times(&self.mass[i], &off), times(&self.mass[i], &du[i]));
+                (0..6).for_each(|k| { a += du[i][k] * m[k]; b += du[i][k] * d[k]; });
+            }
+            for pair in &self.pairs {
+                let r = self.between(pair, &du);
+                for i in pair.spots.clone() {
+                    let t = cross(&[r[3], r[4], r[5]], &points[i].at);
+                    dv[i] = [r[0] + t[0], r[1] + t[1], r[2] + t[2]];
+                }
+            }
+            let from: Vec<T> = points.iter().map(|c| c.v).collect();
+            let slope = |far: f64, points: &mut [Point]| {
+                let (mut s, mut ds) = (a + b * far, b);
+                for ((c, v), dv) in points.iter_mut().zip(&from).zip(&dv) {
+                    c.v = std::array::from_fn(|k| v[k] + far * dv[k]);
+                    c.project();
+                    let (along, across) = c.split(dv);
+                    s -= c.aim.0 * along + dot(&c.aim.1, &across);
+                    let (dp, df) = c.stiff(along, &across);
+                    ds += dp * along + dot(&df, &across);
+                }
+                (s, ds)
+            };
+            let first = slope(0., points).0.abs();
+            let (mut low, mut high, mut far) = (0f64, f64::INFINITY, 1f64);
+            for _ in 0..30 {
+                let (s, ds) = slope(far, points);
+                if s.abs() <= 0.1 * first {
+                    break;
+                }
+                if s > 0. { high = far } else { low = far }
+                let next = far - s / ds;
+                far = if next > low && next < high { next } else if high.is_finite() { 0.5 * (low + high) } else { 2. * far };
+            }
+            (0..n).for_each(|i| (0..6).for_each(|k| u[i][k] += far * du[i][k]));
+            let largest = dv.iter().map(|v| dot(v, v)).fold(0., f64::max).sqrt();
+            (cost.change, cost.missed) = (largest * far, 0.);
+            if largest < path.settled {
+                break;
+            }
+            if largest < path.loose {
+                points.iter_mut().for_each(|c| { c.follow(path.share); c.project(); });
+            }
+        }
+        for c in points {
+            (c.p, c.f) = c.aim;
+            c.given = std::array::from_fn(|k| c.p * c.n[k] + c.f[k]);
+        }
+    }
+
     /// Improve the speeds `u`, and leave in every spot the impulse that they contain.
     pub fn solve(&mut self, law: &Law, path: &Path, u: &mut [S], order: &Symbolic) -> Cost {
-        let (n, w) = (self.mass.len(), law.weight);
-        let arm = n - 1;
+        let n = self.mass.len();
+        let w = law.weight;
         let clock = Instant::now();
         let mut cost = Cost::default();
         let start = self.point_speeds(u);
         // Speed, mm/s: load and dual speed of a point come to its square times w.
         let mut speed = path.near;
         let mut points: Vec<Point> = self.spots.iter().zip(&start).map(|(s, &v)| {
-            let along = dot(&s.normal, &s.impulse);
-            // Damping counts in full only for what touches already; elsewhere it must not act before the gap is closed.
-            let firm = w + s.damp;
-            let closing = if along > 0. { w } else { firm };
-            // A load that is remembered yields to a hair's gap as slowly as it grows from overlap: at the full pace the
-            // load of a piece on few points jumps between them in every step, and it never comes to rest.
-            let pace = if s.gap > 0. && !(along > 0. && s.gap < law.hair) { law.step } else { law.step + law.ease };
-            let push = law.keep * along.max(0.) - if s.gap > 0. { closing } else { w } * s.gap / pace;
-            let held: T = std::array::from_fn(|k| s.impulse[k] - along * s.normal[k]);
-            let mut c = Point { at: s.at, n: s.normal, mu: s.mu.max(LEAST_MU), firm, soft: w, push, held, v, ..Point::default() };
+            let mut c = Point::of(s, v, law);
             c.begin(w * speed);
             c
         }).collect();
         let (mut h, mut g) = (vec![ZERO; order.blocks()], vec![[0.; 6]; n]);
         let (mut x, mut du) = (vec![[0.; 6]; n], vec![[0.; 6]; n]);
-        // Should that not settle within the limit, the slips have led each other astray. Then once more, with those at the
-        // start of the step throughout: that problem is convex, and steps lead to its answer. A piece that begins to
-        // slide in just this step may lift a little.
-        let (first, begun) = (points.clone(), u.to_vec());
-        let mut follow = true;
-        for _ in 0..path.patience * path.steps {
+        let begun = u.to_vec();
+        for _ in 0..path.steps {
             cost.steps += 1;
             let began = Instant::now();
             points.iter_mut().for_each(|c| c.prepare(w * speed * speed, path.shrink));
-            h.fill(ZERO);
-            for i in 0..n {
-                let off: S = std::array::from_fn(|k| self.free[i][k] - u[i][k]);
-                g[i] = times(&self.mass[i], &off);
-                h[order.at(i, i).0] = self.mass[i];
-            }
-            for pair in &self.pairs {
-                gather(pair, |i| points[i].at, arm, order, &mut h, &mut g, |i| {
-                    let c = &points[i];
-                    Push { pull: std::array::from_fn(|k| c.aim.0 * c.n[k] + c.aim.1[k]), n: c.n, along: c.along - c.across, d: c.d, slide: c.slide, twist: c.twist, across: c.across }
-                });
-            }
+            self.assemble(u, &points, order, &mut h, &mut g);
             cost.assembly += began.elapsed().as_secs_f64() * 1e6;
             let began = Instant::now();
             order.factor(&mut h);
@@ -239,7 +354,7 @@ impl Problem {
                     let left: T = std::array::from_fn(|k| f[k] - c.f[k]);
                     missed = missed.max(dot(&left, &left) + (p - c.p) * (p - c.p));
                     // The speeds of the first steps are far off, and slips that go after them take long to return.
-                    if follow && cost.steps > FAR_OFF {
+                    if cost.steps > FAR_OFF {
                         c.follow(path.share);
                     }
                 }
@@ -247,16 +362,14 @@ impl Problem {
             cost.change = largest.sqrt();
             // What the speeds contain that no contact may give: a pull, or more friction than its load allows.
             cost.missed = missed.sqrt() / w;
-            let enough = if follow { path.steps } else { path.steps + path.steps / 2 };
-            if cost.change < path.settled && last && cost.missed < path.settled || cost.steps >= enough && cost.change < path.loose && cost.missed < path.missed {
+            if cost.change < path.settled && last && cost.missed < path.settled || cost.steps >= path.steps && cost.change < path.loose && cost.missed < path.missed {
                 break;
             }
-            if follow && cost.steps >= path.steps && path.patience > 1 {
-                follow = false;
-                points.copy_from_slice(&first);
+            if path.sure && cost.steps >= path.steps {
+                // The quick way has no guarantee: its contacts can lead each other round in circles.
                 u.copy_from_slice(&begun);
-                speed = path.begin;
-                points.iter_mut().for_each(|c| c.begin(w * speed));
+                points = self.spots.iter().zip(&start).map(|(s, &v)| Point::of(s, v, law)).collect();
+                self.descend(&mut points, path, u, order, &mut cost);
             }
         }
         for (s, c) in self.spots.iter_mut().zip(&points) {
@@ -286,6 +399,38 @@ mod tests {
             let (p, f) = c.aim;
             c.advance(p, &f, 0.05);
             c.follow(1.);
+        }
+    }
+
+    /// A brick, 100 g with an arm's worth of mass behind, that lands turning and sliding on its four corners.
+    fn landing() -> (Problem, Vec<S>) {
+        let mass = |m: f64, turn: f64| std::array::from_fn(|i| std::array::from_fn(|j| if i != j { 0. } else if i < 3 { m } else { turn }));
+        let u = vec![[300., -200., -900., 20., -35., 10.], [0.; 6]];
+        let spots = (0..4).map(|i| Spot { at: [if i % 2 == 0 { 8. } else { -8. }, if i < 2 { 4. } else { -4. }, -3.], normal: [0., 0., 1.], gap: 0.1 * i as f64, mu: 0.5, impulse: [0.; 3], damp: 0., kept: [0.; 3] }).collect();
+        let pairs = vec![crate::soft::Pair { nodes: [crate::newton::FIXED, 0], link: None, spots: 0..4 }];
+        (Problem { mass: vec![mass(1., 30.), mass(100., 100.)], free: u.clone(), pairs, spots }, u)
+    }
+
+    #[test]
+    fn the_sure_way_pushes_only_and_finds_the_same_answer() {
+        let law = Law { weight: 45., ease: 0.02, hair: 0.01, step: 0.002, keep: 1. };
+        let path = Path { begin: 10., near: 10., least: 1e-4, shrink: 0.1, share: 0.5, hold: 0.05, steps: 200, settled: 1e-6, sure: false, loose: 30., missed: 0. };
+        let run = |path: Path| {
+            let (mut p, mut u) = landing();
+            let order = Symbolic::new(2, &p.joined());
+            let cost = p.solve(&law, &path, &mut u, &order);
+            (p, u, cost)
+        };
+        let (_, quick, _) = run(path.clone());
+        // One quick step does not do: the sure way takes over from the start.
+        let (p, sure, cost) = run(Path { steps: 1, sure: true, ..path });
+        assert!(cost.change < 1e-6 && cost.steps < 49, "{cost:?}");
+        for s in &p.spots {
+            let across = (s.impulse[0].powi(2) + s.impulse[1].powi(2)).sqrt();
+            assert!(s.impulse[2] >= 0. && across <= 0.5 * s.impulse[2] + 1e-9, "outside its cone: {:?}", s.impulse);
+        }
+        for (a, b) in quick[0].iter().zip(&sure[0]) {
+            assert!((a - b).abs() < 0.1, "{quick:?} against {sure:?}");
         }
     }
 

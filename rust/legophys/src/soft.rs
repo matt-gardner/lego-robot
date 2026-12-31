@@ -29,8 +29,8 @@ pub struct Law {
 /// How the solver goes about it.
 #[derive(Clone, Copy, Debug)]
 pub struct Path {
-    /// Speeds, mm/s: how far from the exact law of contact it starts, where it starts when little is to be done (should
-    /// that not do, it starts again from `begin`), and how near it ends.
+    /// Speeds, mm/s: how far from the exact law of contact it starts at most, where this solve starts (nearer if little is
+    /// to be done), and how near it ends.
     pub begin: f64,
     pub near: f64,
     pub least: f64,
@@ -43,10 +43,10 @@ pub struct Path {
     pub steps: usize,
     /// Ends once no step changes a contact's speed by more than this, mm/s.
     pub settled: f64,
-    /// How many times `steps` a solve may take while a step still changes a speed by more than `loose`, mm/s: such speeds
-    /// would throw pieces about. The same while the speeds contain impulses, as speed in a contact's spring, that miss
-    /// the contacts' cones by more than `missed`.
-    pub patience: usize,
+    /// Whether a solve goes the sure way (Newton's method with a line search) if after `steps` a step still changes a
+    /// speed by more than `loose`, mm/s: such speeds would throw pieces about. The same if the speeds contain impulses,
+    /// as speed in a contact's spring, that miss the contacts' cones by more than `missed`.
+    pub sure: bool,
     pub loose: f64,
     pub missed: f64,
 }
