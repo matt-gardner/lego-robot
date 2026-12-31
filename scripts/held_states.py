@@ -201,7 +201,7 @@ def one_pile(job):
         arm, pile = planner.Arm(str(args.data / 'robot' / ROBOT)), load_pile(args.data / 'piles' / name)
         for _ in range(60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
-            scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], int(rng.integers(len(pile.poses))), *placement.values())
+            scene = planner.place_scene(pile.part_bytes, pile.poses, [], int(rng.integers(len(pile.poses))), *placement.values())  # An open table, as on the play page.
             if planner.base_is_clear(arm, scene):
                 break
         else:

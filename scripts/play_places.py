@@ -260,7 +260,7 @@ def crowded_places(args, arm, pile, name, rng, rows, label, placements, pieces, 
         for _ in range(PLACE_TURNS):
             aim = small[(placed + int(rng.integers(len(small)))) % len(small)]
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
-            scene = planner.place_scene(parts, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], aim, *placement.values())
+            scene = planner.place_scene(parts, pile.poses, [], aim, *placement.values())  # An open table, as on the play page.
             if planner.base_is_clear(arm, scene):
                 break
         else:
@@ -331,7 +331,7 @@ def wrong_places(args, arm, name, rows):
     pile, rng = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 13, zlib.crc32(name.encode())])
     for _ in range(PLACE_TURNS):
         placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
-        scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], int(rng.integers(len(pile.poses))), *placement.values())
+        scene = planner.place_scene(pile.part_bytes, pile.poses, [], int(rng.integers(len(pile.poses))), *placement.values())  # An open table, as on the play page.
         if planner.base_is_clear(arm, scene):
             break
     else:
