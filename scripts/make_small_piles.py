@@ -23,8 +23,9 @@ LIST = 'catalog/pile-eligible/list-v26-studrole-r2.json'
 KINDS = {  # Pieces and where they drop, as in the published piles of that size.
     'scatter': ['--min-parts', '15', '--max-parts', '40', '--region-m', '0.30', '--spawn-annulus', '-0.22', '0', '0.155', '0.275', '0.38'],
     'heap': ['--min-parts', '40', '--max-parts', '69', '--region-m', '0.04'],
-    'crowd': ['--min-parts', '40', '--max-parts', '79', '--region-m', '0.04', '--resettle', '12'],
-    'large crowd': ['--min-parts', '80', '--max-parts', '130', '--region-m', '0.04', '--resettle', '12'],
+    # A settled pile is set up anew at most 4 times: of ten large ones 4 stayed after 2 or 3 times and only 2 more in up to 12.
+    'crowd': ['--min-parts', '40', '--max-parts', '79', '--region-m', '0.04', '--resettle', '4'],
+    'large crowd': ['--min-parts', '80', '--max-parts', '130', '--region-m', '0.04', '--resettle', '4'],
 }
 MOST = 130  # Pieces.
 AT_REST = dict(LEGOPHYS_PROFILE='exact', POST_ACCEPT_SECONDS='30', POST_ACCEPT_PATH_MM='0.5', POST_ACCEPT_ROT_RAD='0.05',
