@@ -14,6 +14,7 @@ import json
 import math
 import multiprocessing
 from pathlib import Path
+import signal
 import time
 import traceback
 import types
@@ -44,7 +45,7 @@ STARTS = {'after a grasp': .25, 'after a place': .2, 'after a push': .15, 'after
 RISES, HIGH = (.03, .06, .10, .15), (.03, .25)  # Metres straight up before looking, the least that will do; and of a free start over what lies below.
 PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 30.  # Places of the pile and poses of the arm tried; tries in physics; metres that a piece may move while the scene settles; processor's seconds to look for a grasp that fits.
 LOOKS_FROM = .045, .055, .065, .075, .085
-MORE_ROLL, SEARCH_S, LAST_TRY_S = math.radians(5), 150., 350.  # Processor's seconds after which no further place, and no further try, is begun: where large piles shift, a step takes 20 times as long.
+MORE_ROLL, SEARCH_S, WHOLE_S = math.radians(5), 150., 250.  # Processor's seconds after which no further place is begun, and after which a number is given up: 84 large piles that worked took 127 s at the median, 81% of them under 250.
 FEWEST_BIG = 40
 
 
@@ -182,7 +183,24 @@ def fits(look):
     return None
 
 
+class TakesTooLong(Exception):
+    pass
+
+
+def too_long(*_):
+    raise TakesTooLong('takes too long')
+
+
 def study(job):
+    signal.signal(signal.SIGPROF, too_long)
+    signal.setitimer(signal.ITIMER_PROF, WHOLE_S)
+    try:
+        return one_number(job)
+    finally:
+        signal.setitimer(signal.ITIMER_PROF, 0)
+
+
+def one_number(job):
     args, number = job
     began, path, rng = time.process_time(), args.out / 'states' / f'{number:05d}.json', np.random.default_rng([args.seed, number])
     big = bool(number % 2) if number < args.more_big_from else bool(number % 4)  # From there on three of four, as they work out less often.
@@ -256,8 +274,6 @@ def study(job):
             told, off = looking.told_point(label, trial.demo.scene, target)
             going = (ElsewherePlace if goal else Elsewhere)(trial, told, looking.Eye(arm, trial.demo.scene, target))
             demo_recorder.ATTEMPT_LIMIT = TRY_S
-            if row['tries'] and time.process_time() - began > LAST_TRY_S:
-                break
             report = going.run('as recorded', skip)
             report.update(kind='look twice' if len(going.story['looks']) > 1 else 'look first', look=going.story, told_off_mm=off, hemmed=going.level)
             line = dict(level=going.level, why=report['why'], success=report['success'])
@@ -274,9 +290,11 @@ def study(job):
             elif report['success']:
                 orders, channels = at_frames(going.recorder.requested, tick - 1, 50), going.recorder.channels()
                 if goal:
+                    signal.setitimer(signal.ITIMER_PROF, 0)
                     report.update(held=None, lean_deg=math.degrees(trial.demo.lean))
                     kept = report
                     break
+                signal.setitimer(signal.ITIMER_PROF, WHOLE_S)  # It works; only the longer hold is left.
                 demo_recorder.ATTEMPT_LIMIT = 4 * TRY_S
                 line['held'] = report['held'] = held_longer(going)
                 if 'error' not in line['held'] and line['held']['pressed'] and line['held']['slides_mm'] <= 2.:
@@ -286,6 +304,7 @@ def study(job):
             skip.append((np.asarray(report['grasp'], float), json.dumps(going.level)))
         row['result'] = 'works' if kept else row['tries'][-1]['why']
         if kept:
+            signal.setitimer(signal.ITIMER_PROF, 0)
             placement = dict(target_azimuth_rad=azimuth, target_radius_m=radius, pile_turn_rad=turn, pieces_above=0)
             doc = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), command=dict(phrase=args.command, target_index=target, goal_xy=goal), static_boxes=[], placement=placement)
             row['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=MADE_BY), types.SimpleNamespace(doc=doc),
