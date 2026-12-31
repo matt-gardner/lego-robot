@@ -40,6 +40,7 @@ BESIDE, HIGH, RIGHT = .025, .025, .06  # Metres, metres; share that stands right
 TURNS = (.03, 0., 10.), (.24, 10., 30.), (.46, 30., 60.), (.27, 60., 90.)  # Shares of the others' turns, in degrees: asked for are 15, 30, 40 and 15% of all, and large ones fail more often or end at a nearer grasp.
 NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing hands of the policy are counted.
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
+GOLDEN = 2.39996  # Radians, 137.5 degrees: between the places of the robot round one pile, so that any number of them is spread evenly.
 SHUT = .22  # Share of the others whose jaws are shut, 4 to 20 mm beside, as right after closing on nothing.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
 FLOW = 'arrived'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
@@ -129,9 +130,15 @@ def one_pile(job):
     try:
         arm = new_starts.begin(args.data)
         pile = load_pile(args.data / 'piles' / name)
-        for _ in range(60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
+        middles = np.array([cloud.mean(0)[:2] for cloud in planner.Scene(pile.part_bytes, pile.poses, []).clouds])
+        middle = int(np.linalg.norm(middles - np.median(middles, 0), axis=1).argmin())  # The piece at the middle of the pile.
+        first_turn = float(np.random.default_rng(zlib.crc32(name.encode())).uniform(-math.pi, math.pi))  # The same for every place of this pile.
+        for number in range(60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH) if not args.farthest or rng.random() < .5 else rng.uniform(planner.REACH[1], args.farthest)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
-            scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], int(rng.integers(len(pile.poses))), *placement.values())
+            whole_in_reach = args.place is not None and number < 40
+            if whole_in_reach:
+                placement.update(target_azimuth_rad=float(rng.uniform(-.7, .7)), target_radius_m=float(rng.uniform(.19, .27)), pile_turn_rad=float(math.remainder(first_turn + args.place * GOLDEN + rng.uniform(-.2, .2), math.tau)))
+            scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes], middle if whole_in_reach else int(rng.integers(len(pile.poses))), *placement.values())
             if planner.base_is_clear(arm, scene):
                 break
         else:
@@ -161,7 +168,7 @@ def one_pile(job):
                 continue
             obstacles = grasping.Obstacles(scene, target)
             seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
-            grasp = next((found for option in options[:OPTIONS] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)
+            grasp = next((found for option in options[:args.options] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)
             since = spent('grasp', since)
             if grasp is None:
                 rows.append(dict(piece=target, result='no grasp fits'))
@@ -238,6 +245,8 @@ def main():
     parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
     parser.add_argument('--farthest', type=float, help='metres from the robot up to which pieces are told, instead of the .26 of recordings; every second pile then lies farther out as a whole')
     parser.add_argument('--under', type=int, default=0, help='pieces with so many others partly above them are tried too')
+    parser.add_argument('--place', type=int, help='number of the robot\'s place round each pile: its middle 19 to 27 cm away, turned by 137.5 degrees from one to the next; with --used every place only takes the pieces that are still without an answer')
+    parser.add_argument('--options', type=int, default=OPTIONS, help='grasps looked at for a piece')
     parser.add_argument('--tries', type=int, help='hands drawn for a piece until --each of them have an answer; without it --each are drawn, whatever becomes of them')
     parser.add_argument('--used', type=Path, nargs='*', default=[], help='folders of earlier runs: pieces of a pile that have an answer there are passed over')
     parser.add_argument('--until', type=float, help='seconds since 1970 after which no other hand is begun; piles then under way are written as far as they are')
