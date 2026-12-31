@@ -94,7 +94,7 @@ pub(crate) struct Memory {
     impulses: HashMap<([u32; 2], u32), Carried>,
     /// Largest change of a contact's speed in the last tick, mm/s.
     changed: f64,
-    /// The pull of each joint's dry friction while it moves; 0: the joint is held.
+    /// What each joint's dry friction gave in the last tick: all it can while the joint moves, else the joint is held.
     pull: [f64; 6],
     rest: Vec<Rest>,
     /// What touched in the last tick, for those who ask; not saved.
@@ -516,15 +516,17 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], me
     let closing = p.point_speeds(&u).iter().zip(&p.spots).map(|(v, s)| -crate::soft::dot(v, &s.normal) - s.gap.max(0.) / dt).fold(0., f64::max);
     let near = if o.calm > 0. { (changed.max(closing) / o.calm).clamp(1e-3, 1.) } else { 1. };
     let path = Path { near: (o.path.begin * near).max(o.path.least), neat: o.path.neat * 1e3 * dt / arm::coupled::BRICK_KG, ..o.path };
-    // Dry friction of the joints within the solve: a joint is held (a drag so strong that it creeps by nothing that
-    // matters) until that takes more than its friction, then its friction is a fixed pull against the motion. Which of
-    // the two follows from the last tick.
+    // Dry friction of the joints within the solve: a joint is held until that takes more than its friction, then its friction
+    // is a fixed pull against the motion. Which of the two follows from the last tick. Held means what it pulled then and a
+    // drag that takes any change: with the drag alone a joint crept for as long as it bore a load, and what the hand held
+    // crept with it.
     let limit = if crate::joints_in_solve() { robot.as_ref().map_or(0., |r| r.joint_friction()) * dt / (arm::coupled::BRICK_KG * 1e-6) } else { 0. };
     let drag: [f64; 6] = std::array::from_fn(|i| 1e3 * joints[(i, i)]);
     if limit > 0. {
         let (mut m, mut push) = (joints, joints * rapier3d::na::SVector::<f64, 6>::from(p.free[arm]));
         for i in 0..6 {
-            if pull[i] == 0. { m[(i, i)] += drag[i]; } else { push[i] += pull[i]; }
+            push[i] += pull[i];
+            if pull[i].abs() < limit { m[(i, i)] += drag[i]; }
         }
         p.mass[arm] = std::array::from_fn(|i| std::array::from_fn(|j| m[(i, j)]));
         p.free[arm] = m.cholesky().expect("the arm's mass matrix").solve(&push).into();
@@ -567,10 +569,10 @@ fn go(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &mut [Body], me
         }
     }
     for (i, v) in u[arm].iter().enumerate().filter(|_| limit > 0.) {
-        if pull[i] != 0. {
+        if pull[i].abs() >= limit {
             if v * pull[i] > 0. { pull[i] = 0.; }
-        } else if drag[i] * v.abs() > limit {
-            pull[i] = -limit * v.signum();
+        } else {
+            pull[i] = (pull[i] - drag[i] * v).clamp(-limit, limit);
         }
     }
     let changes: Vec<[f64; 6]> = u.iter().zip(&start).map(|(a, b)| std::array::from_fn(|k| a[k] - b[k])).collect();

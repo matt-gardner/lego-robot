@@ -97,6 +97,14 @@ fn jaw_loads_report_the_real_squeeze_at_2ms() {
         for load in mean {
             assert!((load / 36.5 - 1.).abs() < 0.1, "dt {dt}: mean jaw loads {mean:?} N, expected about 36.5");
         }
+        // Joints that dry friction holds do not creep under the load of the grip, once it has settled.
+        let second = (1. / dt).round() as usize;
+        w.step(second).unwrap();
+        let before = w.joints().unwrap();
+        w.step(second).unwrap();
+        for (now, was) in w.joints().unwrap().iter().zip(before) {
+            assert!((now - was).abs() < 1e-7, "dt {dt}: a held joint moved by {} rad in a second", now - was);
+        }
     }
 }
 

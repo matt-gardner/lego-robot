@@ -24,7 +24,8 @@ reproduces in the build it was made with (`ENGINES` in `src/so101/demo_recorder.
 4. **Move.** If a piece went farther than its contacts were searched for and would end inside something, the tick is
    done again from its start with those contacts too.
 
-The joints' dry friction is solved together with the contacts.
+The joints' dry friction is solved together with the contacts. A joint that it holds remembers what it bore, as contacts do, so
+it does not creep under a load.
 
 ### What it does not do
 
