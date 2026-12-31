@@ -240,7 +240,7 @@ pub(super) fn tick(geometry: &Geometry, poses: &mut [Isometry3<f64>], bodies: &m
         // The arm's links are numbered after the pieces: with other pieces the old numbers mean nothing.
         impulses.clear();
     }
-    finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, touches);
+    finder.get_or_insert_with(|| fast_contacts::Finder::new(bound)).find(geometry, poses, &links, None, touches);
     let searched = busy();
     let asleep = if o.sleep { asleep(rest, poses, bodies, touches) } else { vec![false; n] };
     let idle = |t: &Touch| (t.pair[1] as usize) < n && t.pair.iter().any(|&b| asleep[b as usize]);
