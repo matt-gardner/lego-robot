@@ -33,7 +33,6 @@
     <div class="row" id="sizes">
       <button data-fewest="0" data-most="24">Small</button><button data-fewest="25" data-most="39">Medium</button><button data-fewest="40" data-most="999">Big</button>
     </div>
-    <p class="quiet">Big piles (40 pieces and more) run much slower than real time.</p>
     <p class="quiet">Drag a piece to drop it somewhere else. Drag the robot by its foot to move it, or the blue ring round the foot to turn it.</p>
     <p class="quiet"><span id="pile-text">No pile yet</span> <button class="link" id="restore">Put everything back</button></p>
   </section>
@@ -59,6 +58,7 @@
       <li><button id="need-spot"><i></i><span></span></button></li>
     </ol>
     <p id="spot-notes" class="warning" hidden></p>
+    <p id="model-notes" class="warning" hidden></p>
     <label class="field">Model <select id="model"></select></label>
     <p id="worker"><i></i><span></span></p>
     <button id="run" class="main">Run</button>

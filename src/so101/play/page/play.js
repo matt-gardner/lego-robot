@@ -454,6 +454,17 @@ async function leaveOld() {
 
 // --- everything that depends on the state ---
 
+const LEARNED = [.155, .26];  // Metres from the robot at which 98 % of the pieces lay in what the model learned from.
+
+/** What the model has not learned about the chosen command, for the person to know before a try. The planner does not mind. */
+function unknownToModel() {
+  if (!state || chosen.target === null || state.held !== null) return "";
+  const notes = [], far = Math.hypot(...state.bodies[chosen.target].slice(0, 2));
+  if (far < LEARNED[0] || far > LEARNED[1]) notes.push(`the piece is ${Math.round(far * 100)} cm from the robot, and it has only learned 16 to 25 cm (move the robot by its foot)`);
+  if (state.joints.slice(0, 5).some(angle => Math.abs(angle) > .1)) notes.push("the arm is not in the rest position, where the examples of whole commands begin");
+  return notes.length ? `Harder for the model: ${notes.join("; and ")}.` : "";
+}
+
 function show() {
   if (!all) return;
   $("loading").classList.toggle("done", Boolean(scene));
@@ -477,6 +488,8 @@ function show() {
   piece.classList.toggle("now", open && picking === "piece" && (spot || chosen.target === null));
   place.classList.toggle("now", open && picking === "spot");
   if (!spot) $("spot-notes").hidden = true;
+  $("model-notes").textContent = busy || old ? "" : unknownToModel();
+  $("model-notes").hidden = !$("model-notes").textContent;
 
   const ready = chosen.target !== null && (!spot || chosen.goal) && !blocked;
   const decides = film?.planned ? `The planner looks for a way that works …${film.tried ? ` ${film.tried} tried` : ""}`
