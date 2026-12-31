@@ -559,9 +559,12 @@ def covered(scene, target):
     count = 0
     for i, other in enumerate(scene.clouds):
         if i != target:
-            gap, nearest = over.query(other[:, :2], distance_upper_bound=.002)
-            near = np.isfinite(gap)
-            above = bool((other[near, 2] > cloud[nearest[near], 2] + .001).any() and other[near, 2].max() > cloud[:, 2].max() - .001)
+            here = other[((other[:, :2] >= low - .0021) & (other[:, :2] <= high + .0021)).all(1)]  # No other point has one of the target's within 2 mm.
+            above = False
+            if len(here):
+                gap, nearest = over.query(here[:, :2], distance_upper_bound=.002)
+                near = np.isfinite(gap)
+                above = bool((here[near, 2] > cloud[nearest[near], 2] + .001).any() and here[near, 2].max() > cloud[:, 2].max() - .001)
             middle = box_centre(other)[:2]
             # The points of a large plate are too sparse to notice a small piece in its middle.
             count += above or bool((middle > low).all() and (middle < high).all() and other[:, 2].max() > cloud[:, 2].min() + .001 and lies_on(scene, i, target))
@@ -588,14 +591,13 @@ def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE, width=MAX_GRAS
         low, high = side.min(), side.max()
         if high - low > width:
             continue
-        levels = []
-        for z in np.arange(height.max(), height.min() - 1e-9, -.0005):
-            level = side[np.abs(height - z) <= .0011]  # Wider than half the sampling spacing, so both sides appear.
-            if len(level) >= 2 and np.ptp(level) >= .8 * (high - low):
-                levels.append((z, level.min(), level.max()))
-        if not levels:
+        z = np.arange(height.max(), height.min() - 1e-9, -.0005)
+        level = np.abs(height - z[:, None]) <= .0011  # Wider than half the sampling spacing, so both sides appear.
+        left, right = np.where(level, side, np.inf).min(1), np.where(level, side, -np.inf).max(1)
+        good = (level.sum(1) >= 2) & (right - left >= .8 * (high - low))
+        if not good.any():
             continue
-        z, left, right = np.array(levels).T
+        z, left, right = z[good], left[good], right[good]
         if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > slope:
             continue
         grip = max(min((z[0] + z[-1]) / 2, height.mean(), z[0] - .003), z[-1])
