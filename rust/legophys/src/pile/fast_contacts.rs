@@ -944,8 +944,8 @@ fn slide() -> f64 {
     *S.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_SLIDE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.3))
 }
 
-/// On how many threads pairs are searched; the contacts are the same for any number.
-fn threads() -> usize {
+/// On how many threads pairs are searched, and an arm's joints for a place of its hand; the answers are the same for any number.
+pub(super) fn threads() -> usize {
     static T: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *T.get_or_init(|| std::env::var("LEGOPHYS_CONTACT_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(1))
 }

@@ -214,6 +214,9 @@ impl Robot {
             p
         })
     }
+    pub fn chain(&self) -> super::kinematics::Chain {
+        super::kinematics::Chain { links: self.model.links, limits: self.model.limits(), base: self.base }
+    }
     pub fn limits(&self) -> [[f64; 2]; 6] {
         self.model.limits()
     }
