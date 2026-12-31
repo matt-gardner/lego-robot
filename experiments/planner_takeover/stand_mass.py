@@ -118,11 +118,12 @@ def switches(arm, joints, fits):
 
 def one_pile(job):
     global FLOW
-    args, name = job
+    args, state = job
+    name = state.split('-')[0]
     if args.until and time.time() > args.until:
         return name, 'not begun'
     FLOW = args.flow
-    began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{name}-{args.seed}.json', np.random.default_rng([args.seed, zlib.crc32(name.encode())]), [], Counter()
+    began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{state}-{args.seed}.json', np.random.default_rng([args.seed, zlib.crc32(state.encode())]), [], Counter()
 
     def spent(what, since):
         clock[what] += time.process_time() - since
@@ -130,10 +131,15 @@ def one_pile(job):
     try:
         arm = new_starts.begin(args.data)
         pile = load_pile(args.data / 'piles' / name)
+        given, told = None, None
+        if args.states:  # A pile from which pieces were laid aside, at rest, by unpile.py.
+            with np.load(args.states / f'{state}.npz') as file:
+                given, told = file['poses'].astype(float), json.loads(str(file['info']))
+            assert told['pile_id'] == name and told['pile_sha256'] == pile.sha256
         middles = np.array([cloud.mean(0)[:2] for cloud in planner.Scene(pile.part_bytes, pile.poses, []).clouds])
         middle = int(np.linalg.norm(middles - np.median(middles, 0), axis=1).argmin())  # The piece at the middle of the pile.
         first_turn = float(np.random.default_rng(zlib.crc32(name.encode())).uniform(-math.pi, math.pi))  # The same for every place of this pile.
-        for number in range(60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
+        for number in range(0 if given is not None else 60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH) if not args.farthest or rng.random() < .5 else rng.uniform(planner.REACH[1], args.farthest)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
             whole_in_reach = args.place is not None and number < 40
             if whole_in_reach:
@@ -142,7 +148,9 @@ def one_pile(job):
             if planner.base_is_clear(arm, scene):
                 break
         else:
-            raise planner.NoPlan('the pile overlaps the robot base')
+            if given is None:
+                raise planner.NoPlan('the pile overlaps the robot base')
+            placement, scene = told['placement'], planner.Scene(pile.part_bytes, given, [tuple(wall) for wall in told['static_boxes']])
         settled = np.asarray(Demonstration(arm, scene, 'grasp', 0, {}).world.poses(), float)
         scene = planner.Scene(pile.part_bytes, settled, scene.walls)
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=scene.walls, placement=dict(placement, pieces_above=None))
@@ -157,7 +165,9 @@ def one_pile(job):
             return json.loads(view.answer(ask))
         turning.in_view, turning.grasp, turning.OFF_LEAST, fitting = in_view, one_try, 5., turned_near_piece.fitting
         since, pieces = spent('begin', began), 0
-        used = {row['piece'] for folder in args.used for path in (folder / 'states').glob(f'{name}-*.json') for row in json.loads(path.read_text())['rows'] if 'saved' in row}
+        used = {row['piece'] for folder in (*args.used, *([args.out] if told else [])) for path in (folder / 'states').glob(f'{name}-*.json') for row in json.loads(path.read_text())['rows'] if 'saved' in row}
+        if told:
+            used |= set(told['moved']) | set(range(len(scene.clouds))) - set(map(int, told['grasps']))
         for target in map(int, rng.permutation(len(scene.clouds))):
             if len({row['piece'] for row in rows if 'saved' in row}) == args.pieces or pieces == 4 * args.pieces:
                 break
@@ -213,18 +223,18 @@ def one_pile(job):
                     since = spent('nearest', since)
                     continue
                 off = dict(away_mm=round(float(np.hypot(*scene.centre(target)[:2])) * 1e3), above=int(planner.covered(scene, target)), beside_mm=round(float(np.linalg.norm(level)) * 1e3, 1), high_mm=round(above * 1e3, 1), roll_deg=round(math.degrees(float(nearest['at'][4] - start[4])), 1), neighbour_mm=round(room * 1e3, 1))
-                label = f'{name}-stand{args.seed}-p{target}-{number}'
+                label = f'{state}-stand{args.seed}-p{target}-{number}'
                 doc = dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/none', piece=target, own=None)
-                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), flow=FLOW, right_grasps=[[*np.round(np.r_[site, turn], 5).tolist(), round(math.degrees(way), 1)] for site, turn, way in fits]), target=target, weights=elsewhere.MADE_BY), label,
+                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), **(dict(peeled=dict(round=told['round'], moved=told['moved'], place=told['place'])) if told else {}), flow=FLOW, right_grasps=[[*np.round(np.r_[site, turn], 5).tolist(), round(math.degrees(way), 1)] for site, turn, way in fits]), target=target, weights=elsewhere.MADE_BY), label,
                                      dict(about, wanted=wanted, off=off))
                 since = spent('answer', since)
                 rows.append(row)
     except Exception as error:
         rows.append(dict(result=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc()))
     seconds = time.process_time() - began
-    path.write_text(json.dumps(dict(pile=name, rows=rows, seconds=round(seconds, 1), clock={key: round(value, 1) for key, value in clock.items()}), default=float, indent=1))
-    return name, sum('saved' in row for row in rows), 'of', len(rows), dict(Counter(row['result'][:46] for row in rows)), {key: round(value) for key, value in clock.items()}, round(seconds)
+    path.write_text(json.dumps(dict(pile=name, state=state, rows=rows, seconds=round(seconds, 1), clock={key: round(value, 1) for key, value in clock.items()}), default=float, indent=1))
+    return state, sum('saved' in row for row in rows), 'of', len(rows), dict(Counter(row['result'][:46] for row in rows)), {key: round(value) for key, value in clock.items()}, round(seconds)
 
 
 def main():
@@ -250,6 +260,7 @@ def main():
     parser.add_argument('--tries', type=int, help='hands drawn for a piece until --each of them have an answer; without it --each are drawn, whatever becomes of them')
     parser.add_argument('--used', type=Path, nargs='*', default=[], help='folders of earlier runs: pieces of a pile that have an answer there are passed over')
     parser.add_argument('--until', type=float, help='seconds since 1970 after which no other hand is begun; piles then under way are written as far as they are')
+    parser.add_argument('--states', type=Path, help='folder with states of unpile.py, used instead of the piles as they were poured; pieces laid aside are not told')
     parser.add_argument('--not-again', type=Path, nargs='*', default=[], help='folders of earlier runs, whose piles are left out')
     args = parser.parse_args()
     assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel needs EVALUATION-ONLY in its folder name'
@@ -278,6 +289,8 @@ def main():
     while len(mixed) < min(args.piles, sum(map(len, sizes.values()))):  # Mostly crowded ones, as long as there are any.
         mixed += [name for key in ('large', 'middle', 'large', 'small') if (name := next(lots[key], None))]
     mixed = mixed[:args.piles]
+    if args.states:
+        mixed = [path.stem for path in sorted(args.states.glob('pile_*.npz')) if path.name.split('-')[0] in set(sum(sizes.values(), []))][:args.piles]
     todo = [name for name in mixed if not (args.out / 'states' / f'{name}-{args.seed}.json').exists()]
     print({key: len(value) for key, value in sizes.items()}, 'piles;', len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=2) as pool:
