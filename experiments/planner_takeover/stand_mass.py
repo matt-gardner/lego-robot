@@ -69,9 +69,13 @@ def one_try(arm, slot, moment, hand, make):
     return done, going
 
 
-def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False):
+LIKE = {'too high': ((0., .010), (.012, .040)), 'far beside': ((.020, .065), (0., .020))}  # Metres beside and over the grasp of hands like those in Matt's plays that closed on nothing (31 Dec: 0 to 9 mm beside and 18 to 27 over it, 14 to 63 beside and 4 to 16 over it).
+
+
+def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, like=None):
     """``(joints, what was drawn)`` of a hand near ``grasp`` that is free and near the piece, or None."""
     origin = scene.poses[target][:3]
+    near, over = (NEAR, OVER) if like is None else (NEAR + LIKE[like][0][1], OVER + LIKE[like][1][1])
     for _ in range(DRAWS):
         way, size = rng.uniform(-math.pi, math.pi), 0. if right else rng.uniform(0., BESIDE)
         least, most = TURNS[int(rng.choice(len(TURNS), p=[share for share, *_ in TURNS]))][1:]
@@ -79,6 +83,8 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False):
         jaw = float(grasp['opened'] if rng.random() < .5 else rng.uniform(grasp['opened'], max(grasp['opened'], arm.opened)))
         if shut:  # As right after closing on nothing.
             size, jaw = rng.uniform(.004, .020), float(rng.uniform(planner.CLOSED, planner.CLOSED + .08))
+        if like is not None:
+            size, high = rng.uniform(*LIKE[like][0]), rng.uniform(*LIKE[like][1])
         moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
         if moved is None:
             continue
@@ -87,7 +93,7 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False):
         if not limits[4, 0] + .05 < q[4] < limits[4, 1] - .05:
             continue
         hand = arm.site(q)[:3]
-        if np.linalg.norm(hand[:2] - origin[:2]) > NEAR or hand[2] - origin[2] > OVER or not side.free(arm, obstacles, q) or arm.jams(q):
+        if np.linalg.norm(hand[:2] - origin[:2]) > near or hand[2] - origin[2] > over or not side.free(arm, obstacles, q) or arm.jams(q):
             continue
         return q, dict(beside_mm=round(size * 1e3, 1), high_mm=round(high * 1e3, 1), turn_deg=round(turn, 1), jaw=round(jaw, 3))
     return None
@@ -112,6 +118,8 @@ def switches(arm, joints, fits):
 def one_pile(job):
     global FLOW
     args, name = job
+    if args.until and time.time() > args.until:
+        return name, 'not begun'
     FLOW = args.flow
     began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{name}-{args.seed}.json', np.random.default_rng([args.seed, zlib.crc32(name.encode())]), [], Counter()
 
@@ -142,11 +150,14 @@ def one_pile(job):
             return json.loads(view.answer(ask))
         turning.in_view, turning.grasp, turning.OFF_LEAST, fitting = in_view, one_try, 5., turned_near_piece.fitting
         since, pieces = spent('begin', began), 0
+        used = {row['piece'] for folder in args.used for path in (folder / 'states').glob(f'{name}-*.json') for row in json.loads(path.read_text())['rows'] if 'saved' in row}
         for target in map(int, rng.permutation(len(scene.clouds))):
             if len({row['piece'] for row in rows if 'saved' in row}) == args.pieces or pieces == 4 * args.pieces:
                 break
             since = time.process_time()
-            if not in_reach(scene.centre(target)) or planner.covered(scene, target):
+            if args.until and time.time() > args.until:
+                break
+            if target in used or not in_reach(scene.centre(target)) or planner.covered(scene, target):
                 continue
             obstacles = grasping.Obstacles(scene, target)
             seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
@@ -157,12 +168,16 @@ def one_pile(job):
                 continue
             pieces += 1
             room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min()) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
-            for number in range(args.each):
-                right, since = bool(rng.random() < RIGHT), time.process_time()
-                shut = bool(not right and rng.random() < SHUT)
-                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut)
+            for number in range(args.tries or args.each):
+                if sum(row['piece'] == target and 'saved' in row for row in rows) == args.each or args.until and time.time() > args.until:
+                    break
+                right, since = bool(rng.random() < args.right), time.process_time()
+                like = str(rng.choice(args.like)) if args.like else None
+                right = right and like is None
+                shut = bool(not right and rng.random() < (SHUT if like is None else .5))
+                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut, like)
                 since = spent('draw', since)
-                about = dict(piece=target, place='stands right' if right else 'after an empty closing' if shut else 'stands off')
+                about = dict(piece=target, place=(f'closed {like}' if shut else f'stands {like}') if like else 'stands right' if right else 'after an empty closing' if shut else 'stands off')
                 if found is None:
                     rows.append(dict(about, result='no free hand'))
                     continue
@@ -219,6 +234,11 @@ def main():
     parser.add_argument('--panel', type=Path, help='only the piles named in this file, for measuring; never for training. All must be ask-only or guard piles')
     parser.add_argument('--first', type=Path, help='piles that come before all others')
     parser.add_argument('--fewest', type=int, default=2, help='pieces a pile must have')
+    parser.add_argument('--right', type=float, default=RIGHT, help='share of the hands that stand right and only have to close')
+    parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
+    parser.add_argument('--tries', type=int, help='hands drawn for a piece until --each of them have an answer; without it --each are drawn, whatever becomes of them')
+    parser.add_argument('--used', type=Path, nargs='*', default=[], help='folders of earlier runs: pieces of a pile that have an answer there are passed over')
+    parser.add_argument('--until', type=float, help='seconds since 1970 after which no other hand is begun; piles then under way are written as far as they are')
     parser.add_argument('--not-again', type=Path, nargs='*', default=[], help='folders of earlier runs, whose piles are left out')
     args = parser.parse_args()
     assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel needs EVALUATION-ONLY in its folder name'
