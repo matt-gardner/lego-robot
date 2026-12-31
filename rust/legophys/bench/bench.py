@@ -48,8 +48,6 @@ def child(name, out):
                           np.asarray(r["final_velocities"], np.float64)))
         if name == "gen150":
             open(os.path.join(out, "gen150.snapshot"), "wb").write(r["snapshot"])
-        if os.environ.get("LEGOPHYS_PROFILE_NARROW") == "1":
-            res["profile"] = legophys.World.restore(r["snapshot"]).narrow_profile()
         return res
     if name.startswith("rest"):
         if name == "rest88":
@@ -118,8 +116,6 @@ def child(name, out):
         ticks = seg * (len(path) - 1)
         res.update(wall_s=t, ticks=ticks, ms_per_tick=t / ticks * 1e3, bodies=len(P),
                    contacts_end=len(w.current_contacts()), hash=h(np.stack(rec), np.asarray(w.velocities(), np.float64)))
-    if os.environ.get("LEGOPHYS_PROFILE_NARROW") == "1":
-        res["profile"] = w.narrow_profile()
     return res
 
 

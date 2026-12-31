@@ -42,8 +42,11 @@ def use(folder, settings):
     checksum = hashlib.sha256(next(Path(folder).glob('legophys/_native*')).read_bytes()).hexdigest()
     known = recorder.ENGINES.get(checksum)
     if known is None:
-        recorder.ENGINES[checksum] = dict(commit='local', defaults=recorder.ENGINES[recorder.ENGINE_SHA256]['defaults'])
-    usual = dict(recorder.ENGINE_SETTINGS) if known else recorder.ENGINE_SETTINGS | {'LEGOPHYS_STICK_FILTER': '1'}
+        recorder.ENGINES[checksum] = dict(commit='local', defaults={})
+    if known or any(Path(folder).glob('legophys-0.6*')):
+        usual = recorder.ENGINE_SETTINGS | ({} if known else {'LEGOPHYS_STICK_FILTER': '1'})
+    else:  # From 0.7 on there is only one step, and the settings of the older solver are gone.
+        usual = {'LEGOPHYS_PROFILE': 'exact'}
     recorder.ENGINE_SHA256, recorder.ENGINE_SETTINGS = checksum, usual | settings
     recorder.engine(wheels=HOME / 'data/engine')
     return recorder

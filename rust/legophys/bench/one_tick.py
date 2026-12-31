@@ -2,11 +2,11 @@
 
 one_tick.py make FOLDER RECORDING ... [--wheel DIR]      save up to --count states per recording
 one_tick.py run FOLDER NAME [--wheel DIR] [--set K=V ...]  one tick from each state; saves FOLDER/NAME.npz
-one_tick.py compare FOLDER REFERENCE NAME ...            errors against a run, best one with many sweeps
+one_tick.py compare FOLDER REFERENCE NAME ...            errors against a run, best one with a stricter solver
 
 A tick from the same state shows a solver's own error; over a whole recording rounding alone can send pieces elsewhere.
-Errors are those of the first tick, times those of the next four. LEGOPHYS_NEWTON_SUBSTEPS and _AGAIN only act from the
-second tick on: to see their errors, set LEGOPHYS_SUBSTEPS and LEGOPHYS_NEWTON_FIRST to the same values.
+Errors are those of the first tick, times those of the next four. The settings here are those of builds from 0.7 on; for
+the older solver give its own with --set.
 States hold for builds with the same world layout only.
 """
 import argparse, os, sys, time
@@ -14,9 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
-SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1', 'LEGOPHYS_STILL_PAIRS': '1',
-            'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3', 'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64',
-            'LEGOPHYS_GRIP_SETTLED': '1e-2', 'LEGOPHYS_STICK_FILTER': '1'}
+SETTINGS = {'LEGOPHYS_PROFILE': 'exact'}
 
 
 def make(folder, recordings, count):
@@ -53,14 +51,10 @@ def run(folder, name, repeats):
             world = legophys.World.restore(state)
             world.step(1)
             speeds, joints = np.asarray(world.velocities()), np.asarray(world.joints())
-            extra = {}
-            if os.environ.get('LEGOPHYS_PROFILE_NARROW') == '1':
-                got = world.narrow_profile(reset=True)
-                extra = dict(rounds=got['rounds'], ended=got['rounds_ended_settled_stuck_limit'], direct=got.get('direct_solved_given_up', (0, 0)))
             began = time.thread_time()  # A restored world first rebuilds its caches: the time is that of the next ticks.
             world.step(4)
             took.append((time.thread_time() - began) / 4)
-        rows[file.stem] = dict(took=min(took), speeds=speeds, joints=joints, **extra)
+        rows[file.stem] = dict(took=min(took), speeds=speeds, joints=joints)
     np.savez(folder / f'{name}.npz', **{k: np.array(v, dtype=object) for k, v in rows.items()})
 
 

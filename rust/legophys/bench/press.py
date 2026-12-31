@@ -1,8 +1,8 @@
-"""Time the engine by phase: press.py CASE [--wheel DIR] [--set KEY=VALUE ...] [--out FILE]
+"""Time the engine: press.py CASE [--wheel DIR] [--set KEY=VALUE ...] [--out FILE]
 
 CASE is ``free:FOLDER``, ``table:FOLDER``, ``pieces:FOLDER`` or ``replay:FOLDER``; FOLDER is a recording. ``replay`` follows its requested targets.
 The first three lower the closed hand onto a spot with stiff position control: free above the pile, on the bare table,
-or on the densest spot of the pile. Prints one JSON line: seconds of computing per simulated second, by phase.
+or on the densest spot of the pile. Prints one JSON line: seconds of computing per simulated second.
 """
 import argparse, hashlib, json, os, sys, time
 from pathlib import Path
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 parser = argparse.ArgumentParser()
 parser.add_argument('case'); parser.add_argument('--wheel'); parser.add_argument('--set', nargs='*', default=[]); parser.add_argument('--out')
-parser.add_argument('--no-profile', action='store_true'); parser.add_argument('--ticks', type=int, default=1000); parser.add_argument('--save')
+parser.add_argument('--ticks', type=int, default=1000); parser.add_argument('--save')
 parser.add_argument('--start', type=int, default=0); parser.add_argument('--depth', type=float, default=-.012)
 parser.add_argument('--states', help='save the world here every 50 ticks, for one_tick.py (not for replays)')
 parser.add_argument('--wall', action='store_true', help='elapsed time instead of processor time; needed if the engine uses threads')
@@ -19,12 +19,7 @@ args = parser.parse_args()
 clock = time.perf_counter if args.wall else time.thread_time  # Processor time holds still when others use the machine.
 if args.wheel:
     sys.path.insert(0, args.wheel)
-SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1', 'LEGOPHYS_STILL_PAIRS': '1',
-            'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3', 'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64',
-            'LEGOPHYS_GRIP_SETTLED': '1e-2', 'LEGOPHYS_STICK_FILTER': '1'}
-SETTINGS |= dict(s.split('=', 1) for s in args.set)
-if not args.no_profile:
-    SETTINGS['LEGOPHYS_PROFILE_NARROW'] = '1'
+SETTINGS = {'LEGOPHYS_PROFILE': 'exact'} | dict(s.split('=', 1) for s in args.set)
 os.environ.update(SETTINGS)
 import numpy as np
 import legophys
@@ -52,11 +47,8 @@ def note(world, took):
 
 def finish(world, extra):
     s = np.array(steps); half = len(s) // 2
-    got = world.narrow_profile() if not args.no_profile else {}
-    stages = {n: [r['calls'], round(r['wall_s'] / (len(s) * .002), 4)] for n, r in got.get('stages', {}).items() if r['calls']}
     row = dict(case=args.case, set=args.set, jitter=args.jitter, bodies=len(world.poses()), ticks=len(s), real=round(s.sum() / (len(s) * .002), 3), second_half=round(s[half:].sum() / ((len(s) - half) * .002), 3),
-               arm_contacts=int(np.median(arm_contacts[len(arm_contacts) // 2:] or [0])), depth_um=round(float(np.max(depth or [0])) * 1e6, 1), load=os.getloadavg()[0],
-               stages=stages, counts={k: v for k, v in got.items() if k not in ('stages', 'pair_rows', 'scope')}, rest=world.rest_counts(), **extra)
+               arm_contacts=int(np.median(arm_contacts[len(arm_contacts) // 2:] or [0])), depth_um=round(float(np.max(depth or [0])) * 1e6, 1), load=os.getloadavg()[0], **extra)
     print(json.dumps(row), flush=True)
     if args.out:
         with open(args.out, 'a') as f:
@@ -74,8 +66,6 @@ if kind == 'replay':
     demo = demo_recorder.Demonstration(arm, scene, command, target, dict(goal=t.command['goal_xy']), saved=True)
     recorder, before, world, watched = demo.recorder, None, demo.world, target + 1
     first = dict(grasp=('hold', demo.in_hand), place=('rest', lambda: demo.pose), push=('approach', demo.centre)).get(command)
-    if not args.no_profile:
-        world.narrow_profile(reset=True)
     began = clock()
     for phase, request in zip(phases, requested, strict=True):
         if first and before is None and phase == first[0]:
@@ -101,8 +91,6 @@ else:
     world = demo_recorder.build_world(arm.robot, t.pile.part_bytes, P, t.static_boxes, saved=True)
     world.control(q.tolist())
     world.step(250)
-    if not args.no_profile:
-        world.narrow_profile(reset=True)
     for k in range(args.ticks):  # Down in half the time, then pressing.
         u = 0. if kind == 'free' else min(1., (k + 1) / (args.ticks / 2))
         world.control((q + (end - q) * u).tolist())

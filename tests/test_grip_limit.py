@@ -2,17 +2,17 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 import pytest
 
 legophys = pytest.importorskip('legophys')
-if tuple(map(int, legophys.CONFIG.split('version=')[1].split()[0].split('.'))) < (0, 6, 23):
-    pytest.skip('needs legophys 0.6.23 or later', allow_module_level=True)
+if tuple(int(re.match(r'\d+', x)[0]) for x in legophys.CONFIG.split('version=')[1].split()[0].split('.')[:3]) < (0, 7, 0):
+    pytest.skip('needs legophys 0.7 or later', allow_module_level=True)
 
-SETTINGS = dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1', LEGOPHYS_STICK_DESAXCE='0', LEGOPHYS_REST_REUSE='1', LEGOPHYS_STILL_PAIRS='1', LEGOPHYS_REST_LIMIT='1e-3',
-                LEGOPHYS_FAST_ROWS='1', LEGOPHYS_GRIP_LOCAL='64', LEGOPHYS_GRIP_SETTLED='1e-2', LEGOPHYS_GRIP_TOL='1e-3')
+SETTINGS = dict(LEGOPHYS_PROFILE='exact')
 
 
 def lift(friction, grams):
