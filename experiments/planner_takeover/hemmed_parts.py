@@ -27,7 +27,7 @@ def off_its_plan(folder):
     recording = load_trajectory(Path(folder), piles=E / 'data/piles', robots=E / 'data/robot')
     begin = recording.doc['correction']['decision_tick']
     close = begin + int(np.flatnonzero(recording['tick_phase'][begin:] == 'close')[0])
-    hand, plan = place_error.ARM.site(recording['tick_joint_positions_rad'][close].astype(float)), np.asarray(recording.doc['correction']['tries'][-1]['grasp'], float)
+    hand, plan = (place_error.ARM.site(np.asarray(q, float)) for q in (recording['tick_joint_positions_rad'][close], recording.doc['correction']['tries'][-1]['grasp_joints']))
     return float(np.linalg.norm(hand[:3] - plan[:3]) * 1e3), float(np.degrees(turn_between(hand[3:], plan[3:])))
 
 
