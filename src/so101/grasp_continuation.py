@@ -138,7 +138,7 @@ def nearest_grasps(arm, scene, target, toward, seed):
             width = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)])
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = LEVER * turn_between(quaternion(turn), toward[3:])
-            for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+            for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
@@ -167,7 +167,7 @@ def recorded_grasps(arm, scene, target, toward):
             wide = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > planner.EASY_GRASP_WIDTH
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = turn_between(quaternion(turn), toward[3:])
-            for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None)):
+            for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, (arm.shover or arm).slope)):
                 site = lean @ local
                 found.append(((wide, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     return seed, [option for _, option in sorted(found, key=lambda row: row[0])]

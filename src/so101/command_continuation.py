@@ -334,8 +334,8 @@ class Place(Going):
         before, lift, demo = self.arm.site(np.r_[grasp['grip'], CLOSED]), self.arm.site(np.r_[grasp['lift'], CLOSED]), self.demo
         piece = demo.scene.poses[demo.target]
         lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
-        path = planner.carry_path(self.arm, lift, grasp['heading'], grasp['pitch'], lifted, demo.cloud, self.trial.goal, np.r_[grasp['lift'], CLOSED])
-        return grasp if path else None
+        return grasp if any(planner.carry_path(self.arm, lift, grasp['heading'], grasp['pitch'], lifted, demo.cloud, self.trial.goal, np.r_[grasp['lift'], CLOSED], slanted=slanted)
+                            for slanted in ((False, True) if self.arm.slanted else (False,))) else None
 
     def finish(self):
         """After ``pick``, which replaces the recorder's: carry the piece to the goal."""
@@ -364,13 +364,13 @@ class Place(Going):
         found, why, jammed = [], 'goal is out of reach with the piece as held', False
         least = max(0., TABLE_Z + CRUISE - low) if far > .015 else 0.
 
-        def ways(extra=0.):
+        def ways(extra=0., slanted=False):
             """The ways with the hand turned by ``extra`` more, or why there are none."""
             nonlocal why, jammed
             some = []
             for rise in dict.fromkeys(max(rise, least) for rise in RISES):
                 up = np.r_[0., 0., rise]
-                path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra)
+                path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra, slanted)
                 above = arm.ik(site[:3] + up, heading, start, pitch)
                 if path is None or above is None:
                     continue
@@ -411,6 +411,9 @@ class Place(Going):
                         break
                 if found:
                     break
+        demo.lean = 0.
+        if not found and arm.slanted and (found := ways(slanted=True)):
+            demo.lean = pitch
         if not found:
             raise planner.NoPlan('hand would jam against the arm' if jammed else why)
         return found

@@ -322,6 +322,7 @@ class Recorder:
 class Demonstration:
     strokes, stuck = 0, False  # Of a push: strokes made, and whether it ended because no further one could be planned.
     lifts, ends = 0, ()  # Of a push: times the hand rose between strokes, and why each stroke ended.
+    lean = 0.  # Of a place: how far the hand leans as it lets go.
 
     def __init__(self, arm, scene, command, target, plan, saved=False):
         """``saved`` says that the scene's poses come from a recording and must be restored exactly."""
@@ -506,11 +507,11 @@ class Demonstration:
         for rise in (0., 0., .008):
             if not recorder.touching:
                 break
-            q = arm.ik(arm.site(self.world.joints())[:3] + [*(away * .004), rise], heading, recorder.request)
+            q = arm.ik(arm.site(self.world.joints())[:3] + [*(away * .004), rise], heading, recorder.request, self.lean)
             if q is not None:
                 recorder.move([np.r_[q, recorder.request[5]]], .6)
         opening, here = recorder.request[5], arm.site(self.world.joints())[:3]
-        q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request)) is not None), None)
+        q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request, self.lean)) is not None), None)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
         self.phase('retract').move([np.r_[q, opening]], 1.2)

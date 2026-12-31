@@ -82,6 +82,22 @@ def test_what_the_arm_cannot_get_to_is_said_at_once(table):
         table.begin('grasp', 5)
 
 
+def test_a_slanted_hand_puts_a_piece_down_flat_where_an_upright_one_does_not_get_to(table):
+    from so101 import arm_planner as planner
+
+    arm, pitch, cloud = table.arm, np.radians(-30), np.array([[x, y, z] for x in (-.004, .004) for y in (-.016, .016) for z in (0., .01)])
+    near = arm.ik([.3, 0., planner.TABLE_Z + .05], 0., [0., .4, 1.3, -1.6, 0., 0.], pitch)
+    site, piece = arm.site(np.r_[near, 0.]), np.array([.3, 0., planner.TABLE_Z + .045, 1., 0., 0., 0.])  # It lies flat in the slanted hand.
+    goal = .35 * np.array([np.cos(.5), np.sin(.5)])
+    path = lambda **how: planner.carry_path(arm, site, 0., pitch, piece, cloud, goal, np.r_[near, 0.], **how)
+    assert path() is None
+    end = arm.site(path(slanted=True)[1][-1])
+    turn = planner.rotation(end[3:]) @ planner.rotation(site[3:]).T
+    there = (cloud - site[:3] + piece[:3]) @ turn.T + end[:3]
+    np.testing.assert_allclose(planner.box_centre(there)[:2], goal, atol=.002)
+    assert abs(there[:, 2].min() - planner.TABLE_Z) < .003 and np.ptp(there[:, 2]) < .012
+
+
 def test_a_shoving_arm_reaches_deeper_into_neighbours_and_leaves_the_first_as_it_was(table):
     from scipy.spatial import cKDTree
     from so101 import arm_planner as planner

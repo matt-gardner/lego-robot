@@ -476,7 +476,7 @@ class Table:
                 if stopped():
                     raise Stopped
                 tick()
-            trial.demo.recorder.tick, trial.demo.arm.shover = watched, shover
+            trial.demo.recorder.tick, trial.demo.arm.shover, trial.demo.arm.slanted = watched, shover, True
             return trial
 
         def ways():

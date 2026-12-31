@@ -36,6 +36,7 @@ EASY_GRASP_WIDTH = 0.012  # Tried first: opened wider, the hinged jaw hangs low 
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
+BOLD_SIDE_SLOPE = math.tan(math.radians(25))  # For hands that shove; carrying it out decides whether the piece stays in the jaws.
 LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
 UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
@@ -213,7 +214,8 @@ class Camera:
 
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
-    touch, shover = TOUCH, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
+    touch, slope, shover = TOUCH, MAX_SIDE_SLOPE, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
+    slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
 
     def __init__(self, path):
         from legophys import robot_file  # Optional native simulator dependency.
@@ -336,8 +338,9 @@ class Arm:
         return -lowest
 
     def shoving(self, by):
-        """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside."""
+        """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside. They may also hold a piece less squarely."""
         other = copy.copy(self)
+        other.slope = BOLD_SIDE_SLOPE
         other.touch, other.shapes, other.hands = by, self.collision_shapes(self.robot.doc['description'], by), {}
         return other
 
@@ -490,7 +493,7 @@ def covered(scene, target):
     return count
 
 
-def grasp_sites(cloud, heading, floor=None):
+def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE):
     """Places along a piece where both pads meet steep sides, nearest its middle first.
 
     ``cloud`` is in the gripper's own upright frame. Only the slice under the
@@ -518,7 +521,7 @@ def grasp_sites(cloud, heading, floor=None):
         if not levels:
             continue
         z, left, right = np.array(levels).T
-        if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > MAX_SIDE_SLOPE:
+        if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > slope:
             continue
         grip = max(min((z[0] + z[-1]) / 2, height.mean(), z[0] - .003), z[-1])
         deepest = grip + (PAD_BELOW - PAD_ABOVE) / 2
@@ -596,19 +599,22 @@ def plan_grasp(arm, scene, target, rng, tries=40):
     raise NoPlan(why)
 
 
-def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0.):
+def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0., slanted=False):
     """Joints carrying a held piece until its bounding-box centre is over ``goal``, then lowering it onto the table.
 
     ``site`` and ``piece`` are the measured gripper and piece poses. On the way
     the gripper turns with the arm's azimuth and straightens to vertical, and turns by ``extra`` radians more in the first half of it.
+    ``slanted``: it does not straighten. So it gets farther out, and a piece that lay flat is put down flat.
     """
+    ends = pitch if slanted else 0.
     grip = rotation(site[3:])
     held, hold = grip.T @ (piece[:3] - site[:3]), grip.T @ rotation(piece[3:])
     first = math.atan2(site[1], site[0])
     angle = math.atan2(goal[1], goal[0])
     for _ in range(4):
         turn = heading + angle - first + extra
-        final = rotation([math.cos(turn / 2), 0., 0., math.sin(turn / 2)])
+        by = turn - heading if slanted else turn
+        final = rotation([math.cos(by / 2), 0., 0., math.sin(by / 2)]) @ (grip if slanted else np.eye(3))
         there = cloud @ (final @ hold).T + final @ held  # The piece as it is let go, seen from the gripper.
         end = np.asarray(goal) - box_centre(there)[:2]
         angle = math.atan2(end[1], end[0])
@@ -618,7 +624,7 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0.):
     across, down = [], []
     for u in np.arange(1, count + 1) / count:  # An arc about the base stays inside the reach band.
         a, r = first + (angle - first) * u, r0 + (r1 - r0) * u
-        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first + extra * min(1., 2 * u), seed, pitch * (1 - u))
+        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first + extra * min(1., 2 * u), seed, pitch if slanted else pitch * (1 - u))
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
@@ -626,7 +632,7 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0.):
     height, floor = site[2], TABLE_Z - .0005 - lowest
     count = max(1, int((height - floor) / .002))
     for i in range(1, count + 1):
-        q = arm.ik([*end, height + (floor - height) * i / count], turn, seed)
+        q = arm.ik([*end, height + (floor - height) * i / count], turn, seed, ends)
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
