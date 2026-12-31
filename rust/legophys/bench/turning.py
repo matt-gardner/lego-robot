@@ -13,6 +13,9 @@ DT, TICKS, MU, SPRING, SPEED, G = .002, 200, 1., 20., .1, 9.81
 HALF, AT = np.array([.016, .004]), np.array([.24, -.02])
 CASES = [(point, load, way) for point in ('corner', 'side', 'end') for load in (0., .05, .3) for way in (0, 30, 60, 90, 120, 150)]
 ARM = dict(corner=(-1., 1.), side=(-.5, 1.), end=(-1., 0.))
+HIGH = 0.
+if os.environ.get('PUSH'):  # A finger that shoves the top of a corner inwards and down, as in the push of pile_1830.
+    HIGH = .0028; CASES = [('corner', load, way) for load in (.1, .2, .3) for way in (-75, -60, -45, -33, -20, -10)]
 
 
 def turn(q, v):
@@ -51,7 +54,7 @@ if sys.argv[1] == 'mujoco':
         for point, load, way in CASES:
             d = mujoco.MjData(m)
             for _ in range(400): mujoco.mj_step(m, d)
-            q0 = d.qpos.copy(); tilt = 0.; p = np.array([*(np.array(ARM[point]) * HALF), 0.])
+            q0 = d.qpos.copy(); tilt = 0.; p = np.array([*(np.array(ARM[point]) * HALF), HIGH])
             for k in range(TICKS):
                 mujoco.mj_forward(m, d); rot = d.xmat[1].reshape(3, 3)
                 f, t = pull(k, d.xipos[1].copy(), d.qpos[3:7], d.qvel[:3] + np.cross(rot @ d.qvel[3:6], rot @ com), rot @ d.qvel[3:6], com, p, load, np.radians(way))
@@ -75,7 +78,7 @@ com, mass = OVER @ np.array(inert['center_of_mass_m']), inert['mass_kg']
 json.dump(dict(com=com.tolist(), mass=mass, inertia=inertia.tolist()), open('/tmp/slow/tile.json', 'w'))
 for point, load, way in CASES:
     w = rec.build_world(arm.robot, [raw], [[*AT, -.003, 0, 1, 0, 0]], []); w.step(50)
-    p = np.array([*(np.array(ARM[point]) * HALF), 0.]); tilt = 0.
+    p = np.array([*(np.array(ARM[point]) * HALF), HIGH]); tilt = 0.
     def now():
         pose = np.asarray(w.poses()[0]); q = pose[3:]  # q = flat turn times half a turn about x.
         flat = np.array([q[1], -q[0], -q[3], q[2]]); v = np.asarray(w.velocities()[0])
