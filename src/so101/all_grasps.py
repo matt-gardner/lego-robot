@@ -1,9 +1,9 @@
 """All pieces of a pile that can be grasped from one place of the robot, each with its good grasps, and robot places from which to look.
 
-In a crowded pile most candidate grasps fail because the fixed jaw would stand in a neighbour. That part of the hand does not
-move with the jaws, so it is asked first, for all candidates of a piece at once: the neighbours' points are looked up in a
-grid of cells that lie wholly inside its shapes, as ``fit`` takes them. So what is left out here ``fit`` would refuse as
-well; the rest goes through ``fit`` itself. The answers are ``fit``'s, only sooner.
+In a crowded pile most candidate grasps fail because a finger would stand in a neighbour when the jaws meet the piece. That is
+asked first, for all candidates of a piece at once: a grid of cells, made once, tells for each place near the hand at which jaw
+angles it lies inside a finger. What is refused here ``fit`` would refuse as well; the rest goes through ``fit`` itself. The
+answers are ``fit``'s, only sooner.
 """
 from functools import lru_cache
 import math
@@ -15,60 +15,72 @@ from so101 import arm_planner as planner
 from so101 import grasp_continuation as grasping
 
 FINE_LEANS = tuple(math.radians(d) for d in (0, -7.5, 7.5, -15, 15, -22.5, 22.5, -30, 30, -37.5, 37.5, -45, 45, -52.5, -60))
-FINE_TURNS = tuple(math.radians(d) for d in (0, 6))  # Between the way the jaws close and the piece's sides. At 12 degrees 2 of 27 pieces were lifted without disturbing others, at 6 degrees 10 of 34.
-FIXED, CELL = 4, .0004  # The link with the fixed jaw; metres.
+FINE_TURNS = tuple(math.radians(d) for d in (0, 6))  # Between the way the jaws close and the piece's sides. At 12 degrees 5 of 34 pieces were lifted without disturbing others, at 6 degrees 11 of 39.
+CELL = .0005  # Metres.
+CLOSING = 24  # Jaw angles at which ``Arm.contact`` asks whether the closing hand meets the piece.
+FIXED = 1 << CLOSING  # The bit of the finger that stands still; the hinged one has a bit for each angle, widest first.
 NEIGHBOURS = .045  # Metres from a piece's middle within which others' points are asked first; ``fit`` asks all.
-PATIENCE = 100  # Candidates of one kind that leave room for the fixed jaw: 127 of 133 pieces that a usual grasp fits had one among so many.
 APART = .004, math.radians(10)  # Two grasps of a piece closer than both are one.
 BAND = .15, .36  # Metres from the robot's foot within which a piece's middle must lie.
 MIDDLE = .19, .27  # Metres from the foot to the middle of a pile that is to lie in the band as a whole.
 
 
-class Solid:
-    """The fixed jaw and the body of the hand as a grid of ``CELL``, in the frame of the grasp site: a cell counts only if all of it lies inside one of the shapes, shrunk as for loose neighbours."""
+def box_planes(half):
+    return np.c_[np.vstack([np.eye(3), -np.eye(3)]), -np.r_[half, half]], np.stack(np.meshgrid(*np.c_[-half, half], indexing='ij'), -1).reshape(-1, 3)
+
+
+class Fingers:
+    """Both fingers as a grid in the frame of the grasp site, shrunk as for loose neighbours. A cell has the bits of the jaw angles
+    at which all of it lies inside a finger (``sure``), and of those at which some of it may (``maybe``)."""
 
     def __init__(self, arm):
-        arm.hand_hits(np.zeros(3), np.eye(3), float(arm.opened), cKDTree([[9., 9., 9.]]))  # Fills ``arm.hands``.
-        offset, base = arm.hands[float(arm.opened)][FIXED]
         parts = []
-        for link, kind, position, turn, shapes, _ in arm.shapes:
-            if link != FIXED:
-                continue
-            if kind == 'mesh':
-                planes, corners = ConvexHull(shapes[1].points).equations, shapes[1].points
-            elif kind == 'box':
-                half = np.asarray(shapes[1]) - arm.touch
-                planes, corners = np.c_[np.vstack([np.eye(3), -np.eye(3)]), -np.r_[half, half]], np.stack(np.meshgrid(*np.c_[-half, half], indexing='ij'), -1).reshape(-1, 3)
-            else:
-                continue
-            frame, at = base @ turn, offset + base @ position
-            normals = planes[:, :3] @ frame.T
-            parts.append((normals, planes[:, 3] - normals @ at, at + corners @ frame.T))
-        self.low = np.min([corners.min(0) for *_, corners in parts], 0)
-        self.size = np.ceil((np.max([corners.max(0) for *_, corners in parts], 0) - self.low) / CELL).astype(int) + 1
-        self.cells = np.zeros(self.size, bool)
-        for normals, offsets, corners in parts:
-            first, last = ((corners.min(0) - self.low) / CELL).astype(int), np.minimum(((corners.max(0) - self.low) / CELL).astype(int) + 1, self.size)
-            axes = [self.low[k] + (np.arange(first[k], last[k]) + .5) * CELL for k in range(3)]
-            middles = np.stack(np.meshgrid(*axes, indexing='ij'), -1)
-            inside = (middles @ normals.T + offsets <= -np.abs(normals).sum(1) * CELL / 2 - 1e-7).all(-1)
-            self.cells[tuple(slice(a, b) for a, b in zip(first, last))] |= inside
-        self.reach = float(np.linalg.norm(np.maximum(np.abs(self.low), np.abs(self.low + self.size * CELL))))
+        for number, jaw in enumerate(np.linspace(arm.opened, planner.CLOSED, CLOSING)):
+            arm.hand_hits(np.zeros(3), np.eye(3), float(jaw), cKDTree([[9., 9., 9.]]))  # Fills ``arm.hands``.
+            for link, kind, position, turn, shapes, radius in arm.shapes:
+                if link not in planner.FINGERS or link == planner.FINGERS[0] and number:
+                    continue
+                if kind == 'mesh':
+                    planes, corners = ConvexHull(shapes[1].points).equations, shapes[1].points
+                else:  # Of other shapes only a box round them is known.
+                    planes, corners = box_planes(np.asarray(shapes[1]) - arm.touch if kind == 'box' else np.full(3, float(radius)))
+                offset, base = arm.hands[float(jaw)][link]
+                frame, at = base @ turn, offset + base @ position
+                normals = planes[:, :3] @ frame.T
+                planes = np.unique(np.c_[normals, planes[:, 3] - normals @ at].round(12), axis=0)
+                parts.append((FIXED if link == planner.FINGERS[0] else 1 << number, kind in ('mesh', 'box'), planes, at + corners @ frame.T))
+        self.low = np.min([corners.min(0) for *_, corners in parts], 0) - 2 * CELL  # With an empty rim, in which all places outside are looked up.
+        self.size = np.ceil((np.max([corners.max(0) for *_, corners in parts], 0) - self.low) / CELL).astype(int) + 2
+        self.sure, self.maybe = np.zeros(self.size, np.uint32), np.zeros(self.size, np.uint32)
+        for bit, exact, planes, corners in parts:
+            first, last = ((corners.min(0) - self.low) / CELL).astype(int) - 1, ((corners.max(0) - self.low) / CELL).astype(int) + 2
+            block = tuple(slice(max(a, 0), b) for a, b in zip(first, last))
+            x, y, z = (self.low[k] + (np.arange(self.size[k])[block[k]] + .5) * CELL for k in range(3))
+            for cells, side in ((self.sure, -1), (self.maybe, 1)):
+                if side < 0 and not exact:
+                    continue
+                room = side * (np.abs(planes[:, :3]).sum(1) * CELL / 2 + 1e-6) - planes[:, 3]  # How far a cell's middle may go along each normal.
+                left = room - x[:, None, None] * planes[:, 0] - y[:, None] * planes[:, 1]
+                up = planes[:, 2]
+                flat, above, below = np.abs(up) < 1e-9, up >= 1e-9, up <= -1e-9
+                high, low = (left[..., above] / up[above]).min(-1, initial=np.inf), (left[..., below] / up[below]).max(-1, initial=-np.inf)
+                inside = (z >= low[..., None]) & (z <= high[..., None]) & (left[..., flat] >= 0).all(-1)[..., None]
+                cells[block] |= inside * np.uint32(bit)
+        self.strides = np.array([self.size[1] * self.size[2], self.size[2], 1])
 
-    def holds(self, sites, turns, points):
-        """For each hand pose whether one of ``points`` lies in a cell."""
-        local = (points[None] - sites[:, None]) @ turns  # Row vectors times a rotation: into the hand's frame.
-        at = np.floor((local - self.low) / CELL).astype(np.int32)
-        inside = ((at >= 0) & (at < self.size)).all(-1)
-        found = np.zeros(len(sites), bool)
-        which, point = np.nonzero(inside)
-        found[which[self.cells[tuple(at[which, point].T)]]] = True
-        return found
+    def places(self, sites, turns, points):
+        """Which cell each point lies in, for each pose of the hand."""
+        at = (points[None] - sites[:, None]) @ turns  # Row vectors times a rotation: into the hand's frame.
+        at = np.clip((at - self.low) / CELL, 0, self.size - 1).astype(np.int64)
+        return at @ self.strides
+
+    def bits(self, cells, places):
+        return np.bitwise_or.reduce(cells.ravel()[places], axis=1, initial=0).astype(np.int64)
 
 
 @lru_cache(maxsize=16)
-def solid(arm):
-    return Solid(arm)
+def fingers_of(arm):
+    return Fingers(arm)
 
 
 class Pile:
@@ -80,21 +92,30 @@ class Pile:
         self.owner = np.repeat(np.r_[np.arange(len(scene.clouds)), np.full(len(scene.wall_points), -1)], [len(c) for c in (*scene.clouds, *scene.wall_points)])
 
     def beside(self, target, reach=NEIGHBOURS):
+        """Points of other pieces, walls and the table near a piece."""
         centre = self.scene.centre(target)
-        return self.points[(self.owner != target) & (np.abs(self.points - centre) < reach).all(1)]
+        return np.vstack([self.points[(self.owner != target) & (np.abs(self.points - centre) < reach).all(1)], planner.table_points(centre)])
 
 
-def jaw_free(arm, options, points, steps=(40, 8, 2)):
-    """For each option whether the fixed jaw may stand there: False only where it surely stands in one of ``points``. A few of them answer most of it, so every 40th is asked first."""
-    hand = solid(arm)
-    sites = np.array([o[1] - o[3][:, 2] * arm.touch for o in options])
-    turns = np.array([o[2] for o in options])
-    free = np.ones(len(options), bool)
-    for step in steps:
+def room(arm, options, own, points, steps=(40, 8, 2)):
+    """For each option whether the fingers may have room: False only where one surely stands in one of ``points`` as the jaws meet the piece, whose points are ``own``. A few points answer most of it, so every 40th is asked first."""
+    others = arm.shover or arm
+    mine, theirs = fingers_of(arm), fingers_of(others)
+    sites, turns = np.array([o[1] for o in options]), np.array([o[2] for o in options])
+    beside = sites - np.array([o[3][:, 2] for o in options]) * others.touch
+    free, hit, at_contact = np.ones(len(options), bool), np.zeros(len(options), np.int64), np.full(len(options), FIXED)
+    for number, step in enumerate(steps):
         some = points[::step]
-        for left in np.array_split(np.flatnonzero(free), int(free.sum() * len(some) / 1e6) + 1):  # Not too much memory at once.
-            if len(left):
-                free[left] = ~hand.holds(sites[left], turns[left], some)
+        for left in np.array_split(np.flatnonzero(free), int(free.sum() * len(some) / 3e5) + 1):  # Not too much memory at once.
+            hit[left] |= theirs.bits(theirs.sure, theirs.places(beside[left], turns[left], some))
+        free &= hit & FIXED == 0
+        if not number and free.any():
+            left = np.flatnonzero(free)
+            places = mine.places(sites[left], turns[left], own)
+            sure, maybe = (np.where(b & FIXED, 1, b) for b in (mine.bits(mine.sure, places), mine.bits(mine.maybe, places)))
+            met, first = sure & -sure, maybe & -maybe  # The jaws meet the piece at one of the angles from ``first`` to ``met``.
+            at_contact[left] = np.where(sure > 0, met | (met - first), FIXED)  # If never surely, ``fit`` has to say.
+        free &= hit & at_contact != at_contact
     return free
 
 
@@ -135,18 +156,13 @@ def in_band(scene, target, band=BAND):
     return band[0] <= math.hypot(x, y) <= band[1] and abs(math.atan2(y, x)) <= planner.AZIMUTH
 
 
-def grasps_of(arm, pile, target, toward=None, fine=True, most=1, patience=PATIENCE):
-    """Up to ``most`` different grasps of a piece, best first, as ``(option, fit's answer)``. ``toward``: a hand pose, site and quaternion, which they shall be near to; without it right over the piece, turned as at home.
-
-    Of each kind of candidates ``patience`` are asked whether they fit; ``math.inf`` for all of them.
-    """
+def grasps_of(arm, pile, target, toward=None, fine=True, most=1):
+    """Up to ``most`` different grasps of a piece, best first, as ``(option, fit's answer)``. ``toward``: a hand pose, site and quaternion, which they shall be near to; without it right over the piece, turned as at home."""
     scene = pile.scene
     toward = np.r_[scene.centre(target), arm.site(arm.home)[3:]] if toward is None else toward
-    fingers, obstacles, points, found = arm.shover or arm, None, pile.beside(target), []
+    obstacles, points, found = None, pile.beside(target), []
     for seed, options in candidates(arm, scene, target, toward, fine):
-        for number, i in enumerate(np.flatnonzero(jaw_free(fingers, options, points)) if options else ()):
-            if number >= patience:
-                break
+        for i in np.flatnonzero(room(arm, options, scene.clouds[target], points)) if options else ():
             if any(like(options[i], option) for option, _ in found):
                 continue
             obstacles = obstacles or grasping.Obstacles(scene, target)
@@ -158,11 +174,11 @@ def grasps_of(arm, pile, target, toward=None, fine=True, most=1, patience=PATIEN
     return found
 
 
-def graspable(arm, scene, targets=None, fine=True, most=1, under=3, patience=PATIENCE):
+def graspable(arm, scene, targets=None, fine=True, most=1, under=3):
     """``{piece: [(option, fit's answer), ...]}`` for every piece in the band, with at most ``under`` others partly above it, that has a grasp."""
     pile = Pile(scene)
     targets = [i for i in (range(len(scene.clouds)) if targets is None else targets) if in_band(scene, i) and planner.covered(scene, i) <= under]
-    return {i: found for i in targets if (found := grasps_of(arm, pile, i, None, fine, most, patience))}
+    return {i: found for i in targets if (found := grasps_of(arm, pile, i, None, fine, most))}
 
 
 def robot_places(arm, parts, poses, walls, rng, count=4, tries=40):
