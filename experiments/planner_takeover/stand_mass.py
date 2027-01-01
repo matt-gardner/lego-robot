@@ -220,7 +220,7 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng, lean, turn, least):
             if abs(slope) < .3:  # The jaws lie across the arm's plane: this arm cannot lean so.
                 break
             pitch += off / slope
-            if abs(pitch) > .5:
+            if abs(pitch - min(0., grasp['pitch'])) > .5:  # From the grasp's own: far from the robot all lean outward.
                 return None
         sight = grasp['site'] - arm.site(q, 'wrist_cam')[:3]
         at = arm.ik(grasp['site'] - short * sight / np.linalg.norm(sight), heading, q, pitch)
@@ -311,7 +311,7 @@ def one_pile(job):
         middle = int(np.linalg.norm(middles - np.median(middles, 0), axis=1).argmin())  # The piece at the middle of the pile.
         first_turn = float(np.random.default_rng(zlib.crc32(name.encode())).uniform(-math.pi, math.pi))  # The same for every place of this pile.
         for number in range(0 if given is not None else 60):  # As recordings place a pile: some piece within reach, turned until the robot's base is free.
-            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH) if not args.farthest or rng.random() < .5 else rng.uniform(planner.REACH[1], args.farthest)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
+            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(args.nearest, args.farthest) if args.nearest else rng.uniform(*planner.REACH) if not args.farthest or rng.random() < .5 else rng.uniform(planner.REACH[1], args.farthest)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
             whole_in_reach = args.place is not None and number < 40
             if whole_in_reach:
                 placement.update(target_azimuth_rad=float(rng.uniform(-.7, .7)), target_radius_m=float(rng.uniform(.19, .27)), pile_turn_rad=float(math.remainder(first_turn + args.place * GOLDEN + rng.uniform(-.2, .2), math.tau)))
@@ -349,6 +349,8 @@ def one_pile(job):
             if args.longest and not args.longest[0] <= 1e3 * np.ptp(planner.surface_points(scene.parts[target]), axis=0).max() <= args.longest[1]:
                 continue
             if target in used or not (in_reach(scene.centre(target)) or args.farthest and planner.REACH[0] <= np.hypot(*scene.centre(target)[:2]) <= args.farthest and abs(math.atan2(scene.centre(target)[1], scene.centre(target)[0])) <= planner.AZIMUTH) or planner.covered(scene, target) > args.under:
+                continue
+            if args.nearest and np.hypot(*scene.centre(target)[:2]) < args.nearest:
                 continue
             plain = not args.sight or bool(rng.random() < args.plain)  # Whether a piece that shows no ruler will do.
             if not plain and not rulers.has_ruler(scene.parts[target]):
@@ -475,6 +477,7 @@ def main():
     parser.add_argument('--least-of-a-set', type=int, default=4, help='answers below which a set is given up')
     parser.add_argument('--longest', type=float, nargs=2, help='only pieces whose longest side is between these, in mm')
     parser.add_argument('--farthest', type=float, help='metres from the robot up to which pieces are told, instead of the .26 of recordings; every second pile then lies farther out as a whole')
+    parser.add_argument('--nearest', type=float, help='with --farthest: metres from the robot from which pieces are told; every pile then has a piece at that distance')
     parser.add_argument('--under', type=int, default=0, help='pieces with so many others partly above them are tried too')
     parser.add_argument('--place', type=int, help='number of the robot\'s place round each pile: its middle 19 to 27 cm away, turned by 137.5 degrees from one to the next; with --used every place only takes the pieces that are still without an answer')
     parser.add_argument('--options', type=int, default=OPTIONS, help='grasps looked at for a piece')
