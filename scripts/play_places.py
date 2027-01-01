@@ -390,7 +390,7 @@ def far_places(args, arm, name, rows):
     """Whole places from rest as they are asked for on the play page: an open table, the robot anywhere round the pile, the goal far out (two of three) or the piece."""
     pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 17, zlib.crc32(name.encode())]), Slot()
     for placed in range(args.placements):
-        far_goal = (placed + zlib.crc32(name.encode())) % 3 == 0  # Two of three have the piece far out: those are rarer among the tasks.
+        far_goal = True  # Far pieces come from a list (branch of --list).
         for _ in range(PLACE_TURNS):
             aim = int(rng.integers(len(pile.poses)))
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*(planner.REACH if far_goal else FAR_PIECE))), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
