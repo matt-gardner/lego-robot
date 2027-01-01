@@ -164,8 +164,16 @@ def stands(arm, obstacles, q):
     return q is not None and side.free(arm, obstacles, q) and not arm.jams(q)
 
 
-def sight_set(arm, scene, target, obstacles, options, seed, rng, turned, least):
-    """The first ``line_of_sight`` with the hand that stands right and at least ``least`` hands in all, over the grasps among ``options`` at which a hand can stand, and for each the policy's leans in a drawn order. Or why there is none. Mostly the first grasp and lean will do, so others are looked for only when they are needed."""
+def lean_of(arm, q):
+    """Radians that the fingers lean toward the camera at joints ``q``."""
+    down = planner.rotation(arm.site(q)[3:]).T @ [0., 0., -1.]
+    return math.atan2(down[1], -down[2])
+
+
+def sight_set(arm, scene, target, obstacles, options, seed, rng, turned, least, outward=False):
+    """The first ``line_of_sight`` with the hand that stands right and at least ``least`` hands in all, over the grasps among ``options`` at which a hand can stand, and for each the policy's leans in a drawn order. Or why there is none. Mostly the first grasp and lean will do, so others are looked for only when they are needed.
+
+    ``outward``: the leans count from the grasp's own, for pieces far from the robot, where the arm can only lean outward (26 instead of 13 of 49 such grasps then have a line)."""
     if not LEANS:
         LEANS.extend(json.loads(LEANS_OF_PLAYS.read_text()))
     turn, grasps, why = math.radians(rng.choice([-1., 1.]) * rng.uniform(*TURNED)) if rng.random() < turned else 0., [], 'no grasp fits'
@@ -180,8 +188,8 @@ def sight_set(arm, scene, target, obstacles, options, seed, rng, turned, least):
         if any(same_grasp(arm, grasp, other) for other in grasps):
             continue
         grasps.append(grasp)
-        why = 'no line of sight with enough free hands'
-        for lean in leans:
+        why, own = 'no line of sight with enough free hands', lean_of(arm, np.r_[grasp['at'], 0.]) if outward else 0.
+        for lean in leans + own:
             if (line := line_of_sight(arm, scene, target, obstacles, grasp, rng, float(lean), turn, least)) is not None:
                 return line
         if len(grasps) == GRASPS:
@@ -358,7 +366,7 @@ def one_pile(job):
             obstacles = grasping.Obstacles(scene, target)
             seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
             if args.sight:
-                line = sight_set(arm, scene, target, obstacles, options[:args.options], seed, rng, args.turned, args.least_of_a_set)
+                line = sight_set(arm, scene, target, obstacles, options[:args.options], seed, rng, args.turned, args.least_of_a_set, bool(args.nearest))
                 grasp = None if line == 'no grasp fits' else line
             else:
                 grasp = next((found for option in options[:args.options] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)

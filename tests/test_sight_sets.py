@@ -11,7 +11,7 @@ import side_scenes as side
 import stand_mass
 
 
-def sought(monkeypatch, options, lines, stands=lambda at: True):
+def sought(monkeypatch, options, lines, stands=lambda at: True, outward=False):
     """What ``sight_set`` returns, and the (grasp, lean number) asked. ``options``: numbers of the grasps, None where the hand does not fit. ``lines``: which of those asked are lines."""
     asked, leans = [], list(range(20))
     monkeypatch.setattr(stand_mass, 'LEANS', leans)
@@ -24,7 +24,7 @@ def sought(monkeypatch, options, lines, stands=lambda at: True):
         return 'line' if (grasp['at'][0], len([a for a in asked if a[0] == grasp['at'][0]])) in lines else None
     monkeypatch.setattr(stand_mass, 'line_of_sight', line)
     drawn = SimpleNamespace(permutation=np.array, random=lambda: 1.)
-    return stand_mass.sight_set(None, None, 0, None, options, None, drawn, 0., 3), asked
+    return stand_mass.sight_set(None, None, 0, None, options, None, drawn, 0., 3, outward), asked
 
 
 def test_the_first_grasp_and_lean_are_enough_if_they_do(monkeypatch):
@@ -34,6 +34,12 @@ def test_the_first_grasp_and_lean_are_enough_if_they_do(monkeypatch):
 def test_all_leans_of_a_grasp_come_before_the_next_and_none_twice(monkeypatch):
     found, asked = sought(monkeypatch, [1, 1, 2], {(2, 1)})
     assert found == 'line' and asked == [(1, lean) for lean in range(stand_mass.LEANS_TRIED)] + [(2, 0)]
+
+
+def test_leans_count_from_the_grasps_own_far_away(monkeypatch):
+    monkeypatch.setattr(stand_mass, 'lean_of', lambda arm, q: np.radians(-20))
+    _, asked = sought(monkeypatch, [1], set(), outward=True)
+    assert asked == [(1, lean - 20) for lean in range(stand_mass.LEANS_TRIED)]
 
 
 def test_hands_are_drawn_in_order_and_all_if_few():
