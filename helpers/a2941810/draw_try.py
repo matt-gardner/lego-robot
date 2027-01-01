@@ -16,7 +16,8 @@ def main():
     f = F.Fresh.__new__(F.Fresh)
     f.about, f.drawn, f.last, f.line_drawn = state['about'], Counter(state['drawn']), dict(state['last']), Counter(state['line_drawn'])
     f.keys, f.lock, f.rng = {rid: ('x', [f'{rid}:{i}' for i in range(20)]) for rid in f.about}, threading.Lock(), np.random.default_rng(0)
-    f.most, f.quick, f.gap, f.every, f.lines = 24, 2, 8, 100, 12
+    n = lambda key, usual: int(os.environ.get(key, usual))
+    f.most, f.quick, f.gap, f.every, f.lines, f.far, f.ends = n('FRESH_MOST', 24), 2, 8, 100, n('FRESH_LINES', 12), n('FRESH_FAR', 0), n('FRESH_ENDS', 0)
     f.retries, f.held = [int(x) for x in os.environ.get('FRESH_RETRY', '0,0').split(',')], set(json.loads((F.W / 'held-sets.json').read_text())['piles'])
     f.sft = S(mix=S(tally=Counter()))
     f.withdraw()

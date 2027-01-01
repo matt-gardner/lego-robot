@@ -46,3 +46,4 @@ export UNTAUGHT="$UNTAUGHT:$W/untaught-test-piles.txt"  # Dec 31 21:3xZ: pile_03
 export FRESH_RETRY=2,2  # Coordinator, Jan 1 08:20Z: windows a step just after an empty closing: too high, at the right height but beside or turned (loop_fresh.py, retry_kinds.py).
 export LOOP_TASKS=place=15,far=15,piece=15  # Coordinator, Jan 1 08:30Z: a third ordinary, a third with the PIECE at 28-36 cm, a third with only the GOAL far; what is missing is filled with ordinary ones.
 export SAVE_EVERY=7200  # Jan 1 08:30Z: the hourly save with its two panels took 4.5 minutes of every hour without lessons; its weights are deleted anyway. state.pt stays at every 40 steps.
+[ "${HEAVY:-0}" != 1 ] || export CORRECTED=72 FRESH_MOST=48 FRESH_LINES=14 FRESH_RETRY=4,4 FRESH_FAR=8 FRESH_ENDS=8  # LESSON-HEAVY (262ce8a1, Jan 1 11:36Z): 48 windows of new answers a step beside the 24 older corrections, which carry the guards. Set HEAVY=1 before loop_c.sh.

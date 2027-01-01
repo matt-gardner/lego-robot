@@ -14,4 +14,6 @@ export LOOP_TASKS=${LOOP_TASKS:-place=23,far=11,grasp=7,push=4}  # A third of th
 export OPEN_TABLE_PLAY=1  # The plays see an open table, as on Matt's page and in the standard test (round 1 on Dec 31 still showed walls).
 export STEADY=${STEADY:-1} STEADY_SLOTS=${STEADY_SLOTS:-24} STEADY_RENDERERS=${STEADY_RENDERERS:-1} SAVE_STEPS=40 ROUND_PLAYS=45  # Dec 31 22:3xZ (Matt): plays beside the lessons, without rounds (loop_steady.py). STEADY=0: rounds as before.
 LEGO_ROOT="$LEGO_ROOT" LEGO_PLANNER="$LEGO_PLANNER" "$PY" bar_test_piles.py || { say "the test piles could not be barred"; exit 1; }  # Every third pile Matt plays is a test.
+# Jan 1 11:36Z (262ce8a1): LESSON-HEAVY. 48 windows of new answers a step beside the 24 older corrections, which carry the guards (pairs, act now, elsewhere, pushes); their number an hour is the lever, not many looks at few.
+export HEAVY=${HEAVY:-0}  # The numbers: last line of rl-options.sh, which is read anew at every beginning.
 exec bash loop_run.sh "$1" "$2" "$3"

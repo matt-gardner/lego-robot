@@ -53,6 +53,7 @@ class Fresh:
         self.most, self.quick, self.gap, self.every = number('FRESH_MOST', 24), number('FRESH_QUICK', 5), number('FRESH_GAP', 8), number('FRESH_EVERY', 100)
         self.lines, self.line_drawn = number('FRESH_LINES', 0), Counter(state.get('line_drawn', {}))  # At least so many windows a step from whole distance sets (coordinator, Jan 1 04:20Z): one direction, several distances, all in the same step.
         self.retries = [int(x) for x in os.environ.get('FRESH_RETRY', '0,0').split(',')]  # So many windows a step just after an empty closing: too high, at the right height.
+        self.far, self.ends = number('FRESH_FAR', 0), number('FRESH_ENDS', 0)  # So many windows a step of far pieces, and of places at the end of the way (262ce8a1, Jan 1 11:36Z).
         held = W / 'held-sets.json'  # Piles whose answers are never drawn: the distance is measured on their sets.
         self.held = set(json.loads(held.read_text())['piles']) if held.exists() else set()
         self.rng, self.over, self.error = np.random.default_rng([len(self.names), 83]), threading.Event(), None
@@ -137,11 +138,41 @@ class Fresh:
             self.kinds, self.kinds_of = {key: value for key, value in json.loads(file.read_text()).items() if value} if stamp else {}, stamp
         return self.kinds
 
+    def reach(self):
+        """``{trajectory: [mm from the robot to the piece, to the goal]}`` of lesson_reach.py, read anew when it was written anew."""
+        file = W / 'lesson-reach.json'
+        stamp = file.stat().st_mtime if file.exists() else None
+        if stamp != getattr(self, 'reach_of', 0):
+            self.reaches, self.reach_of = {key: value for key, value in json.loads(file.read_text()).items() if value} if stamp else {}, stamp
+        return self.reaches
+
+    def first(self, own):
+        """How many turns a distance set is ahead: 2 with a far piece, 1 if it reaches beyond 95 mm (only with FRESH_FAR)."""
+        if not self.far:
+            return 0
+        away = max((self.reach().get(self.about[rid]['trajectory']) or [0])[0] for rid in own)
+        return (2 if away > 280 else 0) + (max(self.about[rid].get('depth_mm') or 0 for rid in own) >= 95)
+
+    def portion(self, own, count, found, name, moments=6):
+        """``count`` of these lessons, the least drawn first, each at most every 40 steps; mostly near their beginning."""
+        own = [rid for rid in own if rid not in self.chosen and self.step - self.last.get(rid, -10 ** 9) >= 40]
+        own = [own[i] for i in self.rng.permutation(len(own))]
+        own.sort(key=lambda rid: (self.drawn[rid], self.last.get(rid, -1)))
+        for rid in own[:count]:
+            of, keys = self.keys[rid]
+            self.chosen.add(rid)
+            self.drawn[rid] += 1
+            self.last[rid] = self.step
+            self.about[rid].setdefault('first_drawn_at', int(time.time()))
+            keys = keys[:moments] if self.rng.random() < .6 else keys
+            found.append((of, keys[int(self.rng.integers(len(keys)))]))
+        self.sft.mix.tally[name] += min(len(own), count)
+
     def choose(self):
         """``[(set, window)]``: the new ones first, the least drawn and newest of them; the others now and then."""
         with self.lock:
             able = [rid for rid in self.keys if rid not in self.gone]
-        found, self.sets_of = [], []
+        found, self.sets_of, self.chosen = [], [], set()
         if self.lines:
             of = {}
             for rid in able:
@@ -154,7 +185,7 @@ class Fresh:
                 one, two = row['lines']
                 if one in waits and two in waits:
                     partner[one], partner[two] = two, one
-            for line in sorted(self.rng.permutation(sorted(waits)), key=lambda line: self.line_drawn[line]):
+            for line in sorted(self.rng.permutation(sorted(waits)), key=lambda line: self.line_drawn[line] - self.first(of[line])):
                 for own in (str(line), partner.get(str(line))):
                     if own and own not in order:
                         order.append(own)
@@ -187,7 +218,16 @@ class Fresh:
                 self.about[rid].setdefault('first_drawn_at', int(time.time()))
                 found.append((name, keys[int(self.rng.integers(min(3, len(keys))))]))  # The state itself: the jaws are still shut there.
                 self.sft.mix.tally[f'after an empty closing, {kind}' + (', far' if rid in far else '')] += 1
+        if self.far:
+            reach = lambda rid, i: (self.reach().get(self.about[rid]['trajectory']) or [0, 0])[i] or 0
+            self.portion([rid for rid in able if reach(rid, 0) > 280], self.far, found, 'far pieces, single')
+        if self.ends:
+            end = [rid for rid in able if self.about[rid]['command'] == 'place' and (self.about[rid].get('kind') or '').split(',')[0].split(': ')[0] in ('held', 'let go beside', 'opens beside', 'lowers beside')]
+            pairs = [rid for rid in end if 'moves over it, then opens' in self.about[rid]['kind'] or self.about[rid]['kind'] == 'held: at its goal, opens']  # 05e6eddd's: low beside or over its goal.
+            self.portion(pairs, self.ends // 2, found, 'places at the end, beside or over the goal')
+            self.portion(end, self.ends - self.ends // 2, found, 'places at the end, others')
         most = self.most - len(found)
+        able = [rid for rid in able if rid not in self.chosen]
         new = [rid for rid in able if self.drawn[rid] < self.quick and self.step - self.last.get(rid, -10 ** 9) >= self.gap]
         new.sort(key=lambda rid: (self.about[rid].get('source') == 'mass', self.drawn[rid], -self.about[rid]['taken_at']))  # Its own failures before made states: of those there are many more.
         old = [rid for rid in able if self.drawn[rid] >= self.quick and self.step - self.last.get(rid, 0) >= self.every]
