@@ -42,6 +42,8 @@ NEAR, OVER = .030, .035  # The hand point from the piece's origin, as standing h
 DRAWS, OPTIONS, STAYS, ONE_TRY_S = 12, 80, .002, 60.
 GOLDEN = 2.39996  # Radians, 137.5 degrees: between the places of the robot round one pile, so that any number of them is spread evenly.
 LITTLE, NOT_OFF = ((.005, .015), (.005, .020), (10., 35.)), (.003, .003, 4.)  # Near misses, which the policy takes for right and closes at (126 plays of 31 Dec): metres beside, metres too high, degrees turned, one to three of them at once; the others stay below the second values.
+COMES_DOWN, TAKES_UP_S, WAYS = (.010, .040), .3, []  # Metres over the grasp of a hand that is still coming down; seconds in which it takes up the play's motion.
+WAYS_DOWN = Path('/mnt/data/lego-planner-takeover/work/ways-down.npz')
 SHUT = .22  # Share of the others whose jaws are shut, 4 to 20 mm beside, as right after closing on nothing.
 SWITCH = .005, 15., .003, 60.  # Another grasp this many metres farther at most counts as as near; degrees of turn between them; metres to go, and degrees between the two ways, from which they are different motions.
 FLOW = 'arrived'  # How the way goes over into closing and lifting: one of ``flowing.KINDS``. Set by --flow in every process.
@@ -62,6 +64,42 @@ class Standing(PolicyTrial):
         self.begin(30.)
 
 
+class Coming(Standing):
+    """An episode that begins with the arm coming down to ``q`` as the policy did in a play: that play's last second of orders, moved over to ``q`` joint by joint and carried out in the engine, so that joints, speeds and orders before the decision belong together.
+
+    The arm begins at rest where the second begins and takes up the play's motion within ``TAKES_UP_S``."""
+
+    def __init__(self, arm, scene, target, q, way):
+        joints, orders = (np.c_[part[:, :5], np.zeros(len(part))] for part in way)  # The jaws stay as they are.
+        self.own_build, self.command, self.goal = True, 'grasp', None
+        self.start(Demonstration(elsewhere.posed(arm, q + joints[0]), scene, 'grasp', target, {}, saved=True), np.asarray(arm.world.arm_limits(), float))
+        self.demo.arm = arm
+        recorder, rest = self.demo.recorder, q + joints[0]
+        for _ in range(round(SETTLE_S / DT)):
+            self._tick(recorder.request)
+        begins = np.array(recorder.request, float) - rest
+        for tick, order in enumerate(orders):
+            share = min(1., (tick + 1) * DT / TAKES_UP_S)
+            share *= share * (3 - 2 * share)
+            self._tick(q + share * order + (1 - share) * (joints[0] + begins))
+        while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+            self._tick(q + orders[-1])
+        self.begin(30.)
+
+
+def coming_down(arm, obstacles, q, rng):
+    """One of the policy's ways down whose whole second is free when it ends at ``q``, as ``(joints, orders)`` from there, or None."""
+    if not WAYS:
+        with np.load(WAYS_DOWN) as file:
+            fit = (file['info'][:, 2] < -20) & (file['info'][:, 2] > -150) & (np.hypot(file['info'][:, 0], file['info'][:, 1]) < 80)
+            WAYS.extend(zip(file['joints'][fit].astype(float), file['orders'][fit].astype(float)))
+    for i in rng.permutation(len(WAYS))[:12]:
+        joints, orders = WAYS[i]
+        if all(side.free(arm, obstacles, q + np.r_[row[:5], 0.]) for row in joints[::50]):
+            return joints, orders
+    return None
+
+
 def one_try(arm, slot, moment, hand, make):
     """In place of ``turn_data.grasp``: the nearest grasp once, or nothing."""
     demo_recorder.ATTEMPT_LIMIT, done = ONE_TRY_S, []
@@ -74,7 +112,7 @@ def one_try(arm, slot, moment, hand, make):
 LIKE = {'too high': ((0., .010), (.012, .040)), 'far beside': ((.020, .065), (0., .020))}  # Metres beside and over the grasp of hands like those in Matt's plays that closed on nothing (31 Dec: 0 to 9 mm beside and 18 to 27 over it, 14 to 63 beside and 4 to 16 over it).
 
 
-def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, like=None, little=False):
+def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, like=None, little=False, coming=False):
     """``(joints, what was drawn)`` of a hand near ``grasp`` that is free and near the piece, or None."""
     origin = scene.poses[target][:3]
     near, over = (NEAR, OVER) if like is None else (NEAR + LIKE[like][0][1], OVER + LIKE[like][1][1])
@@ -87,6 +125,8 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, 
             off = rng.permutation(3)[:rng.integers(1, 4)]
             size, high, turn = (rng.uniform(*LITTLE[k]) if k in off else rng.uniform(0., NOT_OFF[k]) for k in range(3))
             turn *= rng.choice([-1., 1.])
+            if coming:
+                high = rng.uniform(*COMES_DOWN)
         if shut:  # As right after closing on nothing.
             size, jaw = rng.uniform(.004, .020), float(rng.uniform(planner.CLOSED, planner.CLOSED + .08))
         if like is not None:
@@ -99,7 +139,7 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, 
         if not limits[4, 0] + .05 < q[4] < limits[4, 1] - .05:
             continue
         hand = arm.site(q)[:3]
-        if np.linalg.norm(hand[:2] - origin[:2]) > near or hand[2] - origin[2] > over or not side.free(arm, obstacles, q) or arm.jams(q):
+        if np.linalg.norm(hand[:2] - origin[:2]) > near or hand[2] - origin[2] > over + (COMES_DOWN[1] - LITTLE[1][1] if coming else 0.) or not side.free(arm, obstacles, q) or arm.jams(q):
             continue
         return q, dict(beside_mm=round(size * 1e3, 1), high_mm=round(high * 1e3, 1), turn_deg=round(turn, 1), jaw=round(jaw, 3))
     return None
@@ -197,10 +237,14 @@ def one_pile(job):
                 like = str(rng.choice(args.like)) if args.like else None
                 right = right and like is None
                 little = bool(not right and like is None and rng.random() < args.little)
+                coming = bool(little and rng.random() < args.coming)
                 shut = bool(not right and not little and rng.random() < (SHUT if like is None else .5))
-                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut, like, little)
+                found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut, like, little, coming)
+                way = coming_down(arm, obstacles, found[0], rng) if coming and found else None
+                if coming and way is None:
+                    found = None
                 since = spent('draw', since)
-                about = dict(piece=target, place=(f'closed {like}' if shut else f'stands {like}') if like else 'stands right' if right else 'after an empty closing' if shut else 'off by little' if little else 'stands off')
+                about = dict(piece=target, place=(f'closed {like}' if shut else f'stands {like}') if like else 'stands right' if right else 'after an empty closing' if shut else 'on the way down' if coming else 'off by little' if little else 'stands off')
                 if found is None:
                     rows.append(dict(about, result='no free hand'))
                     continue
@@ -210,7 +254,7 @@ def one_pile(job):
                 if pixels < turning.SEEN or share < turning.INSIDE:
                     rows.append(dict(about, wanted=wanted, result='piece not in view'))
                     continue
-                trial = Standing(arm, scene, target, q)
+                trial = Coming(arm, scene, target, q, way) if coming else Standing(arm, scene, target, q)
                 since = spent('stand', since)
                 poses, start = np.asarray(trial.demo.world.poses(), float), np.asarray(trial.demo.recorder.q[-1], float)
                 if np.linalg.norm(poses[:, :3] - scene.poses[:, :3], axis=1).max() > STAYS:
@@ -259,6 +303,7 @@ def main():
     parser.add_argument('--fewest', type=int, default=2, help='pieces a pile must have')
     parser.add_argument('--right', type=float, default=RIGHT, help='share of the hands that stand right and only have to close')
     parser.add_argument('--little', type=float, default=0., help='share of the hands that do not stand right which are near misses: a little too high, beside or turned, jaws open')
+    parser.add_argument('--coming', type=float, default=0., help='share of the near misses whose hand is still coming down, as in the plays')
     parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
     parser.add_argument('--farthest', type=float, help='metres from the robot up to which pieces are told, instead of the .26 of recordings; every second pile then lies farther out as a whole')
     parser.add_argument('--under', type=int, default=0, help='pieces with so many others partly above them are tried too')
