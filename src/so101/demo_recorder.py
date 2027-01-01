@@ -59,6 +59,7 @@ DT, FPS = .002, 30
 NEAR_TABLE = .004  # Metres over the table from which a piece coming down is asked for contact with it: listing all contacts of a large pile takes 10 ms a tick.
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 LIES = .9  # A piece lies where the table and pieces that were not lifted carry at least this share of its weight.
+GOAL_MM = 10  # How far from its goal a placed piece may lie.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
 PUSH_STROKES = 6
 PUSH_DONE = .006  # Metres from the goal at which a push ends; up to 8 mm count as success.
@@ -582,7 +583,7 @@ class Demonstration:
         height = float((self.points()[:, 2].min() - TABLE_Z) * 1e3)
         moved, support = float(np.linalg.norm(self.pose[:3] - first[:3]) * 1e3), float(sum(recorder.support))
         along = self.carried_along()
-        good = error <= 10 and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0 and along <= planner.CARRIED_ALONG * 1e3
+        good = error <= GOAL_MM and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0 and along <= planner.CARRIED_ALONG * 1e3
         if self.area:
             error = self.area_error() * 1e3
             good = error <= self.area[2] * 1e3 and moved <= .5 and not recorder.touching and along <= planner.CARRIED_ALONG * 1e3

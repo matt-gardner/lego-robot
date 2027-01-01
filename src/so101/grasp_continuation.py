@@ -136,6 +136,30 @@ def smooth_way(points, speed, seconds):
     return np.vstack(way)
 
 
+def follow(points, speed, seconds):
+    """Joint targets, one a control tick, along the line through ``points`` from ``speed`` to rest.
+
+    The part of ``speed`` that leads along the line carries the motion on; the rest dies out within the first moments.
+    """
+    points, speed = np.asarray(points, float), np.asarray(speed, float)
+    points = points[np.r_[True, np.abs(np.diff(points, axis=0)).max(1) > 1e-9]]
+    length = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    along, tangent = 0., np.zeros(6)
+    if length[-1] > 1e-6:
+        near = min(length[-1], .02)
+        tangent = np.array([np.interp(near, length, column) for column in points.T]) - points[0]
+        tangent /= np.linalg.norm(tangent)
+        along = max(0., float(speed @ tangent))
+        if along:
+            seconds = min(seconds, 2.2 * length[-1] / along)  # Longer, it would overshoot and come back.
+    seconds = max(seconds, .1)
+    s = np.clip(smooth_way([[0.], [length[-1]]], [along], [seconds])[:, 0], 0., length[-1])
+    way = np.stack([np.interp(s, length, column) for column in points.T], 1)
+    fade = min(.4, seconds)
+    u = np.minimum(1., np.arange(1, len(way) + 1) * DT / fade)
+    return way + np.outer(fade * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), speed - along * tangent)
+
+
 def facing(arm, centre, seed):
     """``seed`` with the base turned toward a piece, also one too far out for an upright hand. The leans of a grasp are in the plane of the arm, so the base must be right."""
     seed = np.r_[np.asarray(seed, float)[:5], 0.]
@@ -855,7 +879,8 @@ class Continuation:
         demo, end = self.demo, np.r_[joints, CLOSED]
         demo.phase('lift')
         if rows:
-            self.recorder.move([np.r_[row, CLOSED] for row in rows], LIFT_S)
+            if self.recorder.move([np.r_[row, CLOSED] for row in rows], LIFT_S, stop=self.laden):
+                self.free_it()
         elif speed is None:
             self.recorder.move([end], LIFT_S)
         elif np.abs(end - self.recorder.request).max() > .01:
@@ -865,6 +890,13 @@ class Continuation:
             self.rise_free()
         if demo.pose[2] - demo.start[2] < .01:
             raise demo_recorder.Failed('piece was not picked up')
+
+    def laden(self):
+        """Whether the lift is to stop here for ``free_it``, as others ride on the piece. Only a place minds them."""
+        return False
+
+    def free_it(self):
+        """Tip off what rides on the piece and go to where the lift would have ended."""
 
     def rise_free(self):
         """Go on straight up until the jaws alone carry the piece. Of a long one that is held at one end the other end still lies on the pile when the hand is as high as a small piece needs."""
@@ -876,7 +908,9 @@ class Continuation:
             rows = straight_rise(self.arm, recorder.request, FREE_STEP)
             if not rows:
                 return
-            recorder.move([np.r_[row, CLOSED] for row in rows], FREE_STEP_S)
+            self.onward = np.r_[rows[-1], CLOSED]
+            if recorder.move([np.r_[row, CLOSED] for row in rows], FREE_STEP_S, stop=self.laden):
+                self.free_it()
             recorder.hold(.1)
 
     def carry_on(self):
