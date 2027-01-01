@@ -22,7 +22,13 @@ Engines: rc6 (`f6164ab7…`) plays and answers now; the wheels are in `B/results
 
 Both stop by themselves at the hour given and must then be started again. `bash /tmp/audit/stop_all.sh` ends everything; the file `L/STOP` ends the worker. The worker takes plays up where its log `O/loop-held-work/log.jsonl` ends, newest first, and skips those older than 45 minutes. It may run with nothing to do.
 
-**Do not start the worker from main** until 262ce8a1 says so: on 1 January 7 of 21 corrections came out differently there (fa28182d, `helper/together-2`).
+**Main or own checkouts** (fa28182d, 1 January, main 400a0719; details and the scripts to repeat the comparison: `docs/HANDOVER_START_FROM_MAIN.md`, branch `helper/start-from-main`):
+
+1. The worker that runs until 22:00 UTC and the last made batch (`wayin-6`, `wrong-5`) come from the checkouts in `checkouts.list`. No new lesson run starts on 1 January.
+2. Every later run starts from main, 400a0719 or later. `checkouts.list`, `set_up_tools.sh` and the paths in `loop_worker.py` and the `*.sh` here still name the old checkouts: change them first.
+3. Before the first corrections of pushes, and before the second try (`lego-goalturn`) is used from main, repeat a few stored ones from main and compare them with f8a2cc8b. Compared so far: 65 corrections of places after the lift, all with exactly the same joint orders. Not compared: pushes, the second try, `held_states.py`, `play_places.py`.
+
+A new script must switch off the settings of the other loop itself (`near_twins`, `faces`), as the present ones do in main; that was why 7 of 21 corrections first came out differently.
 
 The format between player, the two workers and trainer is `L/FORMAT.txt`; that file counts, no other text. 21f1f7ff answers what goes wrong before the lift, this worker what goes wrong after it. GRPO hands over tasks whose tries all failed as plays `u*` (`from_rl`, round -2); they are answered too, but never counted with the loop's plays.
 
@@ -46,7 +52,7 @@ The format between player, the two workers and trainer is `L/FORMAT.txt`; that f
 
 ## The success check
 
-The rule in use on the RL server since 1 January (Matt's yes): a lift counts from the height where the piece last lay with no finger on it. `helper/rc6-lift-from-rest` fdbec20e is the server's code plus this rule; `helper/lift-from-rest` beb6f53f is the same for main, not merged. Counts before and after it are not one series. The loop worker's checkout still has the old rule, which is the stricter one for pieces that fell.
+The rule in use on the RL server since 1 January (Matt's yes): a lift counts from the height where the piece last lay with no finger on it. `helper/rc6-lift-from-rest` fdbec20e is the server's code plus this rule; main has the same since 400a0719. Counts before and after it are not one series. The loop worker's present checkout (`lego-loop8`) still has the old rule, which is the stricter one for pieces that fell.
 
 ## Make and publish lessons
 
