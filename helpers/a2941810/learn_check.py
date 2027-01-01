@@ -69,8 +69,9 @@ def prepare():
 
 def states():
     """Both groups, with the planner's own closing of each answer."""
-    from so101.trajectory_data import load_trajectory
+    from so101.trajectory_data import decode_actions, decode_joints, load_trajectory
     from wrist_side import pose
+    NORM = json.loads((F / 'weights-880-mean/metadata.json').read_text())['normalization']
     found = [dict(r, group='taught') for r in pickle.loads(FILE.read_bytes())]
     first = {}
     for f in ('held-sets-1.pkl', 'held-sets-2.pkl'):
@@ -82,8 +83,12 @@ def states():
         folder = next(x for x in (b.P / 'loop/answered/trajectories' / r['name'], b.P / 'work/sight-sets/EVALUATION-ONLY-distance-sets/trajectories' / r['name']) if (x / 'trajectory.json').exists())
         t, a = load_trajectory(folder), lines[r['name']]
         q = np.asarray(t['joint_positions_rad'], float)
-        k = min(a['frames']['closes'], len(q) - 1)
-        yield dict(name=r['name'], set=r['set'], group=r['group'], frame=r['frame'], sample=r['sample'], limits=np.asarray(t.joint_limits), hand=np.asarray(b.p.hand(q[k]), float), now=np.asarray(b.p.hand(q[r['frame']]), float), pose=pose(q[k]), row=k - r['frame'])
+        # CORRECTED Jan 1 11:25Z: the measure was the hand's MEASURED place in the frame 'closes'; a plan consists of ORDERS, which run ahead of the hand, and its closing is found about 8 rows later.
+        # So the planner's own answer was RIGHT in only 37%. Now the planner's answer is read exactly as the model's is: from the actions of the lesson.
+        h = (np.asarray(r['sample']['history_action'])[-1] * np.asarray(NORM['action_std']) + np.asarray(NORM['action_mean'])).astype(np.float32)
+        plan = decode_joints(decode_actions(np.asarray(r['sample']['actions'], np.float32), h, NORM), np.asarray(t.joint_limits))
+        k = min(int(b.closes(plan)), 49)
+        yield dict(name=r['name'], set=r['set'], group=r['group'], frame=r['frame'], sample=r['sample'], limits=np.asarray(t.joint_limits), hand=np.asarray(b.p.hand(plan[k]), float), now=np.asarray(b.p.hand(q[r['frame']]), float), pose=pose(plan[k]), row=int(b.closes(plan)))
 
 
 def ask(step):
@@ -93,7 +98,7 @@ def ask(step):
     from so101.trajectory_data import decode_actions, decode_joints
     from wrist_side import beside, pose
     torch.mps.set_per_process_memory_fraction(5e9 / torch.mps.recommended_max_memory())
-    rows, loaded = list(states()), load_entity_checkpoint(F / f'weights-{step}-mean', 'mps')
+    rows, loaded = list(states()), load_entity_checkpoint(F / f'weights-{step}-mean' if str(step).isdigit() else b.ROOT / 'outputs' / step, 'mps')
     loaded[0].float().eval()
     s, policy, out = loaded[2], BatchPolicy(loaded, sizes=(4,)), [dict({k: v for k, v in r.items() if k in ('name', 'set', 'group', 'frame', 'row')}, way=1e3 * float(np.linalg.norm(r['hand'] - r['now'])), plans=[]) for r in rows]
     for low in range(0, len(rows), 4):
@@ -106,7 +111,7 @@ def ask(step):
                 k = int(b.closes(plan))
                 off = 1e3 * (np.asarray(b.p.hand(plan[min(k, 49)]), float) - r['hand'])
                 out[low + i]['plans'].append([k, float(off[2]), float(np.hypot(*off[:2])), float(beside(pose(plan[min(k, 49)]), r['pose']))])
-    (W / f'learn-{step}.json').write_text(json.dumps(out))
+    (W / f"learn-{str(step).replace('/', '-')}.json").write_text(json.dumps(out))
     print('ASKED', step, len(out), {g: sum(o['group'] == g for o in out) for g in ('taught', 'untaught')})
 
 
