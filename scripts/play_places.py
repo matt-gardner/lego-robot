@@ -46,7 +46,8 @@ from so101.trajectory_data import load_trajectory
 
 SMALL, LARGE, NEXT_TO = .027, .060, .006  # Metres: longest side of a small piece as it lies, of a large one, and the gap between them.
 TRY_S, PLACE_TURNS = 150., 60
-FAR = .26, .33  # Metres from the robot, beyond what recordings ask for; half of the goals on the play page lie there.
+FAR = .27, .35  # Metres from the robot to a far goal.
+FAR_PIECE = .28, .36  # To a far piece. The other end of the move then lies at planner.REACH.
 OPENS, OUT, LEAVES = .6, (.05, .035, .02), .15  # Radians that jaws open to let go of a wrong piece; metres that the hand then rises, as many as it can; greatest speed of that in metres a second.
 LAST, LATE = 45, 14.6  # Camera frames before a late moment at which a play is taken up; seconds of it that can be repeated from its start.
 SAME = .05, .01  # Radians and metres by which a repeated play may differ from what the page showed.
@@ -389,10 +390,10 @@ def far_places(args, arm, name, rows):
     """Whole places from rest as they are asked for on the play page: an open table, the robot anywhere round the pile, the goal far out (two of three) or the piece."""
     pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 17, zlib.crc32(name.encode())]), Slot()
     for placed in range(args.placements):
-        far_goal = (placed + zlib.crc32(name.encode())) % 3 > 0
+        far_goal = (placed + zlib.crc32(name.encode())) % 2 > 0
         for _ in range(PLACE_TURNS):
             aim = int(rng.integers(len(pile.poses)))
-            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*(planner.REACH if far_goal else FAR))), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
+            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*(planner.REACH if far_goal else FAR_PIECE))), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
             scene = planner.place_scene(pile.part_bytes, pile.poses, [], aim, *placement.values())
             if planner.base_is_clear(arm, scene):
                 break
@@ -401,12 +402,12 @@ def far_places(args, arm, name, rows):
             continue
         scene = planner.Scene(pile.part_bytes, np.asarray(Demonstration(arm, scene, 'place', aim, dict(goal=np.zeros(2))).world.poses(), float), [])
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
-        reach, done = planner.REACH if far_goal else FAR, 0
+        reach, done = planner.REACH if far_goal else FAR_PIECE, 0
         usable = [int(i) for i in rng.permutation(len(scene.clouds)) if reach[0] <= np.hypot(*scene.centre(i)[:2]) <= reach[1] and abs(math.atan2(scene.centre(i)[1], scene.centre(i)[0])) <= planner.AZIMUTH and not planner.covered(scene, i)]
         for target in usable[:4]:
             if done == args.pieces:
                 break
-            goals = continuation.places_free(scene, target, 'place', rng, 1, radii=FAR if far_goal else (.15, FAR[1]))
+            goals = continuation.places_free(scene, target, 'place', rng, 1, radii=FAR if far_goal else planner.REACH)
             if not goals:
                 continue
             trial = FromRest(arm, scene, target, goals[0])
