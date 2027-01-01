@@ -435,11 +435,12 @@ def listed_places(args, arm, name, rows):
             rows.append(dict(result='the piece lies elsewhere than the list says', piece=target, piece_mm=piece_mm, listed_mm=line['piece_mm']))
             continue
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
-        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=planner.REACH):  # A second goal where the first is not solved.
+        near = piece_mm <= planner.REACH[1] * 1e3 + 3  # One end of the move is far out: the goal of a near piece.
+        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=FAR if near else planner.REACH):  # A second goal where the first is not solved.
             trial = FromRest(arm, scene, target, goal)
             tick = len(trial.demo.recorder.requested)
             row = answer(args, slot, Moment(trial), target, goal, 0, state_of(f'{name}-list{args.seed}-{n}-p{target}', tick, f'{name}/none', target, goal, 'far out: from rest', from_rest=True), whole, 'on the way')
-            rows.append(dict(row, piece=target, far='piece', goal_mm=round(math.hypot(*goal) * 1e3), piece_mm=piece_mm, pieces=len(scene.clouds), listed=True))
+            rows.append(dict(row, piece=target, far='goal' if near else 'piece', goal_mm=round(math.hypot(*goal) * 1e3), piece_mm=piece_mm, pieces=len(scene.clouds), listed=True))
             if row['result'] == 'saved':
                 break
 
