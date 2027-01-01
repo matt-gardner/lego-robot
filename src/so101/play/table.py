@@ -31,7 +31,8 @@ LEANS = tuple(math.radians(degrees) for degrees in (0, -7.5, 7.5, -15, 15, -22.5
 # What the planner allows itself where nothing gentler works, step by step: metres by which its fingers shove neighbours aside, jaws that close at a slant to the piece's sides, wider pieces, finer leans.
 SHOVES = (dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
 ANYWHERE = ((None, 3), (dict(by=.004), 3), (dict(by=.01), 4))  # The same for hands from anywhere, each with the grasps to try.
-MOST_GRASPS = 6  # Failed grasps after which the planner takes no further step.
+NEAR, MORE = ((None, 2), (dict(by=.004), 3), (dict(by=.01), 4)), 8  # And for hands near one that stands at the piece; and the grasps of each kind from anywhere that are tried when all else has failed.
+MOST_GRASPS = 6  # Failed grasps of the listed kinds after which the planner tries no more of those.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
 TABLE = 5.  # Metres from the robot to where the engine's table ends.
 FAR_BASE = .9  # Metres that the robot may be moved from its first place.
@@ -502,22 +503,31 @@ class Table:
             return trial
 
         def ways():
-            """First those that hardly touch another piece: the usual grasps, then finer ones, where the piece is exposed first, then hands from anywhere. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
+            """First those that hardly touch another piece: a hand that stands at the piece already takes hold right there, then the usual grasps, finer ones, where the piece is exposed first, and hands from anywhere. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides. As long as there are hands that differ from those that failed, more of them follow."""
             nonlocal shover, avoid, others
-            worked, failed, steps = False, [], [(None, None, 2)]
+            worked, failed, lost, steps = False, [], [], [(None, None, 2)]
             if command in ('grasp', 'place') and not pressed:
-                steps += [(None, all_grasps.exposed_first, 2), *((limits, any_grasps.any_hand, tries) for limits, tries in ANYWHERE), *((limits, None, 2) for limits in SHOVES)]
+                near, anywhere = ([(limits, which, tries) for limits, tries in some] for which, some in ((any_grasps.near_hand, NEAR), (any_grasps.any_hand, ANYWHERE)))
+                steps = [near[0], *steps, (None, all_grasps.exposed_first, 2), anywhere[0], *near[1:], *anywhere[1:], *((limits, None, 2) for limits in SHOVES), *((limits, which, MORE) for limits, which, _ in anywhere)]
+                hand, piece = self.arm.site(np.asarray(self.demo.world.joints(), float)), self.demo.points() if self.demo.target == target else None
+                if piece is None or np.linalg.norm(piece - hand[:3], axis=1).min() > any_grasps.AT_PIECE:
+                    steps = [step for step in steps if step[1] is not any_grasps.near_hand]
             for limits, others, tries in steps:
+                if not others and len(failed) >= MOST_GRASPS:
+                    continue
                 shover = limits and self.arm.shoving(**limits)
-                avoid = list(failed)
+                avoid = failed + lost if others else list(failed)
+                before = len(avoid)
                 for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted, tries=tries):
                     worked |= report['success']
                     if 'grasp' in report and not report['success']:
                         avoid.append(np.array(report['grasp']))
                     yield report, going
-                if not others:  # What the finer ones failed at must not take a try from the hands that shove.
+                if others:  # What the finer ones failed at must not take a try from the hands that shove.
+                    lost += avoid[before:]
+                else:
                     failed = avoid
-                if worked or len(failed) >= MOST_GRASPS:
+                if worked:
                     return
         shover, avoid, others, freed = None, [], None, {}
         return ways()

@@ -746,6 +746,8 @@ class Continuation:
             if grasp is None:
                 return 'no room for the hand'
             found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.heights)
+            if not found and arm.other_grasps and not arm.lessons and (found := way_in(arm, obstacles, grasp, joints, self.speed, self.trial.limits)):
+                found = found[0], found[2]
             return dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=found[0], bend=found[1]) if found else 'no free way to a grasp'
         for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
