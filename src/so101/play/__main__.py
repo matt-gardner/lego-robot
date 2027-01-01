@@ -19,12 +19,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('workspace', type=Path)
     parser.add_argument('--port', type=int, default=8091)
+    parser.add_argument('--outbox', type=Path, help='leave a message here for each simulation that ends, see so101.play.notices')
     args = parser.parse_args()
     home, data = args.workspace / 'play', args.workspace / 'data'
     for name in ('plays', 'worker'):
         (home / name).mkdir(exist_ok=True)
     piles = Piles(data, home / 'prepared/index.json')
-    play = Play(piles, home / 'plays', home / 'prepared/robot.bin', Physics(piles.robot, data / 'engine'))
+    play = Play(piles, home / 'plays', home / 'prepared/robot.bin', Physics(piles.robot, data / 'engine'), args.outbox)
     FolderBridge(play.worker, home / 'worker').start()
     server = make_server(play, port=args.port)
     print(f'play page on 127.0.0.1:{args.port}, {len(piles.rows())} piles', flush=True)

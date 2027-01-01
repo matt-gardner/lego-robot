@@ -19,6 +19,9 @@ process of its own on this container's loopback, so the dashboard does not depen
 on it, and both listeners forward to it. Its POST routes move the simulated robot
 and keep attempts; it writes only below /data/workspace/play. The process with
 the model exchanges messages with it through the folder play/worker there.
+
+Each simulation that ends there is announced to the Dockyard session that Studio
+has chosen (so101.play.notices). Only this process knows the credentials.
 """
 import os
 import re
@@ -28,10 +31,11 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from so101 import rl_dashboard
-from so101.play import forward
+from so101.play import forward, notices
 
 BASE = "/lego-robot"
 WORKSPACE = Path(os.environ.get("LEGO_WORKSPACE", "/data/workspace"))
+OUTBOX = WORKSPACE.parent / "notices"  # In the app's own volume, which outlives releases.
 SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
@@ -65,6 +69,7 @@ def session_listener(handler: type, host: str, port: int) -> ThreadingHTTPServer
 
 
 def main() -> None:
+    post = notices.relay(notices.take_secrets(os.environ))  # Before anything else starts: no other process gets these.
     port = int(os.environ.get("PORT", "8080"))
     server = rl_dashboard.make_server(
         WORKSPACE / "outputs", "0.0.0.0", port, BASE, "",
@@ -92,7 +97,12 @@ def main() -> None:
     handler.do_GET = do_GET
     play_port = int(os.environ.get("PLAY_PORT", "8091"))
     forward.below(handler, BASE, play_port)
-    forward.keep_running(WORKSPACE, play_port)
+    if post is None:
+        print("No credentials for messages to Dockyard; simulations end unannounced", flush=True)
+        forward.keep_running(WORKSPACE, play_port)
+    else:
+        notices.Sender(OUTBOX, post).start()
+        forward.keep_running(WORKSPACE, play_port, "--outbox", str(OUTBOX))
     session_listener(handler, "0.0.0.0", port)
 
     def memory_max() -> str:

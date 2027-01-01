@@ -45,6 +45,9 @@ trained model carry it out. `src/so101/play` holds it: `table.py` the physics, `
 browser shows. Attempts are `PolicyTrial`s, so the usual checks judge them;
 `scripts/compare_play_with_server.py DATA RECORDING ...` shows that motion and verdict equal an episode server's.
 
+Whenever a simulation ends, whoever ran it and however it ended, the app sends one message to the Dockyard session chosen
+in Studio (`notices.py`). That session then runs `scripts/review_plays.py`, which reviews the attempts that are new.
+
 It is part of the app `lego-robot`, deployed as above, but a process of its own (`python -m so101.play WORKSPACE`) that
 `deploy/studio/serve.py` starts, watches and forwards to. It reads piles and the physics engine from the data folder
 and writes only below `play/` there: `plays/` keeps the newest 300 attempts, which are not training data, and `worker/`

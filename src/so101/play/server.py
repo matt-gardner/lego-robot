@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
+from so101.play import notices
 from so101.play.base import HERE, spot_from
 
 PAGE = Path(__file__).with_name('page')
@@ -210,9 +211,9 @@ def memory(which):
 
 
 class Play:
-    def __init__(self, piles, store, looks, physics):
-        """``piles``: what so101.play.piles offers. ``store``: where attempts are kept. ``looks``: the robot's packed meshes."""
-        self.piles, self.store, self.looks_file = piles, Path(store), Path(looks)
+    def __init__(self, piles, store, looks, physics, outbox=None):
+        """``piles``: what so101.play.piles offers. ``store``: where attempts are kept. ``looks``: the robot's packed meshes. ``outbox``: where a message is left for each simulation that ends."""
+        self.piles, self.store, self.looks_file, self.outbox = piles, Path(store), Path(looks), outbox and Path(outbox)
         self.physics, self.worker = physics, Worker()
         self.condition, self.acting = threading.Condition(), threading.Lock()
         self.events, self.count, self.life = deque(maxlen=6000), 0, secrets.token_hex(4)
@@ -471,6 +472,7 @@ class Play:
             trouble = 'The simulator broke off this attempt. This says nothing about the model.'
             self._broken(error)
             self.emit('ended', play=play, error=trouble, state=self._short(self.state))
+            self._tell(play, model, None, trouble)
             return
         state = self.state  # The last frame shown. A page opened later is told this one, and must not find the try still running.
         try:
@@ -485,9 +487,20 @@ class Play:
         except Exception:
             traceback.print_exc()
         self.emit('ended', play=play, ended=ended, error=trouble, state=self._short(state))
+        self._tell(play, model, ended, trouble)
         if model == 'planner':
             self.look()  # Nobody has asked for a picture of this scene yet.
         print(f"{play}: {ended['command'] if ended else 'broken off'}, {len(self.record['parts'])} pieces, app memory now and at most {memory('current')}, {memory('peak')} MB", flush=True)
+
+    def _tell(self, play, model, ended, trouble):
+        """Leave a message about this simulation for the session that looks after the page."""
+        if self.outbox is None:
+            return
+        try:
+            what = ended or self.chosen
+            notices.leave(self.outbox, play, notices.told(play, model, self.worker.told.get('model'), self.record['pile'], what['command'], what['target'], self.record['names'][what['target']], ended, trouble))
+        except Exception:  # The page matters more than the message.
+            traceback.print_exc()
 
     def _plan(self, t):
         """Have the planner look for a way, and tell the page how many it has tried."""

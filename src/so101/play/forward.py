@@ -23,14 +23,14 @@ def _yield_first():
         file.write('900')
 
 
-def keep_running(workspace, port):
+def keep_running(workspace, port, *options):
     """Start the play process and start it again whenever it ends, with pauses that grow up to a minute."""
     def watch():
         pause = 2.
         while True:
             began = time.monotonic()
             try:
-                code = subprocess.run([sys.executable, '-m', 'so101.play', str(workspace), '--port', str(port)], preexec_fn=_yield_first).returncode
+                code = subprocess.run([sys.executable, '-m', 'so101.play', str(workspace), '--port', str(port), *options], preexec_fn=_yield_first).returncode
             except OSError as error:
                 code = error
             pause = 2. if time.monotonic() - began > 600 else min(60., pause * 2)

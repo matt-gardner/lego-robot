@@ -1,8 +1,8 @@
-"""Watch the play page for new attempts of a person, review each (so101.play.review) and queue what training should make of them.
+"""Review the attempts on the play page that are new (so101.play.review) and queue what training should make of them.
 
-usage: watch_plays.py HOME QUEUE [--quiet 150] [--again PLAY ...]
+usage: review_plays.py HOME QUEUE [--again PLAY ...]
 
-Runs until somebody has played and then been quiet for ``--quiet`` seconds, prints the reviews and ends: whoever started it is told by that.
+Run it when the app says that a simulation has ended (so101.play.notices). It prints the reviews and ends.
 Per attempt it writes QUEUE/reviews/PLAY.json, and for a failed one QUEUE/PLAY.json, the job for the planners' workers: the moments to correct and the kinds
 of fault. Piles in QUEUE/barred.txt are reviewed but never queued, and every third other pile is queued as a test: its like in other piles may be taught, it
 never. The planner tries each failed command from its start, to tell what was possible at all.
@@ -110,34 +110,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('home', type=Path)
     parser.add_argument('queue', type=Path)
-    parser.add_argument('--quiet', type=float, default=150.)
     parser.add_argument('--again', nargs='*', default=[], help='review these attempts, whether done before or not, and end')
     args = parser.parse_args()
     done = args.queue / 'reviews'
     done.mkdir(parents=True, exist_ok=True)
     barred = set((args.queue / 'barred.txt').read_text().split())
-    plays, reviewer, rows, last = args.home / 'play/plays', None, [], None
-    while True:
-        fresh = args.again or sorted(path.parent.name for path in plays.glob('[0-9]*/play.json') if not (done / f'{path.parent.name}.json').exists())
-        for name in fresh:
-            if not args.again and json.loads((plays / name / 'play.json').read_text())['model'] == 'planner':
-                (done / f'{name}.json').write_text(json.dumps(dict(play=name, skipped='the planner ran')))
-                continue
-            reviewer = reviewer or Reviewer(args.home)
-            row = reviewer(name)
-            row['use'] = None if row['success'] or row['pile'] in barred else 'test' if tests(args.queue, row['pile']) else 'train'
-            (done / f'{name}.json').write_text(json.dumps(row, indent=1))
-            if row['use']:
-                job = args.queue / f'.{name}.json'
-                job.write_text(json.dumps(dict(play=str(plays / name), moments=moments(row), kinds=sorted({fault['kind'] for fault in row['faults']}), lessons=sorted({LESSONS[fault['kind']] for fault in row['faults']}),
-                                               **{key: row[key] for key in ('use', 'pile', 'command', 'target', 'goal', 'base')}), indent=1))
-                job.rename(args.queue / f'{name}.json')
-            rows.append(row)
-            last = time.monotonic()
-            print(told(row), flush=True)
-        if args.again or rows and time.monotonic() - last > args.quiet:
-            break
-        time.sleep(10)
+    plays, reviewer, rows = args.home / 'play/plays', None, []
+    for name in args.again or sorted(path.parent.name for path in plays.glob('[0-9]*/play.json') if not (done / f'{path.parent.name}.json').exists()):
+        doc = json.loads((plays / name / 'play.json').read_text())
+        if not args.again and doc['model'] == 'planner':
+            (done / f'{name}.json').write_text(json.dumps(dict(play=name, skipped='the planner ran')))
+            print(f"{name} planner {doc['pile']}: {doc['ended']['command']} {doc['ended']['target']}: {doc['ended']['reason']}", flush=True)
+            continue
+        reviewer = reviewer or Reviewer(args.home)
+        row = reviewer(name)
+        row['use'] = None if row['success'] or row['pile'] in barred else 'test' if tests(args.queue, row['pile']) else 'train'
+        (done / f'{name}.json').write_text(json.dumps(row, indent=1))
+        if row['use']:
+            job = args.queue / f'.{name}.json'
+            job.write_text(json.dumps(dict(play=str(plays / name), moments=moments(row), kinds=sorted({fault['kind'] for fault in row['faults']}), lessons=sorted({LESSONS[fault['kind']] for fault in row['faults']}),
+                                           **{key: row[key] for key in ('use', 'pile', 'command', 'target', 'goal', 'base')}), indent=1))
+            job.rename(args.queue / f'{name}.json')
+        rows.append(row)
+        print(told(row), flush=True)
     counts = {}
     for row in rows:
         for kind in {fault['kind'] for fault in row['faults']}:
