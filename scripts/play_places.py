@@ -423,6 +423,7 @@ def listed_places(args, arm, name, rows):
     pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 19, zlib.crc32(name.encode())]), Slot()
     taken = {int(line.split()[1]) for line in Path(os.environ['TAKEN']).read_text().splitlines() if line.split()[0] == name} if os.environ.get('TAKEN') else set()
     for n, line in enumerate(line for line in map(json.loads, args.list.read_text().splitlines()) if line['pile'] == name and line['piece'] not in taken):
+        line = dict(line, aim=line.get('aim', line.get('about')), piece_mm=line['piece_mm'] if 'piece_mm' in line else line['distance_m'] * 1e3, **line.get('placement', {}))  # Written with either set of names.
         if line['pile_sha256'] != pile.sha256:
             rows.append(dict(result='another version of the pile', piece=line['piece']))
             continue
