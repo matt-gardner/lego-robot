@@ -41,7 +41,8 @@ class FakeWorld:
 
     def impulse_ledger(self, body_id):
         position, links = self.script(self.ticks)
-        others = [dict(kind='arm', link_id=link) for link in links] + [dict(kind='static')] * (self.grounded or position[2] <= REST)
+        grounded = self.grounded(self.ticks) if callable(self.grounded) else self.grounded
+        others = [dict(kind='arm', link_id=link) for link in links] + [dict(kind='static')] * (grounded or position[2] <= REST)
         up = [0., 0., 1. / max(1, len(others))]
         pairs = [dict(a=other, b=dict(kind='pile', body_id=body_id), impulse_on_b_world_ns=up, normal_impulse_on_b_world_ns=up) for other in others]
         return dict(last_native_interval=dict(pairs=pairs, gravity=[dict(body_id=body_id, impulse_world_ns=[0., 0., -1.])]))
@@ -114,6 +115,50 @@ def test_an_outcome_reached_just_before_the_limit_may_finish_and_tipping_is_not_
     tipped = trial('place', at((0, START, ()), (200, UP, (4, 5)), (600, there, ())), goal)
     tipped.demo.world.grounded = True  # On the table all along.
     assert not play(tipped)['success'] and tipped.outcome()['progress']['most_lift_mm'] == 0
+
+
+def test_lift_counts_from_where_the_piece_last_lay():
+    goal, there, high, held = [.23, 0.], [.23, 0., REST], [.2, 0., REST + .04], (4, 5)
+
+    def tried(command, *points, lies=lambda tick: False):
+        made = trial(command, at(*points), goal)
+        made.demo.world.grounded = lies
+        return play(made)
+
+    # It falls 40 mm and is picked up from there, never as high as it was.
+    fell = (0, high, ()), (200, START, ()), (500, [.2, 0., REST + .02], held)
+    early = lambda tick: tick < 200
+    result = tried('place', *fell, (800, there, ()), lies=early)
+    assert result['success'] and result['progress']['most_lift_mm'] == pytest.approx(20.)
+    result = tried('grasp', *fell, lies=early)
+    assert result['success'] and result['measured']['rise_mm'] == pytest.approx(20.)
+    # Lying high, it needs one centimetre from there, as ever.
+    assert tried('grasp', (0, high, ()), (300, [.2, 0., REST + .052], held), lies=lambda tick: tick < 300)['success']
+    assert not tried('grasp', (0, high, ()), (300, [.2, 0., REST + .048], held), lies=lambda tick: tick < 300)['success']
+    # A piece that fell past its first height's reach but is still carried by another piece while touched is not in the air.
+    hangs = tried('place', *fell, (800, there, ()), lies=lambda tick: tick < 200 or 500 <= tick < 800)
+    assert not hangs['success'] and hangs['progress']['most_lift_mm'] == 0
+    # A finger tips it up or pushes it up a slope: carried from below all the way.
+    for top in (REST + .015, REST + .04):
+        pushed = tried('place', (0, START, ()), (200, [.21, 0., top], (4,)), (600, there, ()), lies=lambda tick: True)
+        assert not pushed['success'] and pushed['progress']['most_lift_mm'] == 0
+    # Left up there, it is lifted from up there: 4 mm are no lift, though 44 mm above its first place.
+    left = (0, START, ()), (200, high, (4,)), (400, high, ()), (600, [.2, 0., REST + .044], held), (900, there, ())
+    left = tried('place', *left, lies=lambda tick: tick < 600)
+    assert not left['success'] and left['progress']['most_lift_mm'] == pytest.approx(4.)
+    # While it falls, or with a finger on it, it lies nowhere.
+    touched = tried('grasp', (0, high, ()), (200, START, (4,)), (500, [.2, 0., REST + .02], held), lies=early)
+    assert not touched['success'] and touched['progress']['most_lift_mm'] == 0
+
+
+def test_where_the_piece_lay_before_a_late_start_goes_along_with_it():
+    made = trial('grasp', at((0, [.2, 0., REST + .04], ()), (100, START, ()), (300, [.2, 0., REST + .02], (4, 5))))
+    for _ in range(300):
+        made._tick(np.zeros(6))
+    assert made.demo.recorder.lay == pytest.approx(REST)
+    made.late = dict(first=made.demo.centre(), most_lift=made._lifted(), tick=300)
+    made.begin(6.)
+    assert play(made)['success']
 
 
 def test_a_push_must_reach_the_goal_and_a_pinch_ends_it(monkeypatch):

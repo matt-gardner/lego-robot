@@ -18,7 +18,7 @@ def retarget(trial, target):
     demo.target = demo.recorder.target = int(target)
     demo.cloud = planner.surface_points(demo.scene.parts[target])
     demo.start = demo.pose
-    demo.recorder.touched_target, demo.recorder.touching = 0, set()
+    demo.recorder.touched_target, demo.recorder.touching, demo.recorder.lay = 0, set(), None
     trial.first, trial.most_lift = demo.centre(), 0.
     return trial
 

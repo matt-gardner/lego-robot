@@ -58,6 +58,7 @@ REALTIME_ENGINE = dict(native_sha256='ecd413594fab933a8d2e79cd3e456f816a2da74074
 DT, FPS = .002, 30
 NEAR_TABLE = .004  # Metres over the table from which a piece coming down is asked for contact with it: listing all contacts of a large pile takes 10 ms a tick.
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
+LIES = .9  # A piece lies where the table and pieces that were not lifted carry at least this share of its weight.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
 PUSH_STROKES = 6
 PUSH_DONE = .006  # Metres from the goal at which a push ends; up to 8 mm count as success.
@@ -197,6 +198,18 @@ class Recorder:
     """Drives the arm with smooth joint motions and logs every control tick."""
     rest_of_motion = ()  # What the motion before still lacks to its end, tick by tick, while the next one is under way already. States kept by older code have none.
 
+    lay = None  # Height of the target's origin where it last lay, as ``note_rest`` found it. None, as for recordings: where it was at the start.
+
+    def note_rest(self):
+        """Remember the target's height if it lies there: the table and pieces that were not lifted carry it, and no arm link is on it.
+
+        A piece that fell lower is lifted from there, one that was pushed up a slope and let go from up there.
+        """
+        if not self.touching:
+            links, share = self.carriers()
+            if not links and share >= LIES:
+                self.lay = float(self.world.poses()[self.target][2])
+
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
         self.request = np.asarray(world.joints(), float)
@@ -269,7 +282,7 @@ class Recorder:
             self.gripped.update(jaws)
             self.supported += resting > .1
             self.held_ticks += 1
-            self.least_rise = min(self.least_rise, self.world.poses()[self.target][2] - self.start[self.target][2])
+            self.least_rise = min(self.least_rise, self.world.poses()[self.target][2] - (self.start[self.target][2] if self.lay is None else self.lay))
         if self.command == 'place' and self.phase == 'rest':
             self.support.append(sum(impulse[2] for kind, _, impulse, _ in self._contacts()[0] if kind == 'static'))
 
