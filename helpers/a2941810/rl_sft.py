@@ -491,6 +491,10 @@ def main(out, server, listed):
                     if kind == 'all failed':
                         with (out / 'all-failed.jsonl').open('a') as f:
                             f.write(json.dumps(dict(start, update=update, attempts=[e.name for e in group])) + '\n')
+                        if number('LOOP_LESSONS', 0):  # And to the planners, as a play of the loop.
+                            from rl_failed import hand_over
+                            handed = hand_over(out / 'attempts', [e.name for e in group], os.environ['ENGINE_SHA256'], update, Path(os.environ['LEGO_PLANNER']) / 'loop/plays')
+                            row.setdefault('to_the_planners', []).append([name, handed])
                 kept_states = sorted((out / 'attempts/states').glob('*.states'), key=lambda p: p.stat().st_mtime)
                 room = sum(p.stat().st_size for p in kept_states)
                 while kept_states and room > number('STATES_GB', 55) * 1e9:  # The oldest go first; at most 60 GB (agreed Dec 29).
