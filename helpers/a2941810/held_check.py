@@ -84,6 +84,8 @@ def ask(weights, device='cpu'):
     if device == 'cpu':
         torch.set_num_threads(6)
         torch.backends.mps.is_available = lambda: False
+    else:  # Beside the loop at most 5 GB (262ce8a1, Jan 1 08:10Z): it fails rather than takes more.
+        torch.mps.set_per_process_memory_fraction(5e9 / torch.mps.recommended_max_memory())
     from so101.control_model.modeling_entity_smolvla import load_entity_checkpoint
     from so101.rollout_policy import NEEDED, BatchPolicy
     from so101.trajectory_data import decode_actions, decode_joints

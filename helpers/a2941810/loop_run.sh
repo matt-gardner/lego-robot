@@ -3,6 +3,7 @@
 # New corrections: build the set, then touch outputs/NAME/STOP: it saves and begins again by itself with what rl-options.sh says. To end it: touch outputs/NAME/END and STOP.
 # The guard (coordinator, Dec 30 02:55Z): the panel of the running mean low twice running: back to the save before, half the rate, turned scenes 35%. A second time: it ends, and the RL test is next.
 cd "$(dirname "$0")"; . ./env.sh; N=$1; O="$LEGO_ROOT/outputs/$N"; mkdir -p "$O"; rm -f "$O/STOP" "$O/END"
+CODE=$(bash commit_code.sh "Code at the start of $N" 2>/dev/null | tail -1); [ ${#CODE} = 40 ] || { say "the code is not on origin: no start (Matt, Jan 1)"; exit 1; }; say "CODE helper/training-loop $CODE" | tee -a "$N.log"
 pgrep -f "/venv/bin/python (-W ignore )?(rl_sft|fast_mix2|lessons|loop).py " > /dev/null && { say "another one of mine runs"; exit 1; }
 [ -s "$LEGO_ROOT/outputs/$2/model.pt" ] && [ -s "$LEGO_ROOT/outputs/$2/mask_head.pt" ] || { say "no weights $2"; exit 1; }
 export WEIGHTS=$2 HEAD=$2/mask_head.pt UNTIL=$(date -j -u -f "%Y-%m-%d %H:%M:%S" "$3:00" +%s) HOLD=${HOLD_C:-.4} ENCODER_PART=${ENCODER_PART:-.1} SAVE_EVERY=3600 KEEP="${KEEP:-150 600}"
@@ -13,6 +14,7 @@ while [ "$(date +%s)" -lt "$UNTIL" ]; do
   if [ -e "$O/went-back" ]; then export PEAK=1.5e-5 LAST=2.5e-6 MIX_WEIGHTS='{"ordinary": 0.795, "corrections": 0.595, "turn": 0.91, "push": 0.3}'
   elif [ -n "$COURSE_WEIGHTS" ]; then export PEAK=${COURSE_PEAK:-3e-5} LAST=${COURSE_LAST:-5e-6} MIX_WEIGHTS="$COURSE_WEIGHTS"
   else export PEAK=3e-5 LAST=5e-6 MIX_WEIGHTS='{"ordinary": 0.886, "corrections": 0.686, "turn": 0.728, "push": 0.3}'; fi  # Turned scenes 28% (35% after going back), from the ordinary windows and the corrections in equal parts.
+  NOW=$(bash commit_code.sh "Code at a new beginning of $N" 2>/dev/null | tail -1); [ ${#NOW} = 40 ] && CODE=$NOW || say "ORIGIN NOT REACHED, last pushed code: $CODE" | tee -a "$N.log"; say "CODE helper/training-loop $CODE" | tee -a "$N.log"  # A run that is under way goes on without the network.
   rm -f "$O/STOP"; B=$(tail -1 "$O/log.jsonl" 2>/dev/null | jq .step); say "night run $N from $2 until $3 UTC, $CORRECTIONS, $PEAK -> $LAST, $MIX_WEIGHTS, after step ${B:-0}" | tee -a "$N.log"
   $PY -W ignore loop.py "$O" 2>&1 | grep --line-buffered -v -e objc -e jitc >> "$N.log"
   A=$(tail -1 "$O/log.jsonl" 2>/dev/null | jq .step)

@@ -1,6 +1,7 @@
 #!/bin/bash
 # The standard test of every round (Matt and 262ce8a1, Dec 31): 90 grasps + 89 places from rest, 30 + 30 from poses as on his page, never-taught crowded piles, open table in the picture, 30 s; and his own order five times. usage: standard.sh SERVER WEIGHTS TAG [PID to wait for]
 cd "$(dirname "$0")"; . ./env.sh; P="$LEGO_PLANNER/other-commands"; R=standard-$3
+CODE=$(bash commit_code.sh "Code of the standard test $3" 2>/dev/null | tail -1); [ ${#CODE} = 40 ] || { say "the code is not on origin: no start (Matt, Jan 1)"; exit 1; }; say "CODE helper/training-loop $CODE"
 unset ROWS THROUGH SEED STARTS NAME AHEAD KEEP EACH WEIGHTS HEAD
 mkdir -p "$P/$R"; cp "$P/standard-30/EVALUATION-ONLY.txt" "$P/$R/"
 $PY link_starts.py standard-30 && $PY link_starts.py matt-a053 || exit 1
