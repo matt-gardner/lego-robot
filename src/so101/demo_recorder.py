@@ -513,7 +513,12 @@ class Demonstration:
             if q is not None:
                 recorder.move([np.r_[q, recorder.request[5]]], .6)
         opening, here = recorder.request[5], arm.site(self.world.joints())[:3]
-        q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request, self.lean)) is not None), None)
+        leans = [self.lean]
+        if arm.slanted:  # Far out an upright hand does not rise. Then it leans as it does now, or farther outward, as it goes up.
+            upward = rotation(arm.site(self.world.joints())[3:])[:, 2]
+            now = math.atan2(np.cross([0., 0., 1.], upward) @ arm.bend(self.world.joints()), upward[2])
+            leans += [now, now - math.radians(15), now - math.radians(30)]
+        q = next((q for lean in leans for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request, lean)) is not None), None)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
         self.phase('retract').move([np.r_[q, opening]], 1.2, run_on=.3)
