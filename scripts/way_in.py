@@ -141,7 +141,7 @@ def answer(args, arm, slot, moment, command, target, goal, state, whole):
     if length > DETOUR * direct + .025 or rise > RISE:
         return dict(row, result='a long way round')
     twin = report.get('twin') or {}
-    if twin.get('other_deg') is not None and abs(twin['wrist_deg']) > abs(twin['other_deg']) + 20:  # Also where the shorter side was tried and moved a piece: nothing in the picture says so.
+    if 'failed when carried out' in str(twin.get('short_side_blocked')) and abs(twin['wrist_deg']) > 90:  # The shorter side was tried and moved a piece: nothing in the picture says so.
         return dict(row, result='the wrist turns the long way round')
     saved = keep(args, types.SimpleNamespace(doc=whole), going, told, state)
     others = np.linalg.norm(np.asarray(going.demo.world.poses(), float)[:, :3] - before[:, :3], axis=1)
