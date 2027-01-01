@@ -138,7 +138,7 @@ def play_job(args, arm, part, rows):
     weights, first = dict(name=play['weights']), play['first']
     kind, _, rest = part.partition(':')
     end = first + round(float(rest) * 30) if kind == 'at' else 0
-    late = end / 30 > LATE
+    late = end / 30 > args.late
     exact = np.array_equal(motion['body_poses_xyz_wxyz'][0], recording['body_poses_xyz_wxyz'][0])  # The pile as recorded, not as an earlier play left it.
     if not exact:
         print(f'{part}: the pile does not lie as in the recording: {np.linalg.norm(motion["body_poses_xyz_wxyz"][0][:, :3] - recording["body_poses_xyz_wxyz"][0][:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
@@ -187,7 +187,7 @@ def play_job(args, arm, part, rows):
         print(f'{part}: repeats the play to {joints:.6f} rad and {pieces * 1e3:.3f} mm', f'from {(now - offset) * DT:.1f} s before' if offset else '', flush=True)
         return now - offset
     if kind == 'at':
-        begins = (end - LAST) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
+        begins = (end - args.last) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
         if late:  # Small differences have grown too large by then: begin with what the page kept of one moment, and repeat only what came after it.
             posed_arm, robot = copy.copy(arm), copy.copy(arm.robot)
             robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in motion['joint_positions_rad'][begins]]))
@@ -448,6 +448,8 @@ def main():
     parser.add_argument('--play', type=Path)
     parser.add_argument('--at', type=float, nargs='*', default=[2.5, 3.5, 4.5, 6.5, 8.5])
     parser.add_argument('--parts', nargs='+', choices=('at', 'rest', 'held', 'turned'), default=['at', 'rest', 'held', 'turned'], help='with --play: only these')
+    parser.add_argument('--late', type=float, default=LATE, help='with --play: seconds of it after which a moment is taken up from what the page kept shortly before, not repeated from the start')
+    parser.add_argument('--last', type=int, default=LAST, help='with --play: camera frames before such a moment at which it is taken up')
     parser.add_argument('--others', type=int, default=2, help='with --play: other goals asked from each of the moments --at')
     parser.add_argument('--held', type=int, default=16)
     parser.add_argument('--turned', type=int, default=4)
