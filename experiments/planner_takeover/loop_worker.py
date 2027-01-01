@@ -60,6 +60,7 @@ from so101.sft_view import SftView, upcoming_piles
 from so101.trajectory_data import load_trajectory
 
 DATA = loop_answers.DATA
+TASKS_S = 30.
 OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 1200, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
 MASS = dict(pieces=60, each=1, fewest=40, right=.25, tries=2, used=[], until=None, like=[])  # One hand a piece, as many different pieces as can be grasped.
 NEW_FROM, LIVE = 5001, Path('/mnt/dockyard/lego-robot-data/data/piles')  # Piles from this number on were built for the loop and come first.
@@ -489,6 +490,7 @@ class Desk:
                 if not (folder / name).is_symlink():
                     (folder / name).symlink_to(os.path.relpath(DATA / 'data' / name, folder))
         self.counts, self.waits, self.firsts = Counter(), [], []
+        self.open_tasks, self.asked = set(), 0.
         self.tasks, self.held_read = Counter(line.get('task') for line in lines(self.loop / 'answered.jsonl')), 0
 
     def held(self):
@@ -498,6 +500,14 @@ class Desk:
             if row.get('task') or row.get('target') is not None:
                 self.tasks[row.get('task') or f"{row['trajectory'].split('/')[0]}/{row['target']}"] += 1
         self.held_read = len(rows)
+
+    def unplayed(self):
+        """``{(pile, piece)}`` of the loop's tasks without a play. Asked at the hand-over: a list may have come out since the maker read them. Read anew every ``TASKS_S``."""
+        if time.time() - self.asked > TASKS_S:
+            played = {(line['trajectory'].split('/')[0], line['target']) for line in lines(self.loop / 'plays/attempts.jsonl')}
+            tasks = {(row['trajectory'].split('/')[0], int(row['target'])) for path in (self.loop / 'tasks').glob('*.json') for row in json.loads(path.read_text())}
+            self.open_tasks, self.asked = tasks - played, time.time()
+        return self.open_tasks
 
     def give(self, row, source, attempt, played):
         """One answer: over to training, or into the left-out list."""
@@ -511,6 +521,8 @@ class Desk:
             why = "test pile of Matt's plays"
         if not why and self.tasks[task] >= MOST_A_TASK:
             why = 'enough for this task'
+        if not why and source == 'mass' and (doc['pile_id'], doc['command']['target_index']) in self.unplayed():
+            why = 'a task that is not played yet'
         if not why:
             why = corrections.refusal(load_trajectory(saved, piles=DATA / 'data/piles', robots=DATA / 'data/robot').validate(), self.main, self.waiting)
         there = self.out / 'trajectories' / name

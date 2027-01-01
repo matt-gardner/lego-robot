@@ -1,4 +1,4 @@
-"""Is there a lower way to the same grasp? For answers of hands that have just closed on nothing and that the audit would refuse only as "long way round".
+"""Is there a lower way to the same grasp? For answers of hands that have just closed on nothing, or are about to, and that the audit would refuse only as "long way round".
 
 Such a hand stands beside the piece at its height, so a straight line to the grasp leads through the piece. Matt saw the planner lift the jaws a lot where "there's a pretty clear lateral move that would be strictly better" (24 December).
 So what counts is whether a lower way exists (coordinator, 1 January): every lower one is carried out in the engine from the hand's own place, whatever geometry says of it. The answer is allowed if none works, its own way works again from there,
@@ -32,6 +32,7 @@ DATA = Path('/mnt/data/lego-planner-takeover/data')
 SHUT, MOST_RISE, LOWER = -.05, 15., 1.  # Radians of the jaws below which they are shut; mm; mm that another way must stay lower to count as lower.
 RISES, MANNERS = (0., .005, .010, .0125), ('opens on the way', 'opens first', 'turns first')
 OPENS_S = .25
+BEFORE = 'closes empty'  # Name of the moment in a play just before the jaws close on nothing.
 SAME = .0015, math.radians(1.5)  # Metres and radians between the recorded grasp and the same one found again.
 
 
@@ -115,7 +116,8 @@ def check(folder, save=None):
     close = begin + int(np.flatnonzero(recording['tick_phase'][begin:] == 'close')[0])
     own, start = shape([arm.site(q) for q in joints[begin:close + 1:10]]), joints[begin]
     row = dict(trajectory='/'.join(Path(folder).parts[-2:]), rise_mm=round(own['rise'], 1), over=round(own['over'], 2), way_mm=round(own['way'], 1), jaw=round(float(start[5]), 3), allowed=False, tried=[], lower=None)
-    if start[5] >= SHUT:
+    before = entry.get('play_moment') == BEFORE  # These have their jaws open a little still (coordinator, 1 January, 10:25Z).
+    if start[5] >= SHUT and not before:
         return dict(row, why='the jaws are not shut')
     unfit = 'longer than up, across and down' if own['over'] > 1. else 'rises too high' if own['rise'] > MOST_RISE else None  # Then only a lower way can still be taught.
     poses = recording['body_poses_xyz_wxyz'][int(np.searchsorted(recording['time_s'], begin * DT - 1e-6))].astype(float)
@@ -185,8 +187,9 @@ def check(folder, save=None):
 
 def keep(out, doc, recording, entry, target, going, report, policy, tick, tried):
     label = f"{doc['pile_id']}-stand900-p{target}-{doc['trajectory_id'][5:13]}-{tried['rise_mm']:.0f}-{MANNERS.index(tried['manner'])}"
-    side = dict(entry.get('side') or {}, id=label, place='after an empty closing', way='stand', piece=int(target), own=None)
-    extra = dict(moment=entry['moment'], state_repeats=True, policy_plan_rad=None, attempt=label, source_state='recording', made='after an empty closing', same_state=dict(id=label), side=side, flow='arrived', lower_way=dict(of=doc['trajectory_id'], **tried),
+    kind = BEFORE if entry.get('play_moment') == BEFORE else 'after an empty closing'
+    side = dict(entry.get('side') or {}, id=label, place=kind, way='stand', piece=int(target), own=None)
+    extra = dict(moment=entry['moment'], state_repeats=True, policy_plan_rad=None, attempt=label, source_state='recording', made=kind, same_state=dict(id=label), side=side, flow='arrived', lower_way=dict(of=doc['trajectory_id'], **tried),
                  **{key: entry[key] for key in ('right_grasps', 'peeled') if key in entry})
     return keep_correction(types.SimpleNamespace(data=DATA, corrections=Path(out)), dict(name=label, recording=f"{doc['pile_id']}/none", late=None, weights=elsewhere.MADE_BY), recording, dict(decision=0, tick=tick, tries=[report], kind='small move'), going, policy, tick, target, extra)
 
