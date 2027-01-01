@@ -351,8 +351,9 @@ def test_the_next_stroke_starts_beside_a_plate_behind_the_piece_not_on_it(arm):
     demo.blocked, everything = [], cKDTree(np.vstack([*demo.other_points(), demo.points()]))
     straight = planner.next_stroke(arm, demo.points(), centre, goal, (arm.home,), everything)
     assert not arm.clear([straight['above'], straight['path'][0]], everything, touch=True)  # The hand would come down on the plate.
+    shapes = cKDTree(planner.widened(np.vstack(demo.other_points()), .004))
     stroke, shift = demo.again(goal)
-    assert shift is None and arm.clear([stroke['above'], stroke['path'][0]], everything, touch=True)
+    assert shift is None and arm.clear([stroke['above'], stroke['path'][0]], shapes, touch=True)
     assert np.linalg.norm(goal - stroke['aim']) < np.linalg.norm(goal - centre[:2])
 
 

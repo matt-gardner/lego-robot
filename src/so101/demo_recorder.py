@@ -59,6 +59,7 @@ SLIDE_SPEED, SLIDE_RAMP, SHIFT_SPEED = .03, .06, .04  # Metres a second, squared
 JOINT_SPEED = math.pi  # Radians a second that an arm joint is told to turn at most: the greatest in ordinary recordings of grasps. It then trails by 18 degrees.
 BEHIND_DEG = 20.  # Degrees behind its order at which an arm joint is not merely trailing but held up.
 GET_CLEAR, OTHER_SIDE = .01, .7  # Metres in which a hand that begins a stroke against the arm itself must get away from it, and radians by which it must be turned otherwise after it met the arm.
+SET_DOWN_ROOM = .005  # Metres that a hand coming down for a further stroke keeps from other pieces, if there is such a place.
 LEASH = .03  # Farthest that the jaws' target runs ahead of them. Joint friction takes 5 to 9 mm, and more to start from rest.
 SCRAPE_LEASH = .01  # While the hand scrapes along the table.
 STEER_DT, TURN_RATE, FACE_RATE = .02, 1.5, .6  # Seconds between corrections; radians a second for the way and for the hand.
@@ -611,9 +612,11 @@ class Demonstration:
                 return stroke, shift
         above = arm.ik(here[:3] + [0, 0, .05], now, request)  # Where ``leave`` lifts the hand to, from which it goes straight to above the next stroke.
         begin = request if above is None else np.r_[above, CLOSED]
-        for free in (True, False):  # Put down on another piece the hand would push from too high, but that is better than nothing.
+        # On its way down the hand strays by some millimetres. If it catches on another piece it begins the stroke too high and passes over this one. Still, that is better than nothing.
+        near = others[np.linalg.norm(others[:, :2] - centre[:2], axis=1) < .1]
+        for room in (cKDTree(planner.widened(near, SET_DOWN_ROOM)), cKDTree(near), None) if len(near) else (None,):
             for quarter in (1, 0, -1, 2):
-                if (stroke := plan(quarters=(quarter,), free=free)) is not None and not met(stroke) and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
+                if (stroke := plan(quarters=(quarter,), clear_of=room)) is not None and not met(stroke) and arm.passes_itself([begin, stroke['above'], stroke['path'][0]]):
                     return stroke, None
         return None, None
 
