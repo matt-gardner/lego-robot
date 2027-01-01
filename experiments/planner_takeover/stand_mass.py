@@ -100,10 +100,14 @@ def coming_down(arm, obstacles, q, rng):
     return None
 
 
+class Careful(flowing.KeepsOthers, flowing.Flowing):
+    """Gives up on arrival if another piece was pushed or the told one: the audit would refuse the answer."""
+
+
 def one_try(arm, slot, moment, hand, make):
     """In place of ``turn_data.grasp``: the nearest grasp once, or nothing."""
     demo_recorder.ATTEMPT_LIMIT, done = ONE_TRY_S, []
-    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 1, most=1, make=flowing.KINDS[FLOW]):
+    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 1, most=1, make=Careful if FLOW == 'arrived' else flowing.KINDS[FLOW]):
         done.append(report)
     demo_recorder.ATTEMPT_LIMIT = turning.PATIENT_S
     return done, going
