@@ -160,7 +160,7 @@ def raised_hands(arm, seed, options, raised):
 def nearest_grasps(arm, scene, target, toward, seed, finer=True):
     """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first, then, for lessons, the ``finer_grasps`` unless told not to. Not yet tested."""
     cloud, piece, seed = scene.clouds[target], rotation(scene.poses[target][3:]), np.asarray(seed, float)
-    if arm.lessons and abs((there := facing(arm, scene.centre(target), seed))[0] - seed[0]) > LOOKS_AWAY:
+    if arm.lessons and arm.faces and abs((there := facing(arm, scene.centre(target), seed))[0] - seed[0]) > LOOKS_AWAY:
         seed = there
     seed = seed - [0., 0., 0., .1, 0., 0.]  # Only the pan angle matters, and at its limit the wrist would not bend.
     bend, up = arm.bend(seed), int(np.abs(piece[2]).argmax())
@@ -217,7 +217,7 @@ def recorded_grasps(arm, scene, target, toward, finer=True):
     """
     cloud, centre, piece = scene.clouds[target], scene.centre(target), rotation(scene.poses[target][3:])
     start = arm.ik([*centre[:2], max(centre[2], TABLE_Z + .015)], 0., arm.home)
-    seed = np.r_[start, 0.] if start is not None else facing(arm, centre, arm.home) if arm.lessons else np.r_[arm.home[:5], 0.]
+    seed = np.r_[start, 0.] if start is not None else facing(arm, centre, arm.home) if arm.lessons and arm.faces else np.r_[arm.home[:5], 0.]
     bend, up = arm.bend(seed), int(np.abs(piece[2]).argmax())
     up = piece[:, up] * np.sign(piece[2, up])
     aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])
@@ -690,7 +690,7 @@ class Continuation:
                 why = 'no place for the pads on that side'
                 off = lambda option: (np.linalg.norm(option[1] - plan['pose'][:3]), turn_between(quaternion(option[2]), half))
                 very = [option for option in options if (away := off(option))[0] <= TWIN_LIKE[0] and away[1] <= TWIN_LIKE[1]]
-                nearly = [option for option in options if (away := off(option))[0] <= NEARLY_TWIN[0] and TWIN_LIKE[1] < away[1] <= NEARLY_TWIN[1]]
+                nearly = [option for option in options if (away := off(option))[0] <= NEARLY_TWIN[0] and TWIN_LIKE[1] < away[1] <= NEARLY_TWIN[1]] if self.arm.near_twins else []
                 for option in [*very[:TWINS_ASKED[0]], *nearly[:TWINS_ASKED[1]]]:
                     pose = np.r_[option[1], quaternion(option[2])]
                     if failed_before(pose, skip, self.arm.avoid):

@@ -395,7 +395,7 @@ def test_a_piece_held_in_the_air_is_let_down_before_the_next_grasp_is_planned(ar
         going = continuation.Continuation(episode, arm.site(hand(arm, .2, 0., .005)))
         going.look()
         episode.demo.plan = going.choose()
-        going.lift = lambda joints: episode.demo.recorder.move([np.r_[continuation.move_hand(arm, episode.demo.recorder.request, (0, 0, .01)), planner.CLOSED]], .8)
+        going.lift = lambda joints, rows: episode.demo.recorder.move([np.r_[continuation.move_hand(arm, episode.demo.recorder.request, (0, 0, .01)), planner.CLOSED]], .8)
         going.pick()
         return episode
     raised = begin().demo
@@ -419,7 +419,7 @@ def test_a_piece_already_between_the_jaws_is_lifted_without_letting_go(arm):
         going = continuation.Continuation(episode, arm.site(hand(arm, .2, 0., .005)))
         going.look()
         episode.demo.plan = going.choose()
-        going.lift = lambda joints: None
+        going.lift = lambda joints, rows: None
         going.pick()
         held['pressed'] = continuation.both_jaws_press(episode.demo.recorder)
         episode.demo.recorder.phase = 'move'

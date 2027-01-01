@@ -1376,6 +1376,7 @@ def work(job):
         demo_recorder.engine(wheels=args.data / 'engine')
         arm, rng = planner.Arm(str(args.data / 'robot' / ROBOT)), np.random.default_rng(seed)
         arm.slanted = True  # Goals far out are beyond an upright hand.
+        arm.near_twins = arm.faces = False  # As these answers were made from the start; the other loop has both on.
         for found in (kept_states if args.remake else early_state if args.early else policy_states if args.attempts else empty_states if args.empty else missed_states if args.missed else struck_state if args.after_stroke else whole_state if args.whole else recorded_state)(args, arm, name, seed, rng):
             if finished and found[2]['id'] in finished:
                 continue

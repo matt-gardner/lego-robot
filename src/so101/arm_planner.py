@@ -269,6 +269,9 @@ class Arm:
     lessons = True  # Whether a policy is to learn from what the planner does. Then the hand does not stand still between two motions, starts gently, keeps some room from pieces it passes,
     # turns the wrist the shorter way to one of two like grasps, and finer grasps follow right after the usual ones. The play page only wants the piece moved: there it is off,
     # and pushes end, tries to place are given up, and hands turn past the arm by rules that the loops do without so far.
+    near_twins = True  # Whether, for a shorter turn of the wrist, a grasp like the very twin but with another lean or jaws askew will do where the very twin is blocked.
+    faces = True  # Whether the leans of a grasp are taken for a base that faces the piece where the hand's own base does not.
+    shut_again_s = 0.  # Seconds in which jaws that hold a piece and had begun to open go back to their order to press; 0: at once.
 
     def __init__(self, path):
         from legophys import robot_file  # Optional native simulator dependency.

@@ -31,7 +31,6 @@ SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke wi
 CRUISE, SMALL_RISE = .006, .003  # Least height of a carried piece above the table, and metres that it rises while it goes across, not before.
 PIECE_ROOM = .0015  # Between a carried piece and others. Surface points lie 2 mm apart.
 TURNS_MORE, TURN_ROOM, TURN_MORE_RATE = tuple(math.radians(d) for d in (3, 6, 9, 13, 18, 25)), math.radians(3), 1.  # If the hand would jam against the arm: turned by the least of these more, by a little beyond that if it can be, at so many radians a second.
-SHUT_AGAIN_S = .2  # Seconds in which jaws that had begun to open go back to their order to press.
 JAMMED = 'hand would jam against the arm'
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
@@ -435,8 +434,8 @@ class Place(Going):
                 u = np.minimum(1., np.arange(1, len(way) + 1) * DT / .4)
                 way += np.outer(.4 * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), self.speed)
             way[:, 5] = CLOSED
-            if start[5] > CLOSED and arm.lessons:  # Jaws that had begun to open close again smoothly.
-                left = np.maximum(0., 1 - np.arange(1, len(way) + 1) * DT / SHUT_AGAIN_S)
+            if start[5] > CLOSED and arm.shut_again_s:  # Jaws that had begun to open close again smoothly.
+                left = np.maximum(0., 1 - np.arange(1, len(way) + 1) * DT / arm.shut_again_s)
                 way[:, 5] += (start[5] - CLOSED) * left * left * (3 - 2 * left)
             way = np.clip(way, self.trial.limits[:, 0], self.trial.limits[:, 1])
             shown = [way[i] for i in np.unique(np.linspace(FREE_AFTER * len(way), len(way) - 1, 20).astype(int))]
