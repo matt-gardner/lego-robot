@@ -4,8 +4,10 @@ Planning only reads geometry: it needs a robot model for kinematics, never a
 simulated pile. ``plan`` returns joint waypoints for one command or raises
 ``NoPlan``. The recorder executes the plan and decides whether it worked.
 """
+import copy
 from dataclasses import dataclass, field
 from functools import lru_cache
+import hashlib
 import json
 import math
 import os
@@ -16,6 +18,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 TABLE_Z = -0.003
+KNOWN = 200_000  # Answers that an arm remembers of each kind, some 60 MB.
 CLOSED = -0.17453
 OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring pieces.
 OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
@@ -35,6 +38,7 @@ EASY_GRASP_WIDTH = 0.012  # Tried first: opened wider, the hinged jaw hangs low 
 MIN_PAD_CONTACT = 0.0035  # Least height of piece between the pads.
 FINGER_HALF_WIDTH = 0.005
 MAX_SIDE_SLOPE = math.tan(math.radians(15))  # Steeper leans squeeze a piece out of the vertical jaws.
+BOLD_SIDE_SLOPE = math.tan(math.radians(25))  # For hands that shove; carrying it out decides whether the piece stays in the jaws.
 LOW_HEIGHT = 0.0065  # Tiles and plates lying flat, studs included.
 UNSUITED_SHARE = 0.1  # Chance of trying a low piece for a pickup, or a taller one for a push, relative to the suited kind.
 VIEW_PIXELS = 3072  # Visible target pixels required in a 640x480 wrist frame.
@@ -218,6 +222,26 @@ def thinned(tree, step=24, least=5000):
     return cKDTree(np.asarray(tree.data)[::step]) if tree.n >= least else None
 
 
+@lru_cache(maxsize=32)
+def contents(tree):
+    """What tells a tree from others with other points. The planner makes the same trees anew for each of its tries."""
+    return hashlib.sha256(np.ascontiguousarray(tree.data).tobytes()).digest()
+
+
+def any_within(tree, points, reach):
+    """Whether any of ``points`` is nearer than ``reach`` to one in ``tree``. Far quicker than to measure how near each is."""
+    return bool(np.isfinite(tree.query(points, distance_upper_bound=reach)[0]).any())
+
+
+def remembered(known, key, find):
+    """``find()``, asked once for each ``key``."""
+    if key not in known:
+        if len(known) >= KNOWN:
+            known.clear()
+        known[key] = find()
+    return known[key]
+
+
 def ball_of(hull):
     """Middle and radius of a ball that holds a ``Delaunay`` hull, made once."""
     if not hasattr(hull, 'ball'):
@@ -235,6 +259,9 @@ def box_of(hull):
 
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
+    touch, slope, shover = TOUCH, MAX_SIDE_SLOPE, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
+    pitches, twists, width = PITCHES, (0.,), MAX_GRASP_WIDTH  # Of a shover: leans, radians between the jaws' closing way and a piece's sides, both in the order in which they are tried, and widest grasp.
+    avoid = ()  # Grasps, as ``(site, wxyz)`` rows, that failed before.
     slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
 
     def __init__(self, path):
@@ -246,12 +273,13 @@ class Arm:
         low, high = np.asarray(self.world.arm_limits())[5]
         self.opened, self.fully_open = low + OPEN_FRACTION * (high - low), high
         self.shapes, self.hands = self.collision_shapes(self.robot.doc['description']), {}
+        self.known, self.solved, self.dropped = {}, {}, {}  # Answers of ``hand_hits``, ``ik`` and ``finger_drop``: a command that is tried again from the same state asks the same.
         boxes = [[box_points(shape['pose']['xyz'], shape['size'], shape['pose']['quat']) for shape in shapes if shape['kind'] == 'box'] for shapes in self.robot.doc['description']['links'][:2]]
         self.body = [(link, cKDTree(np.vstack(points))) for link, points in enumerate(boxes)]  # Shoulder and upper arm, which the hand can meet.
 
     @staticmethod
-    def collision_shapes(description):
-        """(link, kind, position, turn, [shape with margin, shape shrunk by TOUCH], reach) of every arm shape."""
+    def collision_shapes(description, touch=TOUCH):
+        """(link, kind, position, turn, [shape with margin, shape shrunk by ``touch``], reach) of every arm shape."""
         found = []
         for link, shapes in enumerate(description['links']):
             for shape in shapes:
@@ -260,7 +288,7 @@ class Arm:
                     corners = np.asarray(shape['vertices'], float).reshape(-1, 3)
                     out = corners - corners.mean(0)
                     length = np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-6)
-                    data = [Delaunay(corners.mean(0) + out * np.maximum(1 + margin / length, .1)) for margin in (MARGIN, -TOUCH)]
+                    data = [Delaunay(corners.mean(0) + out * np.maximum(1 + margin / length, .1)) for margin in (MARGIN, -touch)]
                     radius = np.linalg.norm(corners, axis=1).max()
                 elif kind == 'box':
                     data, radius = [size, size], np.linalg.norm(size)
@@ -274,6 +302,11 @@ class Arm:
 
     def ik(self, position, heading, seed, pitch=0.):
         """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""
+        key = np.r_[np.asarray(position, float), float(heading), np.asarray(seed, float), float(pitch)].tobytes()
+        found = remembered(self.solved, key, lambda: self._ik(position, heading, seed, pitch))
+        return None if found is None else found.copy()
+
+    def _ik(self, position, heading, seed, pitch):
         solve = lambda seed, **extra: self.robot.ik(self.world, 'grasp', list(map(float, position)), float(heading), seed=list(map(float, seed)), **extra)
         q, _, _, ok = solve(seed)
         for _ in range(2 if pitch else 0):  # The arm's plane depends on the pan angle, so refine it once.
@@ -332,7 +365,8 @@ class Arm:
             back = rotation(pose[3:]).T
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
-        return self._hits(links, FINGERS, tree, touch)
+        # Remembered for each finger, as only one of them moves with the jaw.
+        return any(remembered(self.known, (link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()), lambda: self._hits(links, (link,), tree, touch)) for link in FINGERS)
 
     def contact(self, site, turn, piece):
         """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
@@ -345,6 +379,9 @@ class Arm:
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
+        return remembered(self.dropped, (float(jaw), turn.tobytes()), lambda: self._finger_drop(turn, jaw))
+
+    def _finger_drop(self, turn, jaw):
         self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
         lowest = 0.
         for link, kind, position, shape_turn, shapes, _ in self.shapes:
@@ -356,6 +393,18 @@ class Arm:
                 heights = (turn @ offset + frame @ position)[2] + corners @ (frame @ shape_turn)[2]
                 lowest = min(lowest, heights.min() + (MARGIN if kind == 'mesh' else 0.))  # Mesh corners carry the margin.
         return -lowest
+
+    def shoving(self, by, **limits):
+        """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside. They may also hold a piece less squarely.
+
+        ``limits``: other ``pitches``, ``twists`` or ``width``.
+        """
+        other = copy.copy(self)
+        other.slope = BOLD_SIDE_SLOPE
+        vars(other).update(limits)
+        other.touch, other.shapes, other.hands = by, self.collision_shapes(self.robot.doc['description'], by), {}
+        other.known, other.dropped = {}, {}  # Its fingers press deeper, so what this arm remembers of hits is not true for it.
+        return other
 
     def _hits(self, links, moving, tree, touch):
         """A thinned tree answers first: a point inside it is one of the whole tree as well. Only if it has none is every point asked."""
@@ -370,7 +419,7 @@ class Arm:
             origin, base = frame if isinstance(links, dict) else (np.asarray(frame[:3]), rotation(frame[3:]))
             centre = origin + base @ position
             soft = touch and link in FINGERS
-            data, margin = shapes[soft], -TOUCH if soft else MARGIN
+            data, margin = shapes[soft], -self.touch if soft else MARGIN
             if kind == 'mesh':
                 middle, reach = ball_of(data)  # Much smaller than the ball round the shape's own origin.
                 near = tree.query_ball_point(centre + base @ (turn @ middle), reach)
@@ -517,7 +566,7 @@ def covered(scene, target):
     return count
 
 
-def grasp_sites(cloud, heading, floor=None):
+def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE, width=MAX_GRASP_WIDTH):
     """Places along a piece where both pads meet steep sides, nearest its middle first.
 
     ``cloud`` is in the gripper's own upright frame. Only the slice under the
@@ -535,17 +584,16 @@ def grasp_sites(cloud, heading, floor=None):
             continue
         side, height = across[near], cloud[near, 2]
         low, high = side.min(), side.max()
-        if high - low > MAX_GRASP_WIDTH:
+        if high - low > width:
             continue
-        levels = []
-        for z in np.arange(height.max(), height.min() - 1e-9, -.0005):
-            level = side[np.abs(height - z) <= .0011]  # Wider than half the sampling spacing, so both sides appear.
-            if len(level) >= 2 and np.ptp(level) >= .8 * (high - low):
-                levels.append((z, level.min(), level.max()))
-        if not levels:
+        z = np.arange(height.max(), height.min() - 1e-9, -.0005)
+        level = np.abs(height - z[:, None]) <= .0011  # Wider than half the sampling spacing, so both sides appear.
+        left, right = np.where(level, side, np.inf).min(1), np.where(level, side, -np.inf).max(1)
+        good = (level.sum(1) >= 2) & (right - left >= .8 * (high - low))
+        if not good.any():
             continue
-        z, left, right = np.array(levels).T
-        if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > MAX_SIDE_SLOPE:
+        z, left, right = z[good], left[good], right[good]
+        if np.ptp(z) > .002 and max(abs(np.polyfit(z, edge, 1)[0]) for edge in (left, right)) > slope:
             continue
         grip = max(min((z[0] + z[-1]) / 2, height.mean(), z[0] - .003), z[-1])
         deepest = grip + (PAD_BELOW - PAD_ABOVE) / 2
