@@ -26,7 +26,7 @@ import rl_sft
 W, F = Path(__file__).parent, b.ROOT / 'outputs/loop-1-fork-390'
 SAMPLES, STEP = W / 'fork-samples.pkl', int(os.environ.get('FORK_STEP', 920))
 RATES = dict(A=4e-5, B=1.2e-4, D=4e-5)  # D (262ce8a1, 11:00Z): WINDOWS=155, all answers in every step, as calm as a step of the loop (119); noisy small steps or looks?
-RATES['A30'] = RATES['A']
+RATES.update(A30=RATES['A'], F=RATES['D'], S=RATES['D'])  # F and S: foretell.py.
 LOOKS, WINDOWS = int(os.environ.get('LOOKS', 10)), int(os.environ.get('WINDOWS', 24))
 
 
@@ -103,7 +103,8 @@ def run(arm, name=None):
     mean = {k: state['mean'][k].to(p) for k, p in learns.items()}
     state = None
     gc.collect()
-    rows = list(L.states())
+    import foretell
+    rows, extra = list(L.states()), foretell.Extra(arm == 'S') if arm in ('F', 'S') else None
     policies = BatchPolicy(loaded, sizes=(8,))
 
     def ask(title):
@@ -121,6 +122,8 @@ def run(arm, name=None):
                     off = 1e3 * (np.asarray(b.p.hand(plan[min(k, 49)]), float) - r['hand'])
                     found[low + i]['plans'].append([k, float(off[2]), float(np.hypot(*off[:2])), float(beside(pose(plan[min(k, 49)]), r['pose']))])
         (out / f'asked-{title}.json').write_text(json.dumps(found))
+        if arm in ('D', 'F', 'S'):
+            foretell.measure(policies, out / f'foretold-{title}.pkl')
         right = {g: np.mean([np.mean([RIGHT(p) for p in r['plans']]) for r in found if r['group'] == g and r['row'] < 48]) for g in ('taught', 'untaught')}
         say(f'{arm} {title}: RIGHT taught {right["taught"]:.1%}, untaught {right["untaught"]:.1%} ({time.time() - began:.0f} s)')
 
@@ -160,6 +163,7 @@ def run(arm, name=None):
             batch['noise_of'] = torch.tensor([same.index(i) for i in same])
             lessons.zero_grad(set_to_none=True), masks.zero_grad()
             losses = trainer.supervised_batch_losses(policy, batch, config, 'mps', 'blind', False, 1., 1., 1., .1, micro_batch_size=4, accumulate_gradients=True, loss_scale=1., depth=(.02, .8, 1., 1.))[0]
+            told = extra.loss(trainer, policy, config) if extra else {}
             sizes = [float(torch.nn.utils.clip_grad_norm_(own, 10.)) for own in ([p for p in learns.values() if id(p) not in new and id(p) not in first], [p for p in learns.values() if id(p) in first], [p for p in learns.values() if id(p) in new])]
             if not np.isfinite(sum(sizes)):
                 raise FloatingPointError('the gradient of a lesson is not finite')
@@ -168,7 +172,7 @@ def run(arm, name=None):
             with torch.no_grad():
                 for k, p in learns.items():
                     mean[k].lerp_(p.detach(), 1 / 80)
-            row = dict(step=step, look=look, windows=len(windows), seconds=round(time.time() - began, 1), gradient=sizes, **{k: round(float(v), 4) for k, v in losses.items() if k.endswith('loss')})
+            row = dict(step=step, look=look, windows=len(windows), seconds=round(time.time() - began, 1), gradient=sizes, **{k: round(float(v), 4) for k, v in losses.items() if k.endswith('loss')}, **{f'foretold {k}': round(float(told[k]), 4) for k in ('box_loss', 'depth_loss') if k in told})
             log.write(json.dumps(row) + '\n'), log.flush()
         say(f"{arm} look {look}, step {step}, {seen} windows, action loss {row['action_loss']}, {row['seconds']} s a step, graphics {torch.mps.driver_allocated_memory() / 1e9:.1f} GB")
         if look in (3, 6, 10, 20, 30, 45, 60) and (WINDOWS < 100 or look in (10, 30, 60)):
