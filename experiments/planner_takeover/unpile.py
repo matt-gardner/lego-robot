@@ -128,9 +128,9 @@ def lay_aside(arm, scene, moved, new, rng):
     return None
 
 
-def unpile(arm, scene, rounds, rng):
-    """Yields ``(round, scene, pieces laid aside, grasps of the others)`` as long as there is a pile."""
-    moved, grasps = [], all_grasps.graspable(arm, scene)
+def unpile(arm, scene, rounds, rng, fine=True):
+    """Yields ``(round, scene, pieces laid aside, grasps of the others)`` as long as there is a pile. ``fine``: as in ``graspable``."""
+    moved, grasps = [], all_grasps.graspable(arm, scene, fine=fine)
     for number in range(1, rounds + 1):
         rest = [i for i in range(len(scene.poses)) if i not in moved]
         flat = planner.Scene([scene.parts[i] for i in rest], scene.poses[rest], [])
@@ -143,7 +143,7 @@ def unpile(arm, scene, rounds, rng):
             print('round', number, 'not made: no room, not at rest or a piece rolled away', flush=True)
             return
         scene, moved = laid
-        grasps = all_grasps.graspable(arm, scene, [i for i in range(len(scene.poses)) if i not in moved])
+        grasps = all_grasps.graspable(arm, scene, [i for i in range(len(scene.poses)) if i not in moved], fine)
         yield number, scene, moved, grasps
 
 
@@ -164,6 +164,7 @@ def main():
     parser.add_argument('--piles', nargs='+', required=True)
     parser.add_argument('--not-piles', nargs='*', type=Path, default=[])
     parser.add_argument('--engine', type=Path, help='folder with the physics engine for new recordings, if it is not installed')
+    parser.add_argument('--usual', action='store_true', help='look for the usual kinds of grasps only: finer leans and askew jaws take most of the time and fail more often')
     parser.add_argument('--places', type=int, default=2)
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--seed', type=int, default=1)
@@ -185,7 +186,7 @@ def main():
             turn = placement['pile_turn_rad']
             offset = scene.poses[0, :2] - planner.place_poses(own[:1], turn, (0., 0.))[0, :2]
             middle = np.median([scene.centre(i)[:2] for i in range(len(own))], 0)
-            for number, there, moved, grasps in unpile(arm, scene, args.rounds, rng):
+            for number, there, moved, grasps in unpile(arm, scene, args.rounds, rng, not args.usual):
                 about = min((i for i in range(len(own)) if i not in moved), key=lambda i: np.linalg.norm(there.centre(i)[:2] - middle))
                 x, y = there.centre(about)[:2]
                 placement = dict(target_azimuth_rad=math.atan2(y, x), target_radius_m=math.hypot(x, y), pile_turn_rad=turn)
