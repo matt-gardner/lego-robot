@@ -150,14 +150,15 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, 
 
 
 TURNED = 10., 40.  # Degrees.
-SHORT, SAME_GRASP, LEANS = (.035, .025, .015, .008, 0.), (.003, 8.), []  # Metres a hand stops short of the grasp along the line of sight; metres and degrees within which two grasps are the same one.
+LADDER, FARTHEST, HARD, LEAST_SHORT = 1.12, .130, .090, .006  # Picture sizes of pieces on a line of sight are powers of the first, so that pieces of different real size are met at the same picture size; metres from the camera to the grasp: the farthest, and from where the policy reads the distance wrong (1 January: 12 to 19 mm too near); metres short at least. The camera is 69 mm from the grasp point between the fingers.
+SAME_GRASP, LEANS = (.003, 8.), []  # Metres and degrees within which two grasps are the same one.
 LEANS_OF_PLAYS = Path('/mnt/data/lego-planner-takeover/work/leans-of-short-closings.json')  # Degrees the fingers lean toward the camera in the 34 first closings of rounds 1 to 7 that were short along the line of sight.
 
 
 def line_of_sight(arm, scene, target, obstacles, grasp, rng, turned=0.):
-    """``(grasp, lean, hands)``: joints of five hands that see ``grasp`` at the same place of the wrist picture, between the fingers, each short of it by one of ``SHORT``; None for a hand that is not free. Or None.
+    """``(grasp, what was drawn, hands)``: a list of ``(metres short, step of the ladder of picture sizes, joints or None if not free)``, first the hand that stands right, then the others from far to near. All see ``grasp`` at the same place of the wrist picture, between the fingers. Or None.
 
-    The four short ones have the same attitude: turned as at the grasp, or in a share ``turned`` of the sets by ``TURNED`` degrees off it, leaning as the policy's hands do. The grasp is the one that is nearest from 25 mm, so that the answers of all lead to it."""
+    The short ones have the same attitude: turned as at the grasp, or in a share ``turned`` of the sets by ``TURNED`` degrees off it, leaning as the policy's hands do. The grasp is the one that is nearest from 25 mm, so that the answers of all lead to it."""
     if not LEANS:
         LEANS.extend(json.loads(LEANS_OF_PLAYS.read_text()))
     lean, hands = math.radians(float(rng.choice(LEANS))), []
@@ -190,7 +191,7 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng, turned=0.):
         at = arm.ik(grasp['site'] - short * sight / np.linalg.norm(sight), heading, q, pitch)
         return None if at is None else np.r_[at, grasp['opened']]
     for _ in range(3):
-        from_there = hand(grasp, SHORT[1])
+        from_there = hand(grasp, .030)
         nearest = None if from_there is None else side.right_grasp(arm, scene, target, from_there)[0]
         if nearest is None:
             return None
@@ -200,10 +201,22 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng, turned=0.):
             break
     else:
         return None
-    for short in SHORT:
-        q = hand(grasp, short) if short else np.r_[grasp['at'], grasp['opened']]
-        hands.append(q if q is not None and side.free(arm, obstacles, q) and not arm.jams(q) else None)
-    return grasp, dict(lean_deg=round(math.degrees(lean), 1), turned_deg=round(math.degrees(turn), 1)), hands
+    at_grasp = hand(grasp, 0.)
+    if at_grasp is None:
+        return None
+    camera = arm.site(at_grasp, 'wrist_cam')
+    seen = (scene.clouds[target] - camera[:3]) @ planner.rotation(camera[3:])
+    flat = seen[:, :2] / np.abs(seen[:, 2:])
+    angles = np.arange(0, math.pi, math.pi / 12)
+    away = float(np.linalg.norm(grasp['site'] - camera[:3]))
+    extent = float(np.ptp(flat @ np.array([np.cos(angles), np.sin(angles)]), axis=0).max()) * away  # Metres across, as it is seen from here.
+    steps = range(math.ceil(math.log(extent / FARTHEST, LADDER)), math.floor(math.log(extent / (away + LEAST_SHORT), LADDER)) + 1)  # From far to near.
+    short = [(extent / LADDER ** step - away, step) for step in steps]
+    near = [row for row in short if row[0] + away < HARD]
+    some = [row for row in short if row[0] + away >= HARD] + ([near[int(rng.integers(len(near)))]] if near else [])
+    for short, step, q in ((0., None, np.r_[grasp['at'], grasp['opened']]), *((short, step, hand(grasp, short)) for short, step in some)):
+        hands.append((short, step, q if q is not None and side.free(arm, obstacles, q) and not arm.jams(q) else None))
+    return grasp, dict(lean_deg=round(math.degrees(lean), 1), turned_deg=round(math.degrees(turn), 1), across_mm=round(extent * 1e3, 1), camera_mm=round(away * 1e3, 1)), hands
 
 
 def same_grasp(arm, one, other):
@@ -302,14 +315,14 @@ def one_pile(job):
             if args.sight:
                 line = line_of_sight(arm, scene, target, obstacles, grasp, rng, args.turned)
                 since = spent('grasp', since)
-                if line is None or sum(q is not None for q in line[2]) < args.least_of_a_set or line[2][-1] is None:
+                if line is None or sum(q is not None for *_, q in line[2]) < args.least_of_a_set or line[2][0][2] is None:
                     rows.append(dict(piece=target, result='no line of sight' if line is None else 'too few hands of the line are free'))
                     continue
                 moving = bool(rng.random() < args.coming)
-            for number in range(len(SHORT) if line else args.tries or args.each):
+            for number in range(len(line[2]) if line else args.tries or args.each):
                 if line:
-                    done = [row for row in rows if row['piece'] == target and 'line' in row]
-                    if sum('saved' in row for row in done) + len(SHORT) - number < args.least_of_a_set:
+                    done = ['saved' in row for row in rows if row['piece'] == target and 'line' in row]
+                    if done and not done[0] or sum(done) + len(line[2]) - number < args.least_of_a_set:
                         break  # No set any more.
                 elif sum(row['piece'] == target and 'saved' in row for row in rows) == args.each or args.until and time.time() > args.until:
                     break
@@ -320,9 +333,9 @@ def one_pile(job):
                 coming = bool(little and rng.random() < args.coming)
                 shut = bool(not right and not little and rng.random() < (SHUT if like is None else .5))
                 if line:
-                    short, q = SHORT[number], line[2][number]
+                    short, step, q = line[2][number]
                     right, little, shut, coming = not short, bool(short), False, moving and short >= .015
-                    found = None if q is None else (q, dict(line[1], short_mm=round(short * 1e3)))
+                    found = None if q is None else (q, dict(line[1], short_mm=round(short * 1e3, 1), picture_step=step))
                 else:
                     found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut, like, little, coming)
                 way = coming_down(arm, obstacles, found[0], rng) if coming and found else None
@@ -395,7 +408,7 @@ def main():
     parser.add_argument('--little', type=float, default=0., help='share of the hands that do not stand right which are near misses: a little too high, beside or turned, jaws open')
     parser.add_argument('--coming', type=float, default=0., help='share of the near misses whose hand is still coming down, as in the plays')
     parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
-    parser.add_argument('--sight', action='store_true', help='sets on one line of sight instead: five hands that see the piece at the same place of the picture, 35, 25, 15, 8 and 0 mm short of its grasp; --coming is then the share of sets whose farther hands still come down')
+    parser.add_argument('--sight', action='store_true', help='sets on one line of sight instead: hands that see the piece at the same place of the picture, the grasp 69 to 130 mm from the camera, most beyond 90 mm, and one that stands right; --coming is then the share of sets whose farther hands still come down')
     parser.add_argument('--turned', type=float, default=0., help='with --sight: share of the sets whose short hands are turned 10 to 40 degrees off the grasp, all alike')
     parser.add_argument('--least-of-a-set', type=int, default=4, help='answers below which a set is given up')
     parser.add_argument('--longest', type=float, nargs=2, help='only pieces whose longest side is between these, in mm')
