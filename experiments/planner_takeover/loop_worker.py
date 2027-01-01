@@ -124,6 +124,8 @@ def audited_out(folder):
     named = [rule for rule in audit['named'] if rule in ('through itself', 'behind', 'reserved', 'never closes', 'both twins as far', 'not the short side')]
     if off_its_plan(Path(folder)):
         named.append('off its own plan')
+    if audit['side_mm'] < 6 and audit['turn_deg'] < 12:  # To rise and come down again at the same place teaches nothing.
+        named.append('stood right already')
     with np.load(Path(folder) / 'motion.npz') as file:
         phases, joints, told = file['tick_phase'], file['tick_joint_positions_rad'].astype(float), file['requested_joint_targets_rad'].astype(float)
     start = entry['decision_tick']
