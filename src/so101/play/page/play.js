@@ -14,22 +14,24 @@ const PULLS = {hand: "Drag to move the hand. Hold Shift to go up and down", lift
   3: "Drag to bend the wrist", 4: "Drag to twist the hand", 5: "Drag to open or close the gripper",
   base: "Drag to move the robot", turn: "Drag to turn the robot", piece: "Let go to drop it. R turns it, F tips it over"};
 const needsSpot = () => chosen.command === "place" || chosen.command === "push";
+const areaSize = () => Number($("area-size").value) / 200;  // The slider shows how wide the area is, in cm; the radius is sent, in metres.
 // The catalog's names tell which picture was printed on a piece, which nobody can see here.
 const nameOf = piece => (scene?.names[piece] ?? "Piece").replace(/\s+/g, " ").replace(/ with .*(Pattern|Print|Sticker).*$/i, "").replace(/(\d) +x +(?=\d)/g, "$1 × ").replace(/^[~=_]+/, "");
 
 let all, chosen = {command: "grasp", target: null, goal: null, model: "rl"}, scene = null, state = null, worker = {state: "off", text: "", usable: true};
-let picking = "piece", running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false, overArm = null;
+// A click on a piece chooses it, one on the table the target. `onPiece`: the next click is the target even if a piece lies there.
+let onPiece = false, running = false, thinking = false, byHand = false, limits = [], joints = [], blocked = null, jawSet = false, overArm = null;
 // The motion on show: `frames` of {t, arm, bodies}, the moment `at`, and whether it is live, playing or paused.
 let film = null, watched = null;
 
 const view = new View($("view"), {
   click({piece, point}) {
     if (running || !scene || film?.old) return;
-    if (picking === "spot" && needsSpot() && chosen.target !== null) choose({goal: [point[0], point[1]]});
-    else if (piece !== null) { choose({target: piece}); if (needsSpot() && !chosen.goal) picking = "spot"; show(); }
+    if (needsSpot() && (piece === null || onPiece)) { onPiece = false; choose({goal: [point[0], point[1]]}); }
+    else if (piece !== null) choose({target: piece});
   },
   hover(found) {
-    const spot = picking === "spot" && needsSpot() && chosen.target !== null, open = !running && !film?.old;
+    const open = !running && !film?.old, spot = needsSpot() && (onPiece || found?.piece === null);
     view.setHover(open && !spot && found ? found.piece : null);
     $("view").classList.toggle("pointing", Boolean(open && found && (spot || found.piece !== null)));
   },
@@ -137,7 +139,7 @@ async function setScene(next, bodies) {
 
 async function happened(event) {
   if (event.kind === "state") {
-    if (event.scene) { await setScene(event.scene, event.state.bodies); clearPicture(); picking = "piece"; }
+    if (event.scene) { await setScene(event.scene, event.state.bodies); clearPicture(); onPiece = false; }
     if (event.chosen) chosen = event.chosen;
     $("result").hidden = true;
     if (!event.scene && event.state.base.some((value, i) => value !== (all.scene ?? scene).base[i])) {  // The robot stands elsewhere now.
@@ -321,7 +323,7 @@ $("show-mask").onchange = () => { $("mask").hidden = $("mask-choice").hidden || 
 
 async function choose(change) {
   chosen = {...chosen, ...change};
-  if (change.command) picking = needsSpot() && chosen.target !== null ? "spot" : "piece";
+  if (change.command) onPiece = false;
   show();
   const told = await act("choose", chosen);
   $("spot-notes").textContent = told?.notes?.join(" ") ?? "";
@@ -334,8 +336,11 @@ for (const button of $("sizes").children) button.onclick = async () => {
   $("loading").classList.remove("done");
   if (await act("pile", {fewest: Number(button.dataset.fewest), most: Number(button.dataset.most)}) === null) $("loading").classList.add("done");
 };
-$("need-piece").onclick = () => { picking = "piece"; show(); };
-$("need-spot").onclick = () => { picking = "spot"; show(); };
+$("need-piece").onclick = () => { onPiece = false; show(); };
+$("need-spot").onclick = () => { onPiece = !onPiece; show(); };
+for (const button of $("area-choice").children) button.onclick = () => choose({area: button.dataset.area ? areaSize() : null});
+$("area-size").oninput = () => { chosen = {...chosen, area: areaSize()}; show(); };
+$("area-size").onchange = () => choose({area: areaSize()});
 $("model").onchange = () => choose({model: $("model").value});
 $("restore").onclick = () => act("restore");
 $("reset").onclick = () => act("reset");
@@ -471,10 +476,17 @@ function show() {
   const old = Boolean(film?.old), busy = running || Boolean(film?.finishing), told = old ? film.end.ended : running ? state ?? chosen : chosen;
   const spot = needsSpot(), target = old ? told.target : chosen.target, goal = old ? told.goal : spot ? chosen.goal : null;
   view.setTold(target);
-  view.setSpot(goal);
+  const wide = old ? told.area : chosen.command === "place" && chosen.area && goal ? [...goal, chosen.area] : null;
+  view.setSpot(wide ?? goal);
   $("pile-text").textContent = scene ? `Pile ${Number(scene.pile.slice(5))}, ${scene.parts.length} pieces.` : "No pile yet.";
   for (const button of $("commands").children) button.setAttribute("aria-checked", button.dataset.command === chosen.command);
-  $("command-text").textContent = SAYS[chosen.command];
+  $("command-text").textContent = chosen.command === "place" && chosen.area ? "Pick the piece up and put it down anywhere in the area. It may lie on other pieces." : SAYS[chosen.command];
+  $("area").hidden = chosen.command !== "place";
+  for (const button of $("area-choice").children) { button.setAttribute("aria-pressed", Boolean(button.dataset.area) === Boolean(chosen.area)); button.disabled = busy || old; }
+  $("area-row").hidden = !chosen.area;
+  if (chosen.area) $("area-size").value = Math.round(chosen.area * 200);
+  $("area-size").disabled = busy || old;
+  $("area-row").lastElementChild.textContent = `${$("area-size").value} cm`;
 
   const piece = $("need-piece"), place = $("need-spot");
   piece.classList.toggle("done", chosen.target !== null);
@@ -482,11 +494,12 @@ function show() {
   piece.title = piece.lastElementChild.textContent;
   place.parentElement.hidden = !spot;
   place.classList.toggle("done", chosen.goal !== null);
-  place.lastElementChild.textContent = chosen.goal ? "Target spot chosen" : "Click the target spot";
-  if (picking === "spot" && (!spot || chosen.target === null)) picking = "piece";
+  place.lastElementChild.textContent = onPiece ? "Click anywhere, also on a piece" : chosen.goal ? `Target ${chosen.area && chosen.command === "place" ? "area" : "spot"} chosen` : "Click the table for the target";
+  place.title = "Click the table to move the target. Press this first to put it where a piece lies.";
+  if (!spot) onPiece = false;
   const open = !busy && !old;
-  piece.classList.toggle("now", open && picking === "piece" && (spot || chosen.target === null));
-  place.classList.toggle("now", open && picking === "spot");
+  piece.classList.toggle("now", open && chosen.target === null);
+  place.classList.toggle("now", open && (onPiece || chosen.target !== null && !chosen.goal));
   if (!spot) $("spot-notes").hidden = true;
   $("model-notes").textContent = busy || old ? "" : unknownToModel();
   $("model-notes").hidden = !$("model-notes").textContent;
@@ -495,7 +508,7 @@ function show() {
   const decides = film?.planned ? `The planner looks for a way that works …${film.tried ? ` ${film.tried} tried` : ""}`
     : {loading: "The model is loading …", waiting: "The model is learning, the robot waits …", away: "Waiting for the model to come back …"}[worker.state] ?? "The robot decides …";
   $("hint").textContent = old ? "An earlier try" : film?.falls ? "The piece falls …" : running ? (thinking && film?.at >= film?.frames.at(-1).t - .05 ? decides : "")
-    : busy ? "" : overArm !== null ? PULLS[overArm] : chosen.target === null ? "Click the piece to work with" : picking === "spot" && !chosen.goal ? "Now click where it should go" : "";
+    : busy ? "" : overArm !== null ? PULLS[overArm] : onPiece ? "Click where it should go" : chosen.target === null ? "Click the piece to work with" : spot && !chosen.goal ? "Now click the table where it should go" : "";
   $("run").textContent = running ? "Stop" : `Run ${chosen.command}`;
   $("run").classList.toggle("stop", running);
   $("run").classList.toggle("second", !running && !$("result").hidden && !$("replay").hidden);  // Replay is the next click then.

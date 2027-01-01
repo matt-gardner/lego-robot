@@ -220,7 +220,7 @@ class Play:
         self.record = self.state = self.facts = self.runner = None
         self.stopping, self.pictures, self.meshes = False, {}, {}
         self.newest = None  # The latest picture, for a page that opens later; none once another pile is there.
-        self.chosen = dict(command='grasp', target=None, goal=None, model='rl')
+        self.chosen = dict(command='grasp', target=None, goal=None, area=None, model='rl')
         self.looks, self.looking = 0, threading.Lock()
 
     # events
@@ -318,10 +318,11 @@ class Play:
             raise Refused('Choose a command.')
         target = target if isinstance(target, int) and self.record and 0 <= target < len(self.record['parts']) else None
         goal = [float(goal[0]), float(goal[1])] if isinstance(goal, list) and len(goal) == 2 else None
-        before, self.chosen = self.chosen, dict(command=command, target=target, goal=goal, model=model)
+        area = float(body['area']) if isinstance(body.get('area'), (int, float)) and body['area'] > 0 else None  # The radius of a larger target.
+        before, self.chosen = self.chosen, dict(command=command, target=target, goal=goal, area=area, model=model)
         if before['target'] != target or before['model'] != model or before['command'] != command:
             self.look()
-        notes = self.physics('goal_notes', command, target, goal) if target is not None and goal is not None and command in ('place', 'push') else []
+        notes = self.physics('goal_notes', command, target, goal, area) if target is not None and goal is not None and command in ('place', 'push') else []
         return dict(notes=notes)
 
     def do_check(self, body):
@@ -393,7 +394,7 @@ class Play:
         if body.get('again'):
             state = self.physics('again')
         else:
-            state = self.physics('begin', chosen['command'], chosen['target'], chosen['goal'])
+            state = self.physics('begin', chosen['command'], chosen['target'], chosen['goal'], None, chosen['area'])
         self.state, self.stopping, self.newest = state, False, None
         self.physics.interrupt.clear()
         model = 'planner' if planned else chosen['model']

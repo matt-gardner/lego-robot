@@ -89,6 +89,7 @@ select { padding: 6px 8px; border: 1px solid #c9d1d9; border-radius: 8px; backgr
 #worker[data-state=away] i, #worker[data-state=gallery] i { background: var(--bad); }
 @keyframes pulse { to { opacity: .3; } }
 
+#area { margin-top: 6px; }
 .slider { display: grid; grid-template-columns: 92px 1fr 44px; gap: 8px; align-items: center; margin-top: 6px; font-size: 13.5px; }
 .slider.now span { color: var(--blue); font-weight: 600; }
 .slider input { width: 100%; min-width: 0; accent-color: var(--blue); }

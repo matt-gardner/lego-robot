@@ -234,6 +234,8 @@ class PolicyTrial:
             return error <= .008 and np.linalg.norm(centre[:2] - self.first[:2]) >= .01 and not recorder.touching
         height = float(demo.points()[:, 2].min() - planner.TABLE_Z)
         crept = self.opened is not None and np.linalg.norm(demo.pose[:3] - self.before[:3]) > .0005
+        if demo.area:
+            return self.most_lift >= LIFTED and demo.area_error() <= demo.area[2] and not recorder.touching and not crept
         return self.most_lift >= LIFTED and error <= .01 and abs(height) <= .001 and not recorder.touching and not crept
 
     def _judge(self):

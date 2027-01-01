@@ -363,6 +363,7 @@ class Demonstration:
     lifts, ends = 0, ()  # Of a push: times the hand rose between strokes, and why each stroke ended.
     blocked = ()  # Of a push: how the hand was turned each time it met the arm itself.
     lean = 0.  # Of a place: how far the hand leans as it lets go.
+    area = None  # Of a place: a circle (x, y, radius) in which the piece may come to rest anywhere, also on others, instead of flat on the table at the goal.
 
     def __init__(self, arm, scene, command, target, plan, saved=False):
         """``saved`` says that the scene's poses come from a recording and must be restored exactly."""
@@ -388,6 +389,10 @@ class Demonstration:
     def resting_centre(self):
         """The piece's bounding-box centre as it lies now, which a place brings to the goal."""
         return planner.box_centre(self.points())
+
+    def area_error(self):
+        """Metres from the middle of the area to the piece's."""
+        return float(np.linalg.norm(self.resting_centre()[:2] - self.area[:2]))
 
     def carried_along(self):
         """Farthest that another piece has come along in the hand with the target, in millimetres."""
@@ -578,6 +583,9 @@ class Demonstration:
         moved, support = float(np.linalg.norm(self.pose[:3] - first[:3]) * 1e3), float(sum(recorder.support))
         along = self.carried_along()
         good = error <= 10 and abs(height) <= 1 and moved <= .5 and not recorder.touching and support > 0 and along <= planner.CARRIED_ALONG * 1e3
+        if self.area:
+            error = self.area_error() * 1e3
+            good = error <= self.area[2] * 1e3 and moved <= .5 and not recorder.touching and along <= planner.CARRIED_ALONG * 1e3
         return good, dict(goal_error_mm=error, height_mm=height, tilt_deg=self.tilt(), rest_motion_mm=moved, carried_along_mm=along)
 
     def push(self, reach=None, speed=0., first=None):

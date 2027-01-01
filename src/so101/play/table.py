@@ -16,6 +16,7 @@ from so101 import all_grasps, command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
 from so101.grasp_continuation import quaternion
+from so101.play.area import LARGEST, SMALLEST, freest_spot
 from so101.play.base import HERE, seen_from
 from so101.policy_trial import LIFTED, SETTLE_S, PolicyTrial, next_frame_tick
 
@@ -28,7 +29,8 @@ PLANNING_S, WAY_S = 1800., 600.  # Seconds after which the planner looks for no 
 TWISTS, WIDEST = tuple(math.radians(degrees) for degrees in (0, 15, -15, 30, -30)), .026
 LEANS = tuple(math.radians(degrees) for degrees in (0, -7.5, 7.5, -15, 15, -22.5, 22.5, -30, 30, -37.5, -45, -52.5, -60, 37.5, 45))
 # What the planner allows itself where nothing gentler works, step by step: metres by which its fingers shove neighbours aside, jaws that close at a slant to the piece's sides, wider pieces, finer leans.
-SHOVES = (dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
+FLAT = dict(pitches=tuple(math.radians(degrees) for degrees in (-62.5, -67.5, -72.5, -77.5)), raised=tuple((math.radians(degrees), aside) for degrees, aside in ((10, .004), (10, -.004), (15, .004), (15, -.004), (15, .008), (15, -.008))))  # A hand nearly flat on the pile, which takes a plate by its thickness.
+SHOVES = (dict(by=.002, **FLAT), dict(by=.004, **FLAT), dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
 MOST_GRASPS = 6  # Failed grasps after which the planner takes no further step.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
 TABLE = 5.  # Metres from the robot to where the engine's table ends.
@@ -353,11 +355,13 @@ class Table:
 
     # --- commands ---------------------------------------------------------------------------------------------------
 
-    def goal_notes(self, command, target, goal):
-        """What speaks against this target spot, as texts for the person to see before the attempt."""
+    def goal_notes(self, command, target, goal, area=None):
+        """What speaks against this target spot, as texts for the person to see before the attempt. ``area``: the radius of a larger one, in which pieces may lie on each other."""
         self._need_pile()
         if goal is None or not 0 <= target < len(self.parts):
             return []
+        if area and command == 'place':
+            return [] if self._aim(target, goal, area) else ['The arm cannot get to any spot in this area. Move the area, or move or turn the robot.']
         notes, goal = [], np.asarray(goal, float)
         clouds = [planner.surface_points(raw) @ planner.rotation(pose[3:]).T + pose[:3] for raw, pose in zip(self.parts, np.asarray(self.demo.world.poses(), float))]
         middle = planner.box_centre(clouds[target])[:2]
@@ -371,8 +375,16 @@ class Table:
             notes.append('A push has to move the piece by at least 1 cm.')
         return notes
 
-    def begin(self, command, target, goal=None, limit_s=None):
-        """Get ready for a command from the present state. Returns the settled state, from which the model takes over."""
+    def _aim(self, target, goal, radius):
+        """The spot in a larger target area at which this piece has most room now."""
+        clouds = planner.Scene(self.parts, np.asarray(self.demo.world.poses(), float), []).clouds
+        return freest_spot(clouds[target], np.vstack([np.zeros((0, 3)), *(cloud for i, cloud in enumerate(clouds) if i != target)]), (*goal, radius), self.within_reach)
+
+    def begin(self, command, target, goal=None, limit_s=None, area=None):
+        """Get ready for a command from the present state. Returns the settled state, from which the model takes over.
+
+        ``area``: the radius of a circle round ``goal`` in which a placed piece may come to rest anywhere.
+        """
         self._need_pile()
         if command not in COMMANDS:
             raise Refused('The robot knows grasp, place, push and view.')
@@ -383,7 +395,10 @@ class Table:
             if goal is None or goal.shape != (2,) or not np.isfinite(goal).all():
                 raise Refused('Click the target spot first.')
             goal = goal.tolist()
-            if command == 'place' and not self.within_reach(goal):
+            if area and command == 'place':
+                area = [*goal, float(np.clip(area, SMALLEST, LARGEST))]
+                goal = self._aim(target, goal, area[2])
+            if command == 'place' and not (goal and self.within_reach(goal)):
                 raise Refused('The arm cannot get to that target spot. Choose another one, or move or turn the robot.')
         else:
             goal = None
@@ -399,6 +414,7 @@ class Table:
                 jaw = self.q[5]
             elif held is None:  # As in recordings: the gripper opens or closes while the scene settles.
                 jaw = self.arm.opened if command in ('grasp', 'place') else planner.CLOSED
+        demo.area = area if command == 'place' and area else None
         self.snapshot = Snapshot(FreeTrial(self.arm, demo, command, target, goal, limit_s, jaw, carry))
         return self._run()
 
@@ -483,6 +499,7 @@ class Table:
                 tick()
             arm, trial.freed = trial.demo.arm, freed
             trial.demo.recorder.tick, arm.shover, arm.other_grasps, arm.avoid, arm.slanted = watched, shover, others, tuple(avoid), True
+            arm.closes_here = shover is None and others is None  # Once, at the first step.
             return trial
 
         def ways():
@@ -553,8 +570,10 @@ class Table:
         return self.state() | dict(ended=self.verdict())
 
     def verdict(self):
-        outcome = self.trial.outcome()
-        return dict(outcome, command=self.trial.command, target=self.trial.demo.target, goal=self.trial.goal, reason=explain(self.trial.command, outcome))
+        outcome, area = self.trial.outcome(), self.trial.demo.area
+        if area:
+            outcome['area_error_mm'] = self.trial.demo.area_error() * 1e3
+        return dict(outcome, command=self.trial.command, target=self.trial.demo.target, goal=self.trial.goal, area=area, reason=explain(self.trial.command, outcome, area))
 
     def state(self):
         world, trial = self.demo.world, self.trial
@@ -562,7 +581,7 @@ class Table:
                      bodies=np.asarray(world.poses(), float).tolist(), running=self.running, base=[float(value) for value in self.base], time=0., held=self.holding(), can_repeat=self.snapshot is not None)
         if trial is not None:
             shown.update(time=(len(trial.demo.recorder.requested) - trial.first_tick) * DT, limit=(trial.last_tick - trial.first_tick) * DT,
-                         command=trial.command, target=trial.demo.target, goal=trial.goal, now=trial.now())
+                         command=trial.command, target=trial.demo.target, goal=trial.goal, area=trial.demo.area, now=trial.now())
         return shown
 
     def motion(self):
@@ -570,10 +589,18 @@ class Table:
         return self.trial.demo.recorder.channels()
 
 
-def explain(command, outcome):
+def explain(command, outcome, area=None):
     """The verdict in plain words. It only retells what the checks measured."""
     measured, progress = outcome['measured'], outcome['progress']
     lifted, off = progress['most_lift_mm'], progress.get('final_goal_error_mm')
+    if area and outcome['success']:
+        return f"The piece lies still inside the area, {outcome['area_error_mm'] / 10:.1f} cm from its middle."
+    if area and lifted >= 10 and off is not None:
+        begin, inside = 'You stopped it. ' if outcome['failure'] == 'stopped' else 'Time ran out. ', outcome['area_error_mm'] <= area[2] * 1e3
+        if inside and measured.get('carried_along_mm', 0.) > planner.CARRIED_ALONG * 1e3:
+            return begin + f"The piece is in the area, but the hand carried another piece {measured['carried_along_mm'] / 10:.0f} cm along with it."
+        return begin + ('The piece is in the area, but did not lie still there with the fingers off it for a second.' if inside
+                        else f"It ended {outcome['area_error_mm'] / 10 - area[2] * 100:.1f} cm outside the area.")
     if outcome['success']:
         if command == 'grasp':
             return f"Both fingers held the piece at least {measured['rise_mm'] / 10:.1f} cm up for 1.4 seconds."

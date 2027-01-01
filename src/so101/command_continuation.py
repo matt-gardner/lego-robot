@@ -419,6 +419,8 @@ class Place(Going):
             if path is None or above is None:
                 continue
             across, down, turned = path
+            if demo.area:
+                down = self.onto_pile(down, held)
             level = np.vstack([np.r_[above, CLOSED], across])
             length = np.linalg.norm(np.diff([arm.site(q)[:3] for q in level], axis=0), axis=1).sum()
             seconds = max(LEAST_S, length / .05 if length > .1 else 2 * math.sqrt(length / .1), abs(extra) / TURN_MORE_RATE)
@@ -449,6 +451,13 @@ class Place(Going):
             else:
                 found.append((rise, way, down, turned))
         return found, JAMMED if jammed and not arm.lessons else why
+
+    def onto_pile(self, down, held):
+        """``down`` as far as nothing is in the way; the piece is let go there and falls the rest. ``held(q)``: its points in the hand at ``q``."""
+        for number, q in enumerate(down):
+            if self.arm.hits(np.r_[q[:5], self.arm.opened], self.others, touch=True) or self.meets(held(q)):
+                return down[:number]
+        return down
 
     def way_down(self, down):
         """The orders to the table along ``down``, which begins above the goal. It sinks from the first moment, as in recordings; what the hand is off is put right meanwhile."""

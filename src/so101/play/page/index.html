@@ -57,6 +57,10 @@
       <li><button id="need-piece"><i></i><span></span></button></li>
       <li><button id="need-spot"><i></i><span></span></button></li>
     </ol>
+    <div id="area" hidden>
+      <div class="row" id="area-choice"><button title="Flat on the table, at most 1 cm off">Exact spot</button><button data-area="1" title="Anywhere in a circle, also on other pieces">Larger area</button></div>
+      <label class="slider" id="area-row"><span>Area width</span><input type="range" id="area-size" min="4" max="24" step="1" value="12"><output></output></label>
+    </div>
     <p id="spot-notes" class="warning" hidden></p>
     <p id="model-notes" class="warning" hidden></p>
     <label class="field">Model <select id="model"></select></label>

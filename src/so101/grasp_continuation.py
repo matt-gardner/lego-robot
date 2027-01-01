@@ -71,6 +71,7 @@ STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and secon
 FINE_LEANS, FINE_TURNS = np.radians([0., -5., 5., -10., 10., -20., 20., -25., 25., -35., 35.]), np.radians([0., -6., 6., -12., 12.])  # Leans, and turns of the jaws against the piece's sides, that are tried once all usual ones fail.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
 LOOKS_AWAY = math.radians(15)  # Of the base, from the direction to the piece: beyond it leans are taken for a base that faces the piece.
+RISE_TURN = math.radians(8)  # How far the hand may turn while it lifts straight up. Five joints cannot keep every attitude.
 TWISTS = 0.,  # Radians between the jaws' closing way and a piece's sides, in the order in which they are tried. Recordings always close square on.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
 TWIN_FROM, TWIN_LIKE, NEARLY_TWIN, TWINS_ASKED = 80., (.03, math.radians(8)), (.02, math.radians(29)), (24, 400)  # Degrees of the wrist from which the same grasp half a turn round is asked for; metres and turn within which one is that; the same for one with other leans or jaws askew, asked for where the very twin is blocked; and how many of each are tried.
@@ -141,6 +142,20 @@ def facing(arm, centre, seed):
     return seed
 
 
+def raised_hands(arm, seed, options, raised):
+    """``options`` with the hand raised as ``Arm.raised`` says, the first way for all of them first.
+
+    A plate that lies on others is taken by its thickness with a hand nearly flat on the pile. Parallel to the plate its lower finger does not get under it;
+    tipped up a little, and a little higher, it does. ``grasp_sites`` offers only hands whose pads meet the sides squarely.
+    """
+    for less, aside in raised:
+        for cost, site, _, _, heading, pitch in options:
+            pitch = pitch - math.copysign(less, pitch)
+            lean = arm.lean(seed, pitch)
+            turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+            yield cost, site + turn[:, 0] * aside, turn, lean, heading, pitch
+
+
 def nearest_grasps(arm, scene, target, toward, seed, finer=True):
     """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first, then, for lessons, the ``finer_grasps`` unless told not to. Not yet tested."""
     cloud, piece, seed = scene.clouds[target], rotation(scene.poses[target][3:]), np.asarray(seed, float)
@@ -166,6 +181,7 @@ def nearest_grasps(arm, scene, target, toward, seed, finer=True):
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
     found = sorted(found, key=lambda row: row[0])
+    found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
     return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
@@ -219,6 +235,7 @@ def recorded_grasps(arm, scene, target, toward, finer=True):
                 site = lean @ local
                 found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     found = [option for _, option in sorted(found, key=lambda row: row[0])]
+    found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
     return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
@@ -480,6 +497,35 @@ def move_hand(arm, joints, shift):
             slope[:, joint] = (arm.site(moved)[:3] - here) / 1e-4
         q[:4] += np.clip(np.linalg.pinv(slope, rcond=1e-2) @ (goal - here), -.1, .1)
     return None
+
+
+def straight_rise(arm, joints, height, step=.0025, lever=.03):
+    """Arm joints, one row every ``step`` metres, that raise the hand straight up by ``height`` and keep how it is turned. None if the arm does not get there.
+
+    Joints that go straight to the end of a lift lean the hand over on the way, and what lies loose on a piece then stays on it.
+    """
+    q, rows = np.array(joints, float), []
+    start = arm.site(q)
+    turn = rotation(start[3:])
+
+    def missing(q, goal):
+        site = arm.site(q)
+        off = turn @ rotation(site[3:]).T
+        return np.r_[goal - site[:3], .5 * lever * np.array([off[2, 1] - off[1, 2], off[0, 2] - off[2, 0], off[1, 0] - off[0, 1]])]
+    for up in np.linspace(0., height, max(2, math.ceil(height / step) + 1))[1:]:
+        goal = start[:3] + [0., 0., up]
+        for _ in range(40):
+            left = missing(q, goal)
+            if np.linalg.norm(left[:3]) < 3e-4:
+                break
+            slope = np.stack([(left - missing(q + 1e-4 * np.eye(len(q))[joint], goal)) / 1e-4 for joint in range(5)], 1)
+            q[:5] += np.clip(np.linalg.solve(slope.T @ slope + 1e-5 * np.eye(5), slope.T @ left), -.1, .1)
+        else:
+            return None
+        if np.abs(q[:5] - np.asarray(joints, float)[:5]).max() > 1. or turn_between(start[3:], arm.site(q)[3:]) > RISE_TURN:
+            return None
+        rows.append(q[:5].copy())
+    return rows
 
 
 class Continuation:
@@ -766,13 +812,17 @@ class Continuation:
         near = min(plan['opened'], plan['meets'] + .05)
         demo.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
         recorder.hold(.3)
-        self.lift(plan['lift'])
+        height = self.arm.site(np.r_[plan['lift'], CLOSED])[2] - self.arm.site(np.r_[plan['grip'], CLOSED])[2]
+        rows = None if self.arm.lessons else straight_rise(self.arm, recorder.request, height)
+        self.lift(rows[-1] if rows else plan['lift'], rows=rows)
 
-    def lift(self, joints, speed=None):
-        """Raise the piece; with ``speed`` as the rest of a lift that has begun."""
+    def lift(self, joints, speed=None, rows=()):
+        """Raise the piece; with ``speed`` as the rest of a lift that has begun, with ``rows`` through these joints."""
         demo, end = self.demo, np.r_[joints, CLOSED]
         demo.phase('lift')
-        if speed is None:
+        if rows:
+            self.recorder.move([np.r_[row, CLOSED] for row in rows], LIFT_S)
+        elif speed is None:
             self.recorder.move([end], LIFT_S)
         elif np.abs(end - self.recorder.request).max() > .01:
             self.go_on(end, np.r_[speed[:5], 0.], LIFT_S)
@@ -780,8 +830,8 @@ class Continuation:
         if demo.pose[2] - demo.start[2] < .01:
             raise demo_recorder.Failed('piece was not picked up')
 
-    def carry_on(self):
-        """In place of ``Demonstration.pick`` when the piece is already between the jaws."""
+    def carry_on(self, lifts=LIFTS):
+        """In place of ``Demonstration.pick`` when the piece is already between the jaws. ``lifts``: metres to raise it by, the first that the arm can."""
         recorder, demo = self.recorder, self.demo
         joints = recorder.request.copy()
         orders = np.asarray(recorder.requested[-round(HOLD_S / DT):], float)[:, 5] < CLOSED + .02
@@ -794,12 +844,13 @@ class Continuation:
                 recorder.move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else CLOSE_S)
         recorder.hold(0. if self.pressed and not shut_s else HOLD_S - shut_s)
         done = max(0., float(demo.pose[2] - demo.start[2])) if self.pressed and shut_s else 0.  # Of the lift.
-        raised = next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., max(0., d - done)))) is not None), None)
+        rows = [] if self.arm.lessons or done > .001 else next((rows for d in lifts if (rows := straight_rise(self.arm, joints, d))), [])
+        raised = rows[-1] if rows else next((q for d in lifts if (q := move_hand(self.arm, joints, (0., 0., max(0., d - done)))) is not None), None)
         if raised is None:
             raise demo_recorder.Failed('cannot rise any further')
         turn = rotation(self.arm.site(joints)[3:])
         demo.plan = dict(heading=math.atan2(turn[1, 0], turn[0, 0]), pitch=0.)
-        self.lift(raised, *([self.speed] if done > .001 else []))
+        self.lift(raised, self.speed if done > .001 else None, rows)
 
     def go_on(self, end, speed, whole):
         """Finish a motion of ``whole`` seconds that has reached this ``speed``, in the time that is left of it."""
@@ -832,6 +883,9 @@ class Continuation:
         try:
             if kind == 'carry on':
                 demo.pick = self.carry_on  # The piece's rise is still measured from where the attempt found it.
+            elif kind == 'close here':
+                self.look()
+                demo.pick = lambda: self.carry_on((height,))
             else:
                 near = np.linalg.norm(self.arm.site(demo_joints(demo))[:3] - planner.box_centre(demo.points())) < NEAR
                 if kind == 'back up':
@@ -969,6 +1023,8 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     first, done = make(begin(), toward, pressed), 0
     touches = bool(first.touches)
     kinds = ['carry on'] if pressed or closing and first.surrounds() or first.closes() or first.in_place() else []
+    if first.arm.closes_here and not first.held() and not first.stuck and first.surrounds():
+        kinds.append('close here')  # Whatever the list of grasps says: the engine shows whether it holds.
     if first.touches:
         kinds += ['small move', 'back up']
     elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points(), first.straight_from):
@@ -986,9 +1042,9 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
             if worked or stop:
                 return
             continue
-        for height in BACK_UP if kind == 'back up' else (None,):
+        for height in BACK_UP if kind == 'back up' else LIFTS[::2] if kind == 'close here' else (None,):
             skip = []
-            for _ in range(1 if kind == 'carry on' else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
+            for _ in range(1 if kind in ('carry on', 'close here') else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
                 if done >= most:
                     return
                 going, first = first or make(begin(), toward, pressed), None

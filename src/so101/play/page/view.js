@@ -61,6 +61,11 @@ export class View {
     scene.add(this.pile, this.robot);
 
     this.ring = this.marker(SPOT);
+    this.area = new THREE.Group();
+    const glass = opacity => new THREE.MeshBasicMaterial({color: SPOT, transparent: true, opacity, depthWrite: false, toneMapped: false});
+    this.area.add(new THREE.Mesh(new THREE.CircleGeometry(1, 96), glass(.2)), new THREE.Mesh(new THREE.RingGeometry(.975, 1, 96), glass(.95)));
+    this.area.visible = false;
+    scene.add(this.area);
     this.outline = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({color: TOLD, side: THREE.BackSide}));
     this.outline.material.onBeforeCompile = shader => {  // The same shape a little larger, seen from behind: a clear edge around the piece.
       shader.vertexShader = shader.vertexShader.replace("#include <begin_vertex>", "vec3 transformed = position + normal * 0.0009;");
@@ -548,15 +553,19 @@ export class View {
     this.touch();
   }
 
-  /** The target spot, with a see-through copy of the piece as it would lie there. */
+  /** The target spot, with a see-through copy of the piece as it would lie there. With a third number, its radius, the target is an area. */
   setSpot(spot) {
     this.touch();
-    this.ring.visible = this.spotPin.visible = Boolean(spot);
+    const wide = spot?.length === 3;
+    this.area.visible = wide;
+    this.ring.visible = Boolean(spot) && !wide;
+    this.spotPin.visible = Boolean(spot);
     if (this.ghost) { this.scene.remove(this.ghost); this.ghost.material.dispose(); this.ghost = null; }
     if (!spot) return;
+    if (wide) { this.area.position.set(spot[0], spot[1], TABLE + .0004); this.area.children[0].scale.setScalar(spot[2]); this.area.children[1].scale.setScalar(spot[2]); }
     this.ring.position.set(spot[0], spot[1], TABLE + .0004);
     this.spotPin.position.set(spot[0], spot[1], TABLE);
-    if (this.told === null) return;
+    if (this.told === null || wide) return;
     const piece = this.pieces[this.told], ghost = this.ghost = new THREE.Mesh(piece.geometry, new THREE.MeshStandardMaterial({color: SPOT, transparent: true, opacity: .38, depthWrite: false, roughness: .5}));
     ghost.quaternion.copy(piece.quaternion);
     const box = new THREE.Box3().setFromObject(ghost, true), middle = box.getCenter(new THREE.Vector3());
