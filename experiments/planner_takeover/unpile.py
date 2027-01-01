@@ -22,7 +22,7 @@ from pathlib import Path
 import zlib
 
 import numpy as np
-from scipy.spatial import cKDTree
+from scipy.spatial import Delaunay, cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
 from guard import guard_piles
@@ -35,7 +35,7 @@ from so101.pile_state import load_pile
 
 APART, FROM_PILE = .03, .04  # Metres between pieces laid aside, and from them to the pile.
 BEHIND = math.radians(100)  # How far to either side of straight behind the pile a piece may lie.
-FARTHEST, EDGE = .37, .60  # Metres from the middle of the pile: where a piece may be laid, and where one counts as gone from the table.
+FARTHEST, EDGE = .50, .70  # Metres from the middle of the pile: where a piece may be laid, and where one counts as gone from the table.
 SETTLE_S, STILL_S, STILL = 3., .5, .002  # A state is at rest if no piece moves farther than this in the time.
 TRIES, LEAST = 4, 5  # Times that pieces are laid down anew; pieces that must stay in the pile.
 
@@ -45,8 +45,24 @@ def back(poses, turn, offset):
     return planner.place_poses(planner.place_poses(poses, 0., (-offset[0], -offset[1])), -turn, (0., 0.))
 
 
+def footprint(cloud, spacing=.006):
+    """What a piece covers seen from above, as points. The surface points of a large plate leave its middle empty."""
+    flat = cloud[:, :2]
+    low, high = flat.min(0), flat.max(0)
+    grid = np.stack(np.meshgrid(*(np.arange(a, b, spacing) for a, b in zip(low, high))), -1).reshape(-1, 2)
+    return np.vstack([flat, grid[Delaunay(flat).find_simplex(grid) >= 0]])
+
+
+def apart(scene, pieces):
+    """Whether each of ``pieces`` lies singly: ``APART`` from all others seen from above, but for a millimetre."""
+    covers = [footprint(cloud) for cloud in scene.clouds]
+    owner = np.repeat(np.arange(len(covers)), [len(c) for c in covers])
+    everything = np.vstack(covers)
+    return all(cKDTree(covers[i]).query(everything[owner != i], distance_upper_bound=APART)[0].min() > APART - .001 for i in pieces)
+
+
 def spots_for(points, radii, middle, lying, rng):
-    """A free spot on the table for each radius, behind the pile as seen from the robot, scattered over the nearest third of the free ones; None if there is no more room. ``lying``: ``(x, y, radius)`` of pieces already there."""
+    """A free spot on the table for each radius, behind the pile as seen from the robot, scattered over the nearest third of the free ones; None where there is no room. ``lying``: ``(x, y, radius)`` of pieces already there."""
     away, lying, found = math.atan2(middle[1], middle[0]), list(lying), []
     axis = np.arange(-FARTHEST, FARTHEST, .01)
     grid = np.stack(np.meshgrid(axis, axis), -1).reshape(-1, 2)
@@ -61,7 +77,8 @@ def spots_for(points, radii, middle, lying, rng):
             free &= np.linalg.norm(grid - [x, y], axis=1) > radius + other + APART
         free = np.flatnonzero(free)
         if not len(free):
-            return None
+            found.append(None)
+            continue
         found.append(grid[free[rng.integers(len(free) // 3 + 1)]])
         lying.append((*found[-1], radius))
     return found
@@ -80,26 +97,34 @@ def stir(before, after):
 
 
 def lay_aside(arm, scene, moved, new, rng):
-    """The scene at rest with the ``new`` pieces laid beside those in ``moved``, or None."""
+    """``(scene at rest, pieces laid aside)`` with the ``new`` pieces beside those in ``moved``, or None. A piece for which there is no room stays in the pile."""
     parts, poses = scene.parts, np.array(scene.poses, float)
     clouds = {i: planner.surface_points(parts[i]) for i in (*moved, *new)}
-    radius = {i: float(np.linalg.norm(cloud - planner.box_centre(cloud), axis=1).max()) for i, cloud in clouds.items()}  # Whichever way it topples.
-    stay = [i for i in range(len(poses)) if i not in clouds]
-    middle = np.median([scene.centre(i)[:2] for i in stay], 0)
+    clouds = {i: cloud - planner.box_centre(cloud) for i, cloud in clouds.items()}  # Each about its own middle, so that it fits into the circle of its radius whichever way it topples.
+    own_middle = {i: planner.box_centre(planner.surface_points(parts[i])) for i in clouds}
+    radius = {i: float(np.linalg.norm(cloud, axis=1).max()) for i, cloud in clouds.items()}
+    lying = [(*(poses[i, :3] + planner.rotation(poses[i, 3:]) @ own_middle[i])[:2], radius[i]) for i in moved]
     order = sorted(new, key=lambda i: -radius[i])
-    spots = spots_for(np.vstack([scene.clouds[i] for i in stay]), [radius[i] for i in order], middle, [(*scene.centre(i)[:2], radius[i]) for i in moved], rng)
-    if spots is None:
+    while True:
+        stay = [i for i in range(len(poses)) if i not in moved and i not in order]
+        middle = np.median([scene.centre(i)[:2] for i in stay], 0)
+        spots = spots_for(np.vstack([footprint(scene.clouds[i]) for i in stay]), [radius[i] for i in order], middle, lying, rng)
+        if all(spot is not None for spot in spots):
+            break
+        order = [i for i, spot in zip(order, spots) if spot is not None]  # The others stay, and need their own room.
+    if not order:
         return None
+    laid = [*moved, *order]
     for _ in range(TRIES):  # The first time a piece may topple or roll; then it is put back as it came to lie.
         for i, spot in zip(order, spots):
-            cloud = clouds[i] @ planner.rotation(poses[i, 3:]).T
-            poses[i] = [*(spot - planner.box_centre(cloud)[:2]), planner.TABLE_Z + .0003 - cloud[:, 2].min(), *poses[i, 3:]]
+            turn = planner.rotation(poses[i, 3:])
+            poses[i, :3] = [*spot, planner.TABLE_Z + .0003 - (clouds[i] @ turn.T)[:, 2].min()] - turn @ own_middle[i]
         poses = run(arm, parts, poses, SETTLE_S)[1]
         now = planner.Scene(parts, poses, [])
         if any(np.linalg.norm(now.centre(i)[:2] - middle) > EDGE or cloud[:, 2].min() < planner.TABLE_Z - .005 for i, cloud in enumerate(now.clouds)):
             continue
-        if stir(*run(arm, parts, poses, STILL_S)) <= STILL and all(cKDTree(now.others(i)).query(now.clouds[i])[0].min() > APART - .001 for i in clouds):
-            return now
+        if stir(*run(arm, parts, poses, STILL_S)) <= STILL and apart(now, laid):
+            return now, sorted(laid)
     return None
 
 
@@ -113,11 +138,11 @@ def unpile(arm, scene, rounds, rng):
         if len(rest) - len(new) < LEAST:
             print('round', number, 'not made: too few pieces would stay in the pile', flush=True)
             return
-        scene = lay_aside(arm, scene, moved, new, rng)
-        if scene is None:
+        laid = lay_aside(arm, scene, moved, new, rng)
+        if laid is None:
             print('round', number, 'not made: no room, not at rest or a piece rolled away', flush=True)
             return
-        moved = sorted(moved + new)
+        scene, moved = laid
         grasps = all_grasps.graspable(arm, scene, [i for i in range(len(scene.poses)) if i not in moved])
         yield number, scene, moved, grasps
 
