@@ -107,6 +107,8 @@ def audited(folder):
         sight = turned_blind.study(dict(folder=str(folder)))
         if sight.get('closes') is None:
             named.append('never closes')
+        elif sight.get('seen150') is None:
+            named.append('never in view before the jaws close')  # Nothing in the pictures tells which piece is meant.
         facts, why = twin_rule.twin_of(place_error.ARM, folder)
         twin_rule.keep(folder, facts)
         if why:
