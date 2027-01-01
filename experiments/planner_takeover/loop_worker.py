@@ -332,11 +332,14 @@ class Open:
         return self.looked and not self.out and self.next() is None
 
 
+KEEP_ON, BEHIND, FIRST_BY, ROOM_GB, LOAD_LIMIT = 2, 10, 20., 8.8, Path('/tmp/planner/LOAD-LIMIT.txt')  # Generators that go on while plays wait, and their nice value; seconds to the first answer in the middle, and GB in use, above which they pause too; where a pause for all is told.
+
+
 class Others:
-    """The generators beside this worker (standing hands, moved robot). They pause while failed plays wait, and go on afterwards; their memory stays."""
+    """The generators beside this worker (standing hands, moved robot). They pause while failed plays wait, but for a few, and go on afterwards; their memory stays."""
 
     def __init__(self):
-        self.paused = False
+        self.paused = self.late = False
         self.let(True)
 
     @staticmethod
@@ -350,13 +353,26 @@ class Others:
         mothers = {pid for pid, (_, words) in rows.items() if words.split(b'\0')[1:2] and words.split(b'\0')[1].endswith((b'/stand_mass.py', b'/elsewhere.py', b'/wrong_piece.py'))}
         return [pid for pid, (mother, words) in rows.items() if mother in mothers and b'spawn_main' in words]
 
-    def let(self, go):
-        for pid in self.workers():  # Also those that were begun since.
+    def let(self, go, keep=0):
+        """``keep``: so many of the set makers go on all the same, behind everything else; the oldest, so that those begun first also end."""
+        workers = sorted(self.workers())
+        for number, pid in enumerate(workers):  # Also those that were begun since.
             try:
-                os.kill(pid, signal.SIGCONT if go else signal.SIGSTOP)
+                if not go and number < keep and os.getpriority(os.PRIO_PROCESS, pid) < BEHIND:
+                    os.setpriority(os.PRIO_PROCESS, pid, BEHIND)
+                os.kill(pid, signal.SIGCONT if go or number < keep else signal.SIGSTOP)
             except OSError:
                 pass
         self.paused = not go
+
+    def keep(self, firsts):
+        """How many may go on while plays wait (coordinator, 1 January): none once the first answers come too late, for good, and none while memory is short or all are told to pause."""
+        last = firsts[-30:]
+        if len(last) >= 10 and np.median(last) > FIRST_BY and not self.late:
+            self.late = True
+            print(time.strftime('%T', time.gmtime()), f'set makers pause again with every play: first answers after {np.median(last):.0f} s', flush=True)
+        told = ([line for line in LOAD_LIMIT.read_text().splitlines() if 'SWAP' in line or 'HOLD' in line] or ['over'])[-1] if LOAD_LIMIT.exists() else 'over'
+        return 0 if self.late or memory_gb() > ROOM_GB or 'over' not in told else KEEP_ON
 
 
 def memory_gb():
@@ -576,7 +592,7 @@ def run(args):
                     else:
                         plays[line['attempt']] = Open(line, now)
                 if bool(plays) != others.paused or plays:
-                    others.let(not plays)
+                    others.let(not plays, others.keep(desk.firsts))
             for key, (began, answer) in list(out.items()):
                 if answer.ready():
                     del out[key]
