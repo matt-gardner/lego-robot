@@ -66,6 +66,7 @@ THERE = .003, math.radians(3), .05  # Metres, turn and jaw angle left of a way t
 HELD_OFF = .006, math.radians(6)  # The same for a hand that another piece keeps from its place although it is told to be there.
 MEETS_STEP = .085  # Radians. ``Arm.contact`` looks at jaw angles this far apart, so jaws that touch may seem to be past the piece by so much.
 CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a hand that stands, are closing on the piece.
+GONE_S = .25  # Seconds without touch in a lift after which the piece is lost. Of 24 lifts that worked none was without touch for more than .04 s.
 CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
 FREE_STEP, FREE_STEPS, FREE_STEP_S, RESTS = .02, 5, .6, .1  # Metres a step and steps that a lift goes on while the pile still carries more than this share of the piece's weight, which the verdict would not count as held; seconds a step.
 HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
@@ -919,12 +920,26 @@ class Continuation:
                 raise demo_recorder.Failed('a joint did not follow its order')
         recorder.tick = watched
 
+    def watch_piece(self):
+        """End the try as soon as the piece is out of the fingers of a hand that lifts. It does not come back, and the rest of the lift would take as long as all before."""
+        recorder, tick, gone = self.recorder, self.recorder.tick, 0
+
+        def watched():
+            nonlocal gone
+            tick()
+            gone = gone + 1 if recorder.phase == 'lift' and not recorder.touching else 0
+            if gone * DT > GONE_S:
+                raise demo_recorder.Failed('piece was not picked up')
+        recorder.tick = watched
+
     def run(self, kind, skip=(), plan=None, height=None):
         """Carry out one ``kind`` of continuation and judge it. Returns the report; the motion stays in the recorder.
 
         ``plan`` is one of ``small_moves``, ``height`` how far to back up."""
         demo, recorder, report = self.demo, self.recorder, dict(kind=kind)
         self.watch_joints()
+        if not self.arm.lessons:
+            self.watch_piece()
         self.pushed = 0.
         recorder.phase = 'approach'
         recorder.new_hold()

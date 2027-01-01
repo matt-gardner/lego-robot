@@ -63,10 +63,10 @@ def steps_of(table, monkeypatch, works=None):  # noqa: F811
 
 def test_finer_grips_come_between_the_usual_ones_and_shoving_and_cost_it_no_try(table, monkeypatch):  # noqa: F811
     from so101.play.table import ANYWHERE, MOST_GRASPS
-    seen, anywhere, listed = steps_of(table, monkeypatch), len(ANYWHERE), MOST_GRASPS - 1
-    assert [kind for kind, _ in seen] == ['usual', 'finer', 'finer', *['anywhere, shoving'] * (anywhere - 1), *['shove'] * listed, 'finer', *['anywhere, shoving'] * (anywhere - 1)]
+    seen, more, listed = steps_of(table, monkeypatch), 1 + len(ANYWHERE), MOST_GRASPS - 1
+    assert [kind for kind, _ in seen] == ['usual', 'finer', 'finer', 'anywhere, shoving', *['shove'] * listed, 'anywhere, shoving', 'finer', *['anywhere, shoving'] * (len(ANYWHERE) - 1)]
     assert [failed for kind, failed in seen if kind in ('usual', 'shove')] == list(range(MOST_GRASPS))  # What the others failed at does not count for the listed ones,
-    assert [failed for kind, failed in seen if kind not in ('usual', 'shove')] == [1, *range(2, 2 + anywhere), *range(MOST_GRASPS + 1 + anywhere, MOST_GRASPS + 1 + 2 * anywhere)]  # but they know of every failure.
+    assert [failed for kind, failed in seen if kind not in ('usual', 'shove')] == [1, 2, 3, *range(MOST_GRASPS + 3, MOST_GRASPS + 3 + more)]  # but they know of every failure.
     assert [kind for kind, _ in steps_of(table, monkeypatch, works=0)] == ['usual']
     assert [kind for kind, _ in steps_of(table, monkeypatch, works=1)] == ['usual', 'finer']
 

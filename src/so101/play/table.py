@@ -508,7 +508,8 @@ class Table:
             worked, failed, lost, steps = False, [], [], [(None, None, 2)]
             if command in ('grasp', 'place') and not pressed:
                 near, anywhere = ([(limits, which, tries) for limits, tries in some] for which, some in ((any_grasps.near_hand, NEAR), (any_grasps.any_hand, ANYWHERE)))
-                steps = [near[0], *steps, (None, all_grasps.exposed_first, 2), anywhere[0], *near[1:], *anywhere[1:], *((limits, None, 2) for limits in SHOVES), *((limits, which, MORE) for limits, which, _ in anywhere)]
+                gentle = sum(limits is None or limits['by'] < SHOVES[0]['by'] for limits, *_ in anywhere)  # Those that shove more than the listed ones come after them: they rarely pay.
+                steps = [near[0], *steps, (None, all_grasps.exposed_first, 2), anywhere[0], *near[1:], *anywhere[1:gentle], *((limits, None, 2) for limits in SHOVES), *anywhere[gentle:], *((limits, which, MORE) for limits, which, _ in anywhere)]
                 hand, piece = self.arm.site(np.asarray(self.demo.world.joints(), float)), self.demo.points() if self.demo.target == target else None
                 if piece is None or np.linalg.norm(piece - hand[:3], axis=1).min() > any_grasps.AT_PIECE:
                     steps = [step for step in steps if step[1] is not any_grasps.near_hand]
