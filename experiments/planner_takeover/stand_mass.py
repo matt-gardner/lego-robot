@@ -27,6 +27,7 @@ import flowing
 from guard import guard_piles
 import new_starts
 from other_targets import evaluation_piles, in_reach, reserved_piles
+import rulers
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
@@ -319,6 +320,7 @@ def one_pile(job):
         scene = planner.Scene(pile.part_bytes, settled, scene.walls)
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=scene.walls, placement=dict(placement, pieces_above=None))
         limits, view = np.asarray(arm.world.arm_limits(), float), planner.WristViewAside(arm, scene)
+        rulers_view = planner.WristViewAside(arm, scene, rulers.Rulers)
 
         def in_view(arm, scene, target, joints, poses):
             def ask(view):
@@ -342,6 +344,9 @@ def one_pile(job):
                 continue
             if target in used or not (in_reach(scene.centre(target)) or args.farthest and planner.REACH[0] <= np.hypot(*scene.centre(target)[:2]) <= args.farthest and abs(math.atan2(scene.centre(target)[1], scene.centre(target)[0])) <= planner.AZIMUTH) or planner.covered(scene, target) > args.under:
                 continue
+            plain = not args.sight or bool(rng.random() < args.plain)  # Whether a piece that shows no ruler will do.
+            if not plain and not rulers.has_ruler(scene.parts[target]):
+                continue
             obstacles = grasping.Obstacles(scene, target)
             seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
             if args.sight:
@@ -362,6 +367,12 @@ def one_pile(job):
                     rows.append(dict(piece=target, result=line))
                     continue
                 moving = bool(rng.random() < args.coming)
+                looks = json.loads(rulers_view.answer(lambda view: json.dumps([q is not None and view.look(q, scene.poses, target) for *_, q in line[2]])))
+                ruler = all(rulers.is_ruler(look) for look in looks if look)
+                since = spent('view', since)
+                if not ruler and not plain:
+                    rows.append(dict(piece=target, result='too few studs or tubes in view'))
+                    continue
             for number in range(len(line[2]) if line else args.tries or args.each):
                 if line:
                     done = ['saved' in row for row in rows if row['piece'] == target and 'line' in row]
@@ -377,6 +388,7 @@ def one_pile(job):
                 shut = bool(not right and not little and rng.random() < (SHUT if like is None else .5))
                 if line:
                     short, step, q = line[2][number]
+                    line[1]['ruler'] = ruler
                     right, little, shut, coming = not short, bool(short), False, moving and short >= .015
                     found = None if q is None else (q, dict(line[1], short_mm=round(short * 1e3, 1), picture_step=step))
                 else:
@@ -452,6 +464,7 @@ def main():
     parser.add_argument('--coming', type=float, default=0., help='share of the near misses whose hand is still coming down, as in the plays')
     parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
     parser.add_argument('--sight', action='store_true', help='sets on one line of sight instead: hands that see the piece at the same place of the picture, the grasp 69 to 130 mm from the camera, most beyond 90 mm, and one that stands right; --coming is then the share of sets whose farther hands still come down')
+    parser.add_argument('--plain', type=float, default=1., help='with --sight: share of the pieces without two clear studs or tubes at every distance that are taken all the same')
     parser.add_argument('--turned', type=float, default=0., help='with --sight: share of the sets whose short hands are turned 10 to 40 degrees off the grasp, all alike')
     parser.add_argument('--least-of-a-set', type=int, default=4, help='answers below which a set is given up')
     parser.add_argument('--longest', type=float, nargs=2, help='only pieces whose longest side is between these, in mm')

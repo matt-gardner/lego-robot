@@ -1011,8 +1011,8 @@ class WristViewAside:
     Building a camera model takes 0.1 s, but leaves about 400 MB behind in the process that does it.
     """
 
-    def __init__(self, arm, scene):
-        self.arm, self.scene = arm, scene
+    def __init__(self, arm, scene, kind=None):
+        self.arm, self.scene, self.kind = arm, scene, kind or WristView
 
     def fewest_pixels(self, shots, target):
         return int(self.answer(lambda view: view.fewest_pixels(shots, target)))
@@ -1032,7 +1032,7 @@ class WristViewAside:
             status = 1
             try:
                 os.close(read)
-                os.write(write, str(question(WristView(self.arm, self.scene))).encode())
+                os.write(write, str(question(self.kind(self.arm, self.scene))).encode())
                 status = 0
             except BaseException:
                 traceback.print_exc()
