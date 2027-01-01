@@ -1,0 +1,95 @@
+"""The starts of grpo-2 (262ce8a1, Jan 1 21:36Z): all training starts there are, so that no update repeats one while new ones last. Made anew at every start of the trainer (grpo2-options.sh).
+Ten an update: five from rest (in turn ordinary / piece far / goal far, a third each; ordinary in turn place and grasp), five from a kept state 1.4-3.6 s before (two grasps, two or one before the closing, one or two in the carry).
+Two of the ten, one of each half, are starts that came back mixed before (1-7 of 8), those nearest to 4 of 8 first, each at most once in 15 updates; they get a name of their own (again-UPDATE-...), since the trainer plays what was played least first.
+Training piles only, by the rules of rl_grpo_lists.py; no pile of the 40 fixed tasks; no pile twice in one update.
+usage: rl_grpo2_lists.py LIST.json NEXT-UPDATE [count]      count: only says what there is"""
+from collections import Counter, defaultdict
+import json
+import os
+from pathlib import Path
+import sys
+
+import numpy as np
+
+from loop_play import told
+from play_groups import group_of
+from rl_grpo_lists import P, W, ask_only, barred, pile_of
+
+RUNS, AHEAD, REST = [Path(os.environ['LEGO_ROOT']) / 'outputs' / n / 'log.jsonl' for n in ('grpo-2', 'grpo-1')], 45, 15
+bare = lambda name: name.split('~', 1)[1] if name.startswith('again-') else name
+
+
+def pools():
+    fixed = {pile_of(r) for r in json.loads((P / 'other-commands/grpo-measure-1/STARTS.json').read_text())}
+    never, skip = barred() | fixed, set((W / 'loop-skip.txt').read_text().split())
+    fine = lambda r: r.get('use') == 'training' and pile_of(r) not in never and not ask_only(pile_of(r)) and r['name'] not in skip
+    whole = lambda r: dict(r, name=f"rl-{r['name'].removesuffix('_rest')}_rest", kind='whole', test_kind='whole', late=dict(phase='approach', offset_s=.034, occurrence=0), before_s=r.get('before_s', 4.5) if r['kind'] == 'whole' else 4.5, limit_s=30.)
+    of = defaultdict(dict)
+    for file in sorted((P / 'loop/tasks').glob('*.json')):
+        for r in json.loads(file.read_text()):
+            if r['command'] in ('place', 'grasp') and fine(r):
+                key = f'rest {group_of(r)}'
+                of[key][whole(r)['name']] = whole(r)
+    for r in json.loads((W / 'rl-starts-mixed.json').read_text()):
+        if r['command'] in ('grasp', 'place') and r.get('part') is None and fine(r):
+            of[f"rest {r['command']}"].setdefault(whole(r)['name'], whole(r))
+            if 1.4 <= r.get('before_s', 0) <= 3.6 and r['late']['phase'] in ('close', 'transport'):
+                key = 'kept grasp' if r['command'] == 'grasp' else 'kept close' if r['late']['phase'] == 'close' else 'kept carry'
+                of[key][f"rl-{r['name']}"] = dict(r, name=f"rl-{r['name']}", limit_s=30.)
+    return of
+
+
+def main():
+    of, next_update, recordings = pools(), int(sys.argv[2]), P / 'other-commands/rl-starts-1/data'
+    log = {}
+    for file in RUNS:
+        for row in map(json.loads, file.read_text().splitlines()) if file.exists() else ():
+            log.setdefault(row['update'], row)
+    won = defaultdict(list)
+    for update, row in sorted(log.items()):
+        for name, _, good, tries in row['start_s']['each']:
+            won[bare(name)].append((update, good, tries))
+    every = {name: row for own in of.values() for name, row in own.items()}
+    fresh = {key: [n for n in own if n not in won] for key, own in of.items()}
+    print('distinct starts', len(every), {k: len(v) for k, v in sorted(of.items())}, '| never played by GRPO', {k: len(v) for k, v in sorted(fresh.items())})
+    a = {'rest place': 5 / 6 * .8, 'rest grasp': 5 / 6 * .8, 'rest piece': 5 / 3 * .8, 'rest far': 5 / 3 * .8, 'kept grasp': 2 * .8, 'kept close': 1.5 * .8, 'kept carry': 1.5 * .8}
+    print('updates until a kind has no new one left (two of ten are repeats on purpose):', {k: round(len(fresh[k]) / v) for k, v in a.items()})
+    if sys.argv[3:] == ['count']:
+        return
+    rng = np.random.default_rng(1000 + next_update)
+    fresh = {k: [v[i] for i in rng.permutation(len(v))] for k, v in fresh.items()}
+    oldest = {k: sorted((n for n in of[k] if n in won), key=lambda n: won[n][-1][0]) for k in of}  # Once new ones are used up.
+    mixed = lambda rest: sorted((n for n, w in won.items() if n in every and (every[n]['kind'] == 'whole') == rest and 0 < w[-1][1] < w[-1][2]), key=lambda n: (abs(w_share(won[n])), rng.random()))
+    w_share = lambda w: w[-1][1] / w[-1][2] - .5
+    back, last, rows = {True: mixed(True), False: mixed(False)}, {n: w[-1][0] for n, w in won.items()}, []
+    for k in range(AHEAD):
+        update, used = next_update + k, set()
+
+        def take(pool, name_of=lambda n: n):
+            for name in pool:
+                if pile_of(every[name]) not in used:
+                    pool.remove(name)
+                    used.add(pile_of(every[name]))
+                    return dict(every[name], name=name_of(name))
+
+        turn = ('rest piece', 'rest far', 'rest place', 'rest piece', 'rest far', 'rest grasp')
+        rest, kept = [turn[(5 * k + i) % 6] for i in range(5)], ['kept grasp', 'kept close', 'kept carry', 'kept grasp', ('kept close', 'kept carry')[k % 2]]
+        for half, kinds in ((True, rest), (False, kept)):
+            pool = [n for n in back[half] if update - last.get(n, -99) >= REST]
+            again = take(pool, lambda n: f'again-{update}~{n}')
+            if again:
+                back[half].remove(bare(again['name']))
+                rows.append(again)
+                kinds.pop(k % 5)
+            rows += [take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}~{n}') for kind in kinds]
+    rows = [r for r in rows if r]
+    order = [i for low in range(0, len(rows), 10) for pair in zip(range(low, low + 5), range(low + 5, low + 10)) for i in pair if i < len(rows)]
+    rows = [told(rows[i], recordings) for i in order]
+    assert len({r['name'] for r in rows}) == len(rows) and not {pile_of(r) for r in rows} & barred()
+    Path(sys.argv[1] + '.part').write_text(json.dumps(rows))
+    Path(sys.argv[1] + '.part').replace(sys.argv[1])
+    print(len(rows), 'starts for updates', next_update, 'to', next_update + AHEAD - 1, '|', sum(r['name'].startswith('again-') for r in rows), 'again |', dict(Counter(('rest ' + group_of(r) if r['kind'] == 'whole' else 'kept ' + r['command']) for r in rows)))
+
+
+if __name__ == '__main__':
+    main()
