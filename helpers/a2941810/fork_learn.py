@@ -7,7 +7,7 @@ FIXED BEFOREHAND, RIGHT = within 6 mm and 12 degrees of the planner's closing:
   CARRIES OVER  untaught RIGHT gains >= 10 points against look 0, its 95% range over sets above 0
   BY HEART      can learn, and untaught gains under 5 points
   BRAKE         panel at the end: closes on time < .77 or turn share < .35
-usage: fork_learn.py prepare | run A|B [OUT-NAME] | show"""
+usage: fork_learn.py prepare | run A|B [OUT-NAME] | show    (Jan 1 10:25Z, after arm A: LOOKS=30 goes on and is asked at 20 and 30 too; the criteria stay those at 10 looks.)"""
 import gc
 import json
 import os
@@ -26,7 +26,7 @@ import rl_sft
 W, F = Path(__file__).parent, b.ROOT / 'outputs/loop-1-fork-390'
 SAMPLES, STEP = W / 'fork-samples.pkl', int(os.environ.get('FORK_STEP', 920))
 RATES = dict(A=4e-5, B=1.2e-4)
-LOOKS, WINDOWS = 10, 24
+LOOKS, WINDOWS = int(os.environ.get('LOOKS', 10)), 24
 
 
 def prepare():
@@ -170,10 +170,11 @@ def run(arm, name=None):
             row = dict(step=step, look=look, windows=len(windows), seconds=round(time.time() - began, 1), gradient=sizes, **{k: round(float(v), 4) for k, v in losses.items() if k.endswith('loss')})
             log.write(json.dumps(row) + '\n'), log.flush()
         say(f"{arm} look {look}, step {step}, {seen} windows, action loss {row['action_loss']}, {row['seconds']} s a step, graphics {torch.mps.driver_allocated_memory() / 1e9:.1f} GB")
-        if look in (3, 6, 10):
+        if look in (3, 6, 10, 20, 30):
             torch.mps.empty_cache()
             ask(str(look))
-    with_mean(lambda: ask('10-mean'))
+        if look == 10 or look == LOOKS:
+            with_mean(lambda: ask(f'{look}-mean'))
     mix, learning = Mix(norm, 0, 0), Timed(loaded, sizes=(8, 12, 16, 24, 32))
     found = dict(raw=mix.panel(learning.decide), mean=with_mean(lambda: mix.panel(learning.decide)))
     (out / 'panel.json').write_text(json.dumps(found))
@@ -193,7 +194,7 @@ def show():
         if not (out / 'asked-0.json').exists():
             continue
         base = [r for r in json.loads((out / 'asked-0.json').read_text()) if r['row'] < 48]
-        for title in ('0', '3', '6', '10', '10-mean'):
+        for title in ('0', '3', '6', '10', '10-mean', '20', '30', '30-mean'):
             file = out / f'asked-{title}.json'
             if not file.exists():
                 continue
