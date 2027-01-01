@@ -324,6 +324,18 @@ class Arm:
         axis = np.array([turn[2, 1] - turn[1, 2], turn[0, 2] - turn[2, 0], turn[1, 0] - turn[0, 1]])
         return axis / np.linalg.norm(axis)
 
+    def up_from(self, joints, heading, seed, lean=0.):
+        """Joints with the grasp site 50 mm, or at least 20 mm, above where it is at ``joints``, or None.
+
+        With ``slanted`` a hand that cannot rise leaning by ``lean``, as far out where it stands upright, leans as it does now or farther outward.
+        """
+        here, leans = self.site(joints)[:3], [lean]
+        if self.slanted:
+            upward = rotation(self.site(joints)[3:])[:, 2]
+            now = math.atan2(np.cross([0., 0., 1.], upward) @ self.bend(joints), upward[2])
+            leans += [now, now - math.radians(15), now - math.radians(30)]
+        return next((q for lean in leans for rise in (.05, .04, .03, .02) if (q := self.ik(here + [0, 0, rise], heading, seed, lean)) is not None), None)
+
     def reaches(self, waypoints, tolerance=.003):
         """Whether the bare arm really arrives: close to its base, some gripper turns jam against the arm itself."""
         from legophys import World  # Optional native simulator dependency.

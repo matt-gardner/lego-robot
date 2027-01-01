@@ -134,6 +134,27 @@ def test_a_covered_piece_is_planned_by_its_free_end(arm):
     assert arm.clear([np.r_[plan['above'], arm.opened], np.r_[plan['at'], arm.opened]], cKDTree(scene.others(0)))
 
 
+def test_a_hand_that_let_go_far_out_rises_leaning_only_where_it_cannot_rise_upright(arm, monkeypatch):
+    upright_fails = 0
+    for radius in np.arange(.15, .34, .005):
+        at = arm.ik([radius, 0., planner.TABLE_Z + .01], 0., arm.home)
+        if at is None:
+            continue
+        joints = np.r_[at, arm.opened]
+        monkeypatch.setattr(arm, 'slanted', False)
+        upright = arm.up_from(joints, 0., joints)
+        monkeypatch.setattr(arm, 'slanted', True)
+        risen = arm.up_from(joints, 0., joints)
+        if upright is not None:
+            assert np.array_equal(risen, upright)  # Whatever worked before stays exactly as it was.
+            continue
+        upright_fails += 1
+        assert risen is not None
+        moved = arm.site(np.r_[risen, arm.opened])[:3] - arm.site(joints)[:3]
+        assert moved[2] > .018 and np.linalg.norm(moved[:2]) < .002
+    assert upright_fails
+
+
 def test_poses_that_jam_the_hand_against_the_arm_are_not_reached(arm):
     def reaches(radius, heading):
         site = np.array([radius, 0., .0064])
