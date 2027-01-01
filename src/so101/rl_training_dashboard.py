@@ -87,7 +87,7 @@ class EpisodeLogs:
             update, group, each, began = map(int, match.groups())
             whole = late.get('phase') != 'close' and not late.get('offset_s')
             return dict(found, kind='practice', update=update, group=group, each=each, began=began, before_s=None if whole else -late.get('offset_s', 0.),
-                        start=row.get('start'), beside=any(late.get('joint_offset') or ()))
+                        start=row.get('start'), held=late.get('phase') in ('transport', 'place'), beside=any(late.get('joint_offset') or ()))
         if match := _TEST.match(name):
             return dict(found, kind='test', update=int(match[1]), began=int(match[2]))
         return None

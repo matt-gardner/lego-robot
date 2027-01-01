@@ -167,6 +167,13 @@ function numbers(data) {
   byId("rl-numbers").replaceChildren(...boxes.map(([name, value, note]) => el("div", {}, name, el("strong", {}, value), note)));
 }
 
+// Where the model takes over: the piece may already be in the hand, which is after gripping and not "0 s before" it.
+function beginning(one, cycles) {
+  if (one.held) return "already in the hand";
+  if (one.before_s === null) return cycles ? "from rest" : "whole grasp";
+  return `${fixed(Math.max(0, one.before_s), 1)} s before gripping${one.beside ? ", off target" : ""}`;
+}
+
 function round(data) {
   const box = byId("rl-now"), attempts = data.now?.attempts || [];
   box.hidden = !attempts.length || !data.active;
@@ -177,7 +184,7 @@ function round(data) {
   for (let group = 0; group < data.groups; group++) {
     const mine = attempts.filter(row => row.group === group), one = mine[0];
     const task = one?.command ? `${one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
-    const name = !one ? "not started" : task || (one.before_s === null ? data.style === "cycles" ? "from rest" : "whole grasp" : `${fixed(Math.max(0, one.before_s), 1)} s before ${data.style === "cycles" ? "the hard part" : "gripping"}${one.beside ? ", off target" : ""}`);
+    const name = !one ? "not started" : [task, beginning(one, data.style === "cycles")].filter(Boolean).join(", ");
     const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
     rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
   }
@@ -309,5 +316,5 @@ async function refresh() {
   }
 }
 
-if (typeof module !== "undefined") module.exports = {duration, roundTime, sentence, show, startName, tick, total};
+if (typeof module !== "undefined") module.exports = {beginning, duration, roundTime, sentence, show, startName, tick, total};
 else refresh();

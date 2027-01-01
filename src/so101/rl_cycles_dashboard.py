@@ -163,7 +163,7 @@ def cycles(root, newest, logs=LOGS):
     return _finite(dict(
         run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=25 if run.name.startswith('grpo-') else 10, most_change=.5, most_error=0,
         first_before_s=0, steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
-        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
+        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside', 'held')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
 
 
 def newest_rl(root, now):

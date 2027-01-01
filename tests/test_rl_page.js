@@ -1,7 +1,7 @@
 "use strict";
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const {duration, roundTime, sentence, startName, tick, total} = require("../src/so101/dashboard/rl.js");
+const {beginning, duration, roundTime, sentence, startName, tick, total} = require("../src/so101/dashboard/rl.js");
 
 test("the state is said in plain words", () => {
   const data = {rounds: 100, groups: 16, each: 8, now: {round: 3, attempts: Array(57).fill({})}};
@@ -13,6 +13,9 @@ test("the state is said in plain words", () => {
 test("starts, sums and times", () => {
   assert.equal(startName("grasp 2.5 s before, 10 mm beside"), "2.5 s before gripping, 10 mm off target");
   assert.equal(startName("grasp whole"), "whole grasp from the beginning");
+  assert.equal(beginning({held: true, before_s: -4.6}, true), "already in the hand");
+  assert.equal(beginning({held: false, before_s: 2.5}, true), "2.5 s before gripping");
+  assert.equal(beginning({held: false, before_s: null}, true), "from rest");
   assert.deepEqual(total({a: {successes: 1, episodes: 4}, b: {successes: 2, episodes: 6}}), [3, 10]);
   assert.equal(duration(3900), "1 h 5 min");
   assert.equal(duration(null), "—");
