@@ -114,5 +114,4 @@ class Sender:
             pause = min(60., pause * 2)
 
     def start(self):
-        self.folder.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self.run, daemon=True).start()

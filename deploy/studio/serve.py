@@ -35,7 +35,7 @@ from so101.play import forward, notices
 
 BASE = "/lego-robot"
 WORKSPACE = Path(os.environ.get("LEGO_WORKSPACE", "/data/workspace"))
-OUTBOX = WORKSPACE.parent / "notices"  # In the app's own volume, which outlives releases.
+OUTBOX = WORKSPACE / "play" / "notices"  # Outlives releases; the app may write nowhere else.
 SESSION = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
 
