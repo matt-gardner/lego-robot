@@ -404,7 +404,8 @@ def far_places(args, arm, name, rows):
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
         reach, done = planner.REACH if far_goal else FAR_PIECE, 0
         usable = [int(i) for i in rng.permutation(len(scene.clouds)) if reach[0] <= np.hypot(*scene.centre(i)[:2]) <= reach[1] and abs(math.atan2(scene.centre(i)[1], scene.centre(i)[0])) <= planner.AZIMUTH and not planner.covered(scene, i)]
-        for target in usable[:4]:
+        taken = {int(line.split()[1]) for line in Path(os.environ['TAKEN']).read_text().splitlines() if line.split()[0] == name} if os.environ.get('TAKEN') else set()  # A piece that is a lesson or a task already can be neither again.
+        for target in [i for i in usable if i not in taken][:4]:
             if done == args.pieces:
                 break
             goals = continuation.places_free(scene, target, 'place', rng, 1, radii=FAR if far_goal else planner.REACH)
