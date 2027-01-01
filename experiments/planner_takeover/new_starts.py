@@ -36,7 +36,7 @@ MOST_ASKED, MOST_S = 8, 900.  # Pieces of a pile that are tried in physics, and 
 
 def begin(data):
     demo_recorder.SETTLE_LIMIT = demo_recorder.ATTEMPT_LIMIT = turn_data.PATIENT_S
-    demo_recorder.engine(wheels=data / 'engine')
+    demo_recorder.engine(wheels=data.parent / 'results/physics-audit/wheels/rc4')
     return planner.Arm(str(data / 'robot' / ROBOT))
 
 

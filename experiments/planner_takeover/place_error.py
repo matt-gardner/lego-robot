@@ -30,7 +30,7 @@ NEAR, STILL = .040, (.005, math.radians(5))  # Metres; metres and radians a seco
 def begin(data):
     global DATA, ARM
     DATA = data
-    demo_recorder.engine(wheels=data / 'engine')
+    demo_recorder.engine(wheels=data.parent / 'results/physics-audit/wheels/rc4')
     ARM = planner.Arm(str(data / 'robot' / ROBOT))
 
 

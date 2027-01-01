@@ -207,6 +207,7 @@ def answer(args, arm, trial, trajectory, job, name, more):
         extra['side'] = job['side']
     if args.evaluation:
         extra['use'] = 'evaluation only'
+    extra.update(job.get('more') or {})  # stand_mass.py
     saved = keep_correction(args, dict(name=name, recording=job['recording'], late=job['late'], weights=job.get('weights')), trajectory, dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going, policy,
                             job.get('first', tick), job.get('target'), extra)
     return dict(row, result='works', saved=saved)

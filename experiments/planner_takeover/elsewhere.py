@@ -23,6 +23,7 @@ import turn_data  # First: sets thread counts before numpy.
 import numpy as np
 from scipy.spatial import cKDTree
 
+import flowing
 from guard import guard_piles
 from hemmed_in import loosened
 from hemmed_make import FAR, MANY, LadderLook
@@ -94,8 +95,10 @@ class PlaceFit(SmallerTurn, command_continuation.Place):
     pass
 
 
-class Elsewhere(SmallerTurn, LadderLook):
-    """Rises first where the hand stands too low to look; needs no look where the camera has the piece already."""
+class Elsewhere(SmallerTurn, flowing.Flow, LadderLook):
+    """Rises first where the hand stands too low to look; needs no look where the camera has the piece already. Closes and lifts without waiting."""
+
+    after_s = 0.
 
     def way_to_look(self, obstacles):
         """``(metres straight up, joints there, height of the look)`` from where the first look is free: as high as the hand is already, within ``LOOKS_FROM``, and higher only where that way is blocked. Raises ``NoPlan``."""
