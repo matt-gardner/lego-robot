@@ -365,7 +365,7 @@ class Open:
         return self.looked and not self.out and self.next() is None
 
 
-KEEP_ON, BEHIND, FIRST_BY, ROOM_GB, LOAD_LIMIT = 2, 10, 20., 8.8, Path('/tmp/planner/LOAD-LIMIT.txt')  # Generators that go on while plays wait, and their nice value; seconds to the first answer in the middle, and GB in use, above which they pause too; where a pause for all is told.
+KEEP_ON, BEHIND, FIRST_BY, ROOM_GB, LOAD_LIMIT = 2, 10, 45., 8.8, Path('/tmp/planner/LOAD-LIMIT.txt')  # Generators that go on while plays wait, and their nice value; seconds to the first answer in the middle, and GB in use, above which they pause too; where a pause for all is told.
 
 
 class Others:
