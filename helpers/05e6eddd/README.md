@@ -16,4 +16,4 @@ Scripted answers to failed plays, tasks for the loop, made lessons, and the chec
 | Counts | `rounds.py`, `letting_go.py` + `aim_share.py`, `near_miss.py` + `miss_why.py`, `stock.py` |
 | Matt's plays from the page | `matt_wait.sh`, `matt_play.sh`, `matt_rest_train.sh`, `matt_done.py` |
 
-`barred_piles.py` names the piles that are never taught, from eight lists. `never.txt` here is one of them; the others are in the data folder. A missing list is an error.
+`barred_piles.py` names the piles that are never taught, from nine lists and two JSON files. `never.txt` and `far-test-piles.txt` here are two of the lists; the others are in the data folder. A missing list is an error.

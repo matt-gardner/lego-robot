@@ -5,7 +5,7 @@ from pathlib import Path
 
 B, A = Path('/mnt/data/lego-planner-takeover'), Path('/tmp/audit')
 O, QUEUE = B / 'other-commands', B / 'work/matt-queue'
-LISTS = A / 'never.txt', B / 'results/reserved-not-to-be-used.txt', O / 'short-winner/piles.txt', B / 'results/unused-piles/probe.json', O / 'rl-measure-1/TASKS.txt', QUEUE / 'barred.txt', QUEUE / 'test-piles.txt', B / 'work/sight-sets/EVALUATION-ONLY-piles.txt'
+LISTS = A / 'never.txt', A / 'far-test-piles.txt', B / 'results/reserved-not-to-be-used.txt', O / 'short-winner/piles.txt', B / 'results/unused-piles/probe.json', O / 'rl-measure-1/TASKS.txt', QUEUE / 'barred.txt', QUEUE / 'test-piles.txt', B / 'work/sight-sets/EVALUATION-ONLY-piles.txt'
 ALWAYS = {'pile_0305'}  # Matt's test pile from 31 December, 20:06Z, whether or not the list of the queue is there.
 
 
