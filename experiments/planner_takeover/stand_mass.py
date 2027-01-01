@@ -117,6 +117,9 @@ def one_try(arm, slot, moment, hand, make):
 LIKE = {'too high': ((0., .010), (.012, .040)), 'far beside': ((.020, .065), (0., .020))}  # Metres beside and over the grasp of hands like those in Matt's plays that closed on nothing (31 Dec: 0 to 9 mm beside and 18 to 27 over it, 14 to 63 beside and 4 to 16 over it).
 
 
+EMPTY, EMPTY_OFF = False, ((.005, .025), (0., .006), (12., 60.))  # Set by --empty in every process. Metres beside and over the grasp and degrees of turn, all at once, of hands that have just closed on nothing at the right height: of 300 such closings in the loop's plays the middle half stood 5 to 15 mm beside and 10 to 48 degrees off.
+
+
 def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, like=None, little=False, coming=False):
     """``(joints, what was drawn)`` of a hand near ``grasp`` that is free and near the piece, or None."""
     origin = scene.poses[target][:3]
@@ -134,6 +137,8 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, 
                 high = rng.uniform(*COMES_DOWN)
         if shut:  # As right after closing on nothing.
             size, jaw = rng.uniform(.004, .020), float(rng.uniform(planner.CLOSED, planner.CLOSED + .08))
+            if EMPTY:
+                size, high, turn = rng.uniform(*EMPTY_OFF[0]), rng.uniform(*EMPTY_OFF[1]), rng.choice([-1., 1.]) * rng.uniform(*EMPTY_OFF[2])
         if like is not None:
             size, high = rng.uniform(*LIKE[like][0]), rng.uniform(*LIKE[like][1])
         moved = grasping.move_hand(arm, np.r_[grasp['at'], jaw], [size * math.cos(way), size * math.sin(way), high])
@@ -296,12 +301,12 @@ def switches(arm, joints, fits):
 
 
 def one_pile(job):
-    global FLOW
+    global FLOW, EMPTY
     args, state = job
     name = state.split('-')[0]
     if args.until and time.time() > args.until:
         return name, 'not begun'
-    FLOW = args.flow
+    FLOW, EMPTY = args.flow, args.empty
     began, path, rng, rows, clock = time.process_time(), args.out / 'states' / f'{state}-{args.seed}.json', np.random.default_rng([args.seed, zlib.crc32(state.encode())]), [], Counter()
 
     def spent(what, since):
@@ -401,7 +406,7 @@ def one_pile(job):
                 right = right and like is None
                 little = bool(not right and like is None and rng.random() < args.little)
                 coming = bool(little and rng.random() < args.coming)
-                shut = bool(not right and not little and rng.random() < (SHUT if like is None else .5))
+                shut = bool(not right and not little and (args.empty or rng.random() < (SHUT if like is None else .5)))
                 if line:
                     short, step, q = line[2][number]
                     line[1]['ruler'] = ruler
@@ -498,6 +503,7 @@ def main():
     parser.add_argument('--used', type=Path, nargs='*', default=[], help='folders of earlier runs: pieces of a pile that have an answer there are passed over')
     parser.add_argument('--until', type=float, help='seconds since 1970 after which no other hand is begun; piles then under way are written as far as they are')
     parser.add_argument('--states', type=Path, help='folder with states of unpile.py, used instead of the piles as they were poured; pieces laid aside are not told')
+    parser.add_argument('--empty', action='store_true', help='all hands that are neither right nor near misses have shut jaws and stand turned and beside at once, as after closing on nothing')
     parser.add_argument('--half', action='store_true', help='with --states: only the piles that are not for the loop\'s tasks')
     parser.add_argument('--not-again', type=Path, nargs='*', default=[], help='folders of earlier runs, whose piles are left out')
     args = parser.parse_args()
