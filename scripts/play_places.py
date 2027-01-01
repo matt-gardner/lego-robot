@@ -30,7 +30,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
-from continue_commands import FARTHEST_ORDER, MOST_SPREADS, at_frames, grips, keep, spreads
+from continue_commands import FARTHEST_ORDER, MOST_SPREADS, at_frames, grips, keep, ladder, spreads
 from held_states import Held, one_state, planner_names, yield_to_plays
 from planner_takeover import Moment
 from so101 import arm_planner as planner
@@ -93,7 +93,8 @@ def answer(args, slot, moment, target, goal, number, state, whole, stage, presse
         return continuation.start_command(let_out(wrong, trial) if wrong else trial, 'place', target, list(map(float, goal)), own)
     demo_recorder.ATTEMPT_LIMIT = TRY_S * args.patience
     try:
-        for report, going in continuation.places(begin, pressed=pressed, lifted=lifted):
+        usual = lambda start: continuation.places(start, pressed=pressed, lifted=lifted)
+        for report, going in ladder(moment.trial.demo.arm, begin, usual, row) if args.shove and not pressed else usual(begin):
             tries.append(report)
             if report['success'] or time.time() - began > 2 * TRY_S * args.patience:
                 break
@@ -108,6 +109,8 @@ def answer(args, slot, moment, target, goal, number, state, whole, stage, presse
     told = dict(variant=number, command='place', target=int(target), goal=list(map(float, goal)), reach_m=float(np.hypot(*centre[:2])), azimuth_rad=math.atan2(centre[1], centre[0]), tries=tries, kind=report['kind'], stuck=False,
                 order_ahead=float((np.abs(np.degrees(applied - joints)[:5]) / FARTHEST_ORDER).max()), spreads=spreads(at_frames(took.requested, tick, 50), applied), moment='early' if stage == 'on the way' else 'late', stage=stage,
                 differs='own' if own else 'other goal', target_pixels=None)
+    if row.get('shoves'):
+        told['shoves'] = row['shoves']
     if told['order_ahead'] > 1 or told['spreads'] > MOST_SPREADS:
         return dict(row, result='the order was too far ahead of the hand' if told['order_ahead'] > 1 else 'the answer changes too abruptly')
     saved = keep(args, types.SimpleNamespace(doc=whole), going, told, state)
@@ -450,6 +453,7 @@ def main():
     parser.add_argument('--parts', nargs='+', choices=('at', 'rest', 'held', 'turned'), default=['at', 'rest', 'held', 'turned'], help='with --play: only these')
     parser.add_argument('--late', type=float, default=LATE, help='with --play: seconds of it after which a moment is taken up from what the page kept shortly before, not repeated from the start')
     parser.add_argument('--last', type=int, default=LAST, help='with --play: camera frames before such a moment at which it is taken up')
+    parser.add_argument('--shove', action='store_true', help='where no usual grasp works: again with fingers that shove neighbours aside, slanted jaws, wider pieces and finer leans, as on the play page')
     parser.add_argument('--others', type=int, default=2, help='with --play: other goals asked from each of the moments --at')
     parser.add_argument('--held', type=int, default=16)
     parser.add_argument('--turned', type=int, default=4)
