@@ -56,6 +56,8 @@ class Fresh:
         self.far, self.ends = number('FRESH_FAR', 0), number('FRESH_ENDS', 0)  # So many windows a step of far pieces, and of places at the end of the way (262ce8a1, Jan 1 11:36Z).
         held = W / 'held-sets.json'  # Piles whose answers are never drawn: the distance is measured on their sets.
         self.held = set(json.loads(held.read_text())['piles']) if held.exists() else set()
+        if (W / 'far-test.json').exists():
+            self.held |= set(json.loads((W / 'far-test.json').read_text())['piles'])
         self.rng, self.over, self.error = np.random.default_rng([len(self.names), 83]), threading.Event(), None
         for name in self.names:
             self.open(name)

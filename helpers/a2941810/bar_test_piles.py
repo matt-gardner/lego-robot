@@ -5,6 +5,8 @@ from pathlib import Path
 
 W, P, R = Path(__file__).parent, Path(os.environ['LEGO_PLANNER']), Path(os.environ['LEGO_ROOT'])
 tests = (P / 'work/matt-queue/test-piles.txt').read_text().split()
+if (far := W / 'far-test.json').exists():  # The far test (262ce8a1, Jan 1 16:25Z): out of tasks and lessons for good.
+    tests += [pile for pile in json.loads(far.read_text())['piles'] if pile not in tests]
 untaught, barred_file, skip = W / 'untaught-test-piles.txt', W / 'barred-piles.json', W / 'loop-skip.txt'
 done = {line.split('/')[0] for line in untaught.read_text().splitlines() if line.strip()}
 barred = json.loads(barred_file.read_text())
