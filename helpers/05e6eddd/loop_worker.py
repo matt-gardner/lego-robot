@@ -33,7 +33,13 @@ parser.add_argument('--plays', type=Path, default=L / 'plays')
 parser.add_argument('--source', default='play')
 parser.add_argument('--only', nargs='+')
 parser.add_argument('--old', action='store_true')
+parser.add_argument('--checkout', type=Path, help='answer and check with this checkout alone, such as one of main, in the engine it names; without the second try')
+parser.add_argument('--work', type=Path, default=W, help='where it works and keeps its log; a play in that log is not tried again')
+parser.add_argument('--dry', action='store_true', help='check, but hand nothing over; give another --work too')
+parser.add_argument('--seconds', type=int, default=LIMIT_S, help='the most for one moment; 360 beside other work at a low priority, where all takes several times as long')
 args = parser.parse_args()
+W = args.work
+LIMIT_S = args.seconds
 names = lambda path: set(re.findall(r'pile_\d+', path.read_text()))
 never = barred_piles.never  # Read anew for each play: Matt's test piles are added while this runs.
 lock, room, W_LOG = threading.Lock(), threading.Semaphore(args.processes), W / 'log.jsonl'
@@ -64,8 +70,8 @@ def tasks_answered():
 
 def script(*words, checkout=None, limit=LIMIT_S):
     """What a script printed as JSON lines."""
-    command = [python, '-W', 'ignore', *map(str, words)] if checkout else ['bash', str(A / 'run.sh'), *map(str, words)]
-    process = subprocess.Popen(command, cwd=checkout, env=env if checkout else os.environ | dict(NICE='0'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    command = [python, '-W', 'ignore', *map(str, words)] if checkout else ['bash', str(A / ('run_in.sh' if args.checkout else 'run.sh')), *map(str, words)]
+    process = subprocess.Popen(command, cwd=checkout, env=env if checkout else os.environ | dict(NICE='0') | (dict(CHECKOUT=str(args.checkout)) if args.checkout else {}), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         out, wrong = process.communicate(timeout=limit)
     except subprocess.TimeoutExpired:
@@ -108,7 +114,7 @@ def one_moment(row, work, moment, ladder=False):
             work.mkdir(exist_ok=True)
             (work / 'at.json').write_text(json.dumps({row['attempt']: [moment]}))
             script('scripts/continue_commands.py', data, work, '--attempts', args.plays, '--at', work / 'at.json', '--own-only', '--answers', '1', '--patience', '1', '--processes', '1', *(['--shove'] if ladder else []),
-                   '--after-pick' if row['command'] == 'place' else '--before-push', '--from-commands', row['command'], '--commands', row['command'], checkout=LADDER if ladder else CHECKOUTS[row.get('engine_sha256', next(iter(CHECKOUTS)))], limit=LADDER_S if ladder else LIMIT_S)
+                   '--after-pick' if row['command'] == 'place' else '--before-push', '--from-commands', row['command'], '--commands', row['command'], checkout=args.checkout or (LADDER if ladder else CHECKOUTS[row.get('engine_sha256', next(iter(CHECKOUTS)))]), limit=LADDER_S if ladder else LIMIT_S)
             planned = time.time()
             script(A / 'dagger_audit.py', work, work / 'rows', work / 'left-out.txt')
             for answer in script(A / 'loop_one.py', 'check', work):
@@ -116,7 +122,7 @@ def one_moment(row, work, moment, ladder=False):
                     with lock:
                         if args.source != 'test' and tasks_answered()[answer['pile'], answer['target']] >= MOST:
                             answer['why'] = f'its task has {MOST} answers already'
-                        else:
+                        elif not args.dry:
                             publish(answer, row)
                 answers.append({key: answer.get(key) for key in ('saved', 'kind', 'why')} | dict(planner_s=round(planned - began), audit_s=round(time.time() - planned)))
             if not answers:  # A process that was killed, for example for want of memory, leaves a result without states.
@@ -143,7 +149,7 @@ def one_play(row):
             with ThreadPoolExecutor(len(moments)) as both:
                 for (number, moment), answers in zip(enumerate(moments, 1), both.map(lambda job: one_moment(row, work / str(job[0]), job[1]), enumerate(moments, 1))):
                     tell['answers'] += answers
-                    if row['command'] == 'place' and row.get('engine_sha256') == LADDER_ENGINE and all('no answer: no plan' in str(answer['why']) and 'at its goal already' not in answer['why'] for answer in answers):
+                    if not args.checkout and row['command'] == 'place' and row.get('engine_sha256') == LADDER_ENGINE and all('no answer: no plan' in str(answer['why']) and 'at its goal already' not in answer['why'] for answer in answers):
                         later.append((row, number, moment))
     except Exception as error:  # noqa: BLE001 - one play must not stop the others; the log tells it.
         tell['error'] = f'{type(error).__name__}: {error}'[-400:]
@@ -182,7 +188,7 @@ seen, skipped, busy = {row['attempt'] for row in lines(W_LOG)}, Counter(), set()
 waiting, later = [], []  # Plays; and moments without a plan, for the ladder.
 with ThreadPoolExecutor(args.processes) as pool:
     told = time.time()
-    while not (L / 'STOP').exists():
+    while args.only or not (L / 'STOP').exists():
         for row in lines(args.plays / 'attempts.jsonl'):
             if row['attempt'] in seen or args.only and row['attempt'] not in args.only:
                 continue

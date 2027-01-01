@@ -22,6 +22,27 @@ Engines: rc6 (`f6164ab7…`) plays and answers now; the wheels are in `B/results
 
 Both stop by themselves at the hour given and must then be started again. `bash /tmp/audit/stop_all.sh` ends everything; the file `L/STOP` ends the worker. The worker takes plays up where its log `O/loop-held-work/log.jsonl` ends, newest first, and skips those older than 45 minutes. It may run with nothing to do.
 
+### Answer given plays once, whatever their age, from main
+
+One command, in a container set up as above, with a checkout of main at `/workspace/lego-frommain` (`git worktree add --detach /workspace/lego-frommain origin/main`):
+
+```
+~/venvs/continue/bin/python /tmp/audit/loop_worker.py --checkout /workspace/lego-frommain --processes 4 --seconds 360 --old --only u1-7-0-1798826789 u2-16-1-1798826789
+```
+
+`--old` lifts the limit of 45 minutes, `--only` takes just these plays, `--checkout` uses that checkout for everything (no second try), and it ends by itself when they are done, also while `L/STOP` is there. It answers failed places (after the lift) and failed pushes; what is good goes to `L/answered` and `L/answered-held.jsonl` at once. To try without handing over: add `--dry --work /tmp/SOMEWHERE`. It needs the play's line in `L/plays/attempts.jsonl` and its motion; a kept state only makes it faster. `--seconds` is the most for one moment: beside GRPO and two other runs, at nice 10, it took 2 to 13 times as long as on a free machine, and the usual 120 was too short once. What goes wrong before the lift is for 21f1f7ff's worker.
+
+**Tested on 1 January in this helper's container** (Linux arm64, `/workspace`), from main aae061c6, with `--dry`:
+
+- 7 failed places, two of them GRPO's, 12 moments: 11 with the same verdict as the worker's own code; one ran over 120 seconds (own code: no plan). All 6 answers it made give the arm exactly the same orders (`from_main_same.py`).
+- Pushes: **not proven.** No failed push played in rc6 still has its motion. With four pushes of an older engine it found the wrong moments in three, but these plays do not repeat in rc6, so it made no answer. Look at the first push corrections from main before they are taught.
+
+**Which plays were tried already:** one line a play in `O/loop-held-work/log.jsonl` (the second try in `ladder.jsonl` beside it). A play that stands there is skipped, also with `--only`; to try it again, for example with newer code, take its line out. Of GRPO's plays these stand there at 19:06 UTC, all without a correction: `u1-7-0`, `u1-7-1`, `u2-16-0`, `u2-16-1` (each `-1798826789`). Count again with `grep '"attempt": "u' log.jsonl`.
+
+### Only in a Linux container, not on the Mac itself
+
+`loop_worker.py` does not run on macOS as it is, and nobody has tried it there. What stands against it, from reading the code: the engine is chosen by the checksum of its library and only the Linux wheel of rc6 is kept (`manylinux…aarch64`), the folders `/tmp/audit`, `/workspace` and `/mnt/data/...` are fixed in the tools, and the scripts use `setsid`, `date -d` and `ps --ppid`, which macOS does not have. Use an arm64 Linux container with Python 3.12 that has the data drive at `/mnt/data/lego-planner-takeover`, set up as above.
+
 **Main or own checkouts** (fa28182d, 1 January, main 400a0719; details and the scripts to repeat the comparison: `docs/HANDOVER_START_FROM_MAIN.md`, branch `helper/start-from-main`):
 
 1. The worker that runs until 22:00 UTC and the last made batch (`wayin-6`, `wrong-5`) come from the checkouts in `checkouts.list`. No new lesson run starts on 1 January.
@@ -66,5 +87,4 @@ The rule in use on the RL server since 1 January (Matt's yes): a lift counts fro
 4. No planner move for a neighbour that comes along after the lift: 18 of 22 such plays (of 1,502) got no correction. 262ce8a1 decided not to build it now.
 5. The worker has no answer where a piece is in the way at the goal, or the goal is out of reach with the piece as held.
 6. Waiting for a decision: mid-stroke family (advised against), push pairs, block `attempts-21`, 250 lost/held pairs, held-out recordings planned again for evaluation only.
-7. `O/crowd-2` has no known owner and no reader.
-8. Loose code, kept but used by nothing: `helper/free-strokes-unfinished` (a further push stroke comes down 5 mm clear of other pieces; not tested), `helper/farther-unmerged`, `helper/nowaits-unmerged`.
+7. Loose code, kept but used by nothing: `helper/free-strokes-unfinished` (a further push stroke comes down 5 mm clear of other pieces; not tested), `helper/farther-unmerged`, `helper/nowaits-unmerged`.
