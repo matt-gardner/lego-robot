@@ -450,7 +450,7 @@ def one_pile(job):
                 label = f'{state}-stand{args.seed}-p{target}-{number}'
                 doc = dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))
                 mark = dict(id=label, place=about['place'], way='stand', wanted=wanted, off=off, source=f'{name}/none', piece=target, own=None, **(dict(line=about['line']) if line else {}))
-                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), **(dict(peeled=dict(round=told['round'], moved=told['moved'], place=told['place'])) if told else {}), flow=FLOW, right_grasps=[[*np.round(np.r_[site, turn], 5).tolist(), round(math.degrees(way), 1)] for site, turn, way in fits]), target=target, weights=elsewhere.MADE_BY), label,
+                row = turning.answer(args, arm, trial, types.SimpleNamespace(doc=doc), dict(recording=f'{name}/none', late=None, what='W', turned=None, side=mark, more=dict(made=about['place'], same_state=dict(id=label), **(dict(peeled=dict(round=told['round'], moved=told['moved'], place=told['place'])) if told and told['moved'] else {}), flow=FLOW, right_grasps=[[*np.round(np.r_[site, turn], 5).tolist(), round(math.degrees(way), 1)] for site, turn, way in fits]), target=target, weights=elsewhere.MADE_BY), label,
                                      dict(about, wanted=wanted, off=off))
                 since = spent('answer', since)
                 rows.append(row)
@@ -459,6 +459,11 @@ def one_pile(job):
     seconds = time.process_time() - began
     path.write_text(json.dumps(dict(pile=name, state=state, rows=rows, seconds=round(seconds, 1), clock={key: round(value, 1) for key, value in clock.items()}), default=float, indent=1))
     return state, sum('saved' in row for row in rows), 'of', len(rows), dict(Counter(row['result'][:46] for row in rows)), {key: round(value) for key, value in clock.items()}, round(seconds)
+
+
+def mine(pile):
+    """Whether lessons may use this pile of work/far; the other half of that list is for the loop's tasks."""
+    return int(hashlib.sha256(pile.encode()).hexdigest(), 16) % 2 == 1
 
 
 def main():
@@ -493,6 +498,7 @@ def main():
     parser.add_argument('--used', type=Path, nargs='*', default=[], help='folders of earlier runs: pieces of a pile that have an answer there are passed over')
     parser.add_argument('--until', type=float, help='seconds since 1970 after which no other hand is begun; piles then under way are written as far as they are')
     parser.add_argument('--states', type=Path, help='folder with states of unpile.py, used instead of the piles as they were poured; pieces laid aside are not told')
+    parser.add_argument('--half', action='store_true', help='with --states: only the piles that are not for the loop\'s tasks')
     parser.add_argument('--not-again', type=Path, nargs='*', default=[], help='folders of earlier runs, whose piles are left out')
     args = parser.parse_args()
     assert not args.panel or 'EVALUATION-ONLY' in str(args.out), 'a panel needs EVALUATION-ONLY in its folder name'
@@ -522,7 +528,7 @@ def main():
         mixed += [name for key in ('large', 'middle', 'large', 'small') if (name := next(lots[key], None))]
     mixed = mixed[:args.piles]
     if args.states:
-        mixed = [path.stem for path in sorted(args.states.glob('pile_*.npz')) if path.name.split('-')[0] in set(sum(sizes.values(), []))][:args.piles]
+        mixed = [path.stem for path in sorted(args.states.glob('pile_*.npz')) if path.name.split('-')[0] in set(sum(sizes.values(), [])) and (not args.half or mine(path.name.split('-')[0]))][:args.piles]
     todo = [name for name in mixed if not (args.out / 'states' / f'{name}-{args.seed}.json').exists()]
     print({key: len(value) for key, value in sizes.items()}, 'piles;', len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=2) as pool:
