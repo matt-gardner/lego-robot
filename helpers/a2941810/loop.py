@@ -103,6 +103,9 @@ def main(out):
         share = min(1., (time.time() - began_all['began']) / (until_time - began_all['began']))
         rate = peak if share < hold else last + (peak - last) * .5 * (1 + np.cos(np.pi * (share - hold) / (1 - hold)))
         rate = float(rate * min(1., (step - began_all['step'] + 1) / 100))
+        if os.environ.get('FALL'):  # 'FROM:STEPS:LAST' (262ce8a1, Jan 1 14:20Z): from that step on the rate falls as a cosine from PEAK to LAST within so many steps and stays there.
+            start, over, low = (float(x) for x in os.environ['FALL'].split(':'))
+            rate = low + (peak - low) * .5 * (1 + float(np.cos(np.pi * min(1., max(0., step - start) / over))))
         return rate, number('ENCODER_PART', .1) * rate
 
     def save(name):

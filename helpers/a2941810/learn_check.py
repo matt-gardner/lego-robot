@@ -91,7 +91,7 @@ def states():
         yield dict(name=r['name'], set=r['set'], group=r['group'], frame=r['frame'], sample=r['sample'], limits=np.asarray(t.joint_limits), hand=np.asarray(b.p.hand(plan[k]), float), now=np.asarray(b.p.hand(q[r['frame']]), float), pose=pose(plan[k]), row=int(b.closes(plan)))
 
 
-def ask(step):
+def ask(step, raw=None):
     import torch
     from so101.control_model.modeling_entity_smolvla import load_entity_checkpoint
     from so101.rollout_policy import NEEDED, BatchPolicy
@@ -99,6 +99,13 @@ def ask(step):
     from wrist_side import beside, pose
     torch.mps.set_per_process_memory_fraction(5e9 / torch.mps.recommended_max_memory())
     rows, loaded = list(states()), load_entity_checkpoint(F / f'weights-{step}-mean' if str(step).isdigit() else b.ROOT / 'outputs' / step, 'mps')
+    if raw:  # The weights themselves, not their running mean, from a saved state.
+        found, own = torch.load(raw, map_location='cpu', weights_only=False, mmap=True), dict(loaded[0].named_parameters())
+        with torch.no_grad():
+            for k, v in found['learned'].items():
+                own[k].copy_(v.to(own[k]))
+        step = f"{found['step']}-raw"
+        del found
     loaded[0].float().eval()
     s, policy, out = loaded[2], BatchPolicy(loaded, sizes=(4,)), [dict({k: v for k, v in r.items() if k in ('name', 'set', 'group', 'frame', 'row')}, way=1e3 * float(np.linalg.norm(r['hand'] - r['now'])), plans=[]) for r in rows]
     for low in range(0, len(rows), 4):
@@ -143,4 +150,4 @@ def show():
 
 
 if __name__ == '__main__':
-    dict(prepare=prepare, ask=lambda: ask(sys.argv[2]), show=show)[sys.argv[1]]()
+    dict(prepare=prepare, ask=lambda: ask(*sys.argv[2:]), show=show)[sys.argv[1]]()
