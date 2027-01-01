@@ -395,6 +395,7 @@ def outcome(**more):
     ('grasp', outcome(progress=dict(most_lift_mm=30.)), 'did not hold it still'),
     ('place', outcome(progress=dict(most_lift_mm=30., final_goal_error_mm=42.)), '4.2 cm from the target'),
     ('place', outcome(progress=dict(most_lift_mm=30., final_goal_error_mm=4.)), 'did not lie still'),
+    ('place', outcome(measured=dict(carried_along_mm=316.), progress=dict(most_lift_mm=30., final_goal_error_mm=4.)), 'carried another piece 32 cm along'),
     ('push', outcome(failure='pinched the piece instead of pushing it'), 'pinched'),
     ('view', outcome(failure='touched a piece'), 'must touch nothing'),
     ('grasp', outcome(failure='stopped'), 'You stopped it'),

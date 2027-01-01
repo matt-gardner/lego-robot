@@ -605,5 +605,7 @@ def explain(command, outcome):
     if command == 'place' and lifted < 10:
         return begin + 'The piece was never properly lifted. ' + ended
     if off <= dict(place=10, push=8)[command]:
+        if outcome['measured'].get('carried_along_mm', 0.) > planner.CARRIED_ALONG * 1e3:
+            return begin + f"The piece is at the target, but the hand carried another piece {outcome['measured']['carried_along_mm'] / 10:.0f} cm along with it."
         return begin + 'The piece is at the target, but did not lie still there with the fingers off it for a second.'
     return begin + ended
