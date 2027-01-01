@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="importmap">{"imports": {"three": "./three/three.module.min.js"}}</script>
+<style>
+  body { margin: 0; font: 20px system-ui, "DejaVu Sans", sans-serif; color: #1d2329; overflow: hidden; }
+  #stage { position: relative; width: 1280px; height: 720px; }
+  canvas { position: absolute; inset: 0; width: 1280px; height: 720px; }
+  #head { position: absolute; left: 32px; top: 24px; width: 560px; background: #fffffff0; border-radius: 12px; padding: 18px 22px 20px; box-shadow: 0 2px 14px #0002; }
+  #step { font-size: 17px; color: #5b6670; margin-bottom: 5px; }
+  #title { font-size: 28px; font-weight: 650; line-height: 1.2; }
+  #text { margin-top: 9px; font-size: 20px; line-height: 1.38; }
+  #verdict { position: absolute; right: 32px; top: 24px; font-size: 25px; font-weight: 650; padding: 13px 20px; border-radius: 12px; color: #fff; }
+  #speed { position: absolute; right: 32px; bottom: 96px; font-size: 18px; color: #39434c; background: #ffffffd9; padding: 6px 12px; border-radius: 8px; }
+  #clock { position: absolute; left: 32px; right: 32px; bottom: 24px; background: #fffffff0; border-radius: 12px; padding: 11px 18px 13px; box-shadow: 0 2px 14px #0002; }
+  #bar { position: relative; height: 15px; background: #e3e7ea; border-radius: 8px; overflow: hidden; margin-top: 8px; }
+  #bar i { position: absolute; top: 0; bottom: 0; }
+  #names { font-size: 17px; display: flex; gap: 24px; }
+  #names b { display: inline-block; width: 13px; height: 13px; border-radius: 3px; margin-right: 7px; }
+  #names span:last-child { margin-left: auto; }
+</style>
+<div id="stage"><canvas id="view"></canvas>
+  <div id="head"><div id="step"></div><div id="title"></div><div id="text"></div></div>
+  <div id="verdict"></div><div id="speed"></div>
+  <div id="clock"><div id="names"><span><b style="background:#e39a1b"></b>choosing a grip</span><span><b style="background:#2f6fb8"></b>trying it in physics</span><span id="time"></span></div><div id="bar"></div></div>
+</div>
+<script type="module">
+import * as THREE from "three";
+import {View, unpack} from "./view.js";
+
+const $ = id => document.getElementById(id), get = async (path, kind) => (await fetch(path))[kind]();
+const trace = await get("trace.json", "json"), nothing = () => {};
+const view = new View($("view"), {click: nothing, hover: nothing, arm: () => null, overArm: nothing, moved: nothing, put: nothing, stand: nothing});
+view.renderer.setAnimationLoop(null);
+view.setRobot(unpack(await get("robot.bin", "arrayBuffer")));
+view.setPile({...trace.scene, colors: trace.colors}, unpack(await get("trace.meshes", "arrayBuffer")));
+const first = trace.tries[0].frames[0], start = Object.values(first.moved);
+view.pose(start, first.arm);
+view.setTold(trace.target);
+view.setSpot(trace.goal);
+view.renderer.setPixelRatio(1);
+view.renderer.setSize(1280, 720, false);
+view.camera.aspect = 16 / 9;
+view.camera.setViewOffset(1280, 720, -150, -60, 1280, 720);  // Clear of the text.
+for (const piece of trace.black) view.pieces[piece].material.color.set(0x15181b);
+
+// Each try as whole scenes, so that any frame can be shown.
+const films = trace.tries.map(one => { let bodies = start; return one.frames.map(({arm, moved}) => { bodies = bodies.map((pose, i) => moved[i] ?? pose); return {arm, bodies}; }); });
+
+// A grip as the page shows it: two fingertips, and the line from which the hand comes.
+const grips = new THREE.Group();
+view.scene.add(grips);
+const paints = {"no room": [0xd0382b, .5], "no way in": [0xe39a1b, .95], chosen: [0x149a55, 1]};
+function setGrips(list, count) {
+  grips.clear();
+  for (const {site, verdict} of list.slice(0, count)) {
+    const [color, opacity] = paints[verdict], thick = verdict === "chosen" ? .0011 : .00035, one = new THREE.Group();
+    const material = new THREE.MeshBasicMaterial({color, opacity, transparent: true, depthTest: verdict !== "chosen", toneMapped: false});
+    const rod = (x, z, length, flat) => { const mesh = new THREE.Mesh(new THREE.CylinderGeometry(thick, thick, length, 6), material); mesh.position.set(x, 0, z); if (flat) mesh.rotation.z = Math.PI / 2; else mesh.rotation.x = Math.PI / 2; mesh.renderOrder = verdict === "chosen" ? 8 : 5; one.add(mesh); };
+    rod(-.009, .008, .026); rod(.009, .008, .026); rod(0, .021, .018, true); rod(0, .036, .03);
+    one.position.fromArray(site);
+    one.quaternion.set(site[4], site[5], site[6], site[3]);
+    grips.add(one);
+  }
+}
+
+function look(at, from) { view.camera.position.set(...from); view.orbit.target.set(...at); view.orbit.update(); }
+const mix = (a, b, u) => a.map((value, i) => value + (b[i] - value) * u), ease = u => u * u * (3 - 2 * u);
+const far = trace.far, near = trace.near;
+
+/** Draw one picture of the film: everything in it is told by `shot`. */
+window.shoot = shot => {
+  const film = films[shot.film ?? 0], frame = film[Math.min(film.length - 1, shot.frame ?? 0)];
+  view.pose(frame.bodies, frame.arm);
+  setGrips(trace.tries[shot.grips ?? 0].grasps, shot.count ?? 0);
+  const u = ease(shot.near ?? 0);
+  look(mix(far.at, near.at, u), mix(far.from, near.from, u));
+  view.camera.fov = 34; view.camera.updateProjectionMatrix();
+  for (const key of ["step", "title", "text", "speed"]) $(key).innerHTML = shot[key] ?? "";
+  $("speed").style.display = shot.speed ? "" : "none";
+  $("verdict").style.display = shot.verdict ? "" : "none";
+  $("verdict").textContent = shot.verdict?.[0] ?? "";
+  $("verdict").style.background = shot.verdict?.[1] ?? "";
+  const whole = trace.tries.reduce((sum, one) => sum + one.choosing_s + one.carrying_out_s, 0);
+  let at = 0, html = "";
+  for (const {choosing_s, carrying_out_s} of trace.tries) for (const [length, color] of [[choosing_s, "#e39a1b"], [carrying_out_s, "#2f6fb8"]]) {
+    html += `<i style="left:${at / whole * 100}%;width:calc(${Math.max(0, Math.min(length, shot.clock - at)) / whole * 100}% - 1px);background:${color}"></i>`;
+    at += length;
+  }
+  $("bar").innerHTML = html;
+  $("time").textContent = `${shot.clock.toFixed(1)} s of ${whole.toFixed(0)} s thinking`;
+  view.orbit.update(); view.dirty = true; view.toldPin.visible = !(shot.near > .6); view.draw(0);
+};
+window.lengths = films.map(film => film.length);
+window.ready = true;
+</script>
