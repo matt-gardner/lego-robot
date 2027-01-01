@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 A, BRANCH, FOLDER = Path('/tmp/audit'), 'origin/helper/tools-05e6eddd', 'helpers/05e6eddd'
-DATA = ['never.txt', 'loop-by-eye.txt']  # Read by the scripts and made by hand.
+DATA = ['never.txt', 'far-test-piles.txt', 'loop-by-eye.txt']  # Read by the scripts and made by hand.
 REPOSITORY = '/workspace/lego-tools'
 
 
