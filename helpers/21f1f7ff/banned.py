@@ -8,7 +8,7 @@ O = E / 'other-commands'
 read = lambda path: set(Path(path).read_text().split())
 size = lambda name: len(json.loads((E / 'data/piles' / name / 'pile.json').read_text())['plan'])
 piles = [path.name for path in (E / 'data/piles').glob('pile_*')]
-skip = read(E / 'work/turn-15/skip-further.txt')
+skip = read(E / 'work/displaced/skip-further.txt')
 probe = (E / 'results/unused-piles/probe.json').read_text()
 banned = read(E / 'work/displaced/test-piles.txt') | read(O / 'short-winner/piles.txt') | set(json.loads((O / 'dagger-7/barred-piles.json').read_text())['barred'])
 banned |= {name for name in piles if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 5 == 0 or f'"{name}"' in probe}

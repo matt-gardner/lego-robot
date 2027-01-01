@@ -2,9 +2,8 @@
 
 Shell and Python glue around `experiments/planner_takeover`. The scripts use fixed paths:
 
-- `/tmp/planner`: these files, and two worktrees of this repository.
-  - `loop-live`: `loop_worker.py`, `lower_ways.py` (branch `helper/rc6-loop`).
-  - `sight-live10`: `stand_mass.py`, `elsewhere.py` of the makers (branch `helper/sight-sets`).
+- `/tmp/planner`: these files, and two worktrees of this repository, both from `main`.
+  - `main-live`: the worker and the makers run from it. It is not changed while they run.
   - `loop-run` is the worktree for editing; pictures, `give.sh` and the replacing scripts run from it.
 - `/mnt/data/lego-planner-takeover` (E): data, recordings, the loop's folders. The physics engine is unpacked from there by `demo_recorder.py`, by its checksum.
 - `/home/claude/venv-planner`: Python 3.12 with the packages in `requirements.txt`.

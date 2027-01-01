@@ -3,7 +3,7 @@
 # usage: makers22.sh sets|mass UTC_HH:MM(begin) UTC_HH:MM(end)
 #   sets  1 process: list, 10 min ordinary places, 5 min random far places      -> work/sight-sets/seed-429, -427, -428
 #   mass  2 processes, one hand a piece: list, 20 min crowded piles round after round of robot places, 12 min random far places, 10 min piles with pieces laid aside (only while these are under 30% of the last hour)      -> work/stand-mass/seed-552, -111.., -602, -301
-E=/mnt/data/lego-planner-takeover; CODE=/tmp/planner/sight-live10; export PYTHONWARNINGS=ignore CODE NICE=5
+E=/mnt/data/lego-planner-takeover; CODE=/tmp/planner/main-live; export PYTHONWARNINGS=ignore CODE NICE=5
 BEGIN=$(date -u -d "$2" +%s); END=$(date -u -d "$3" +%s); now=$(date +%s)
 [ $BEGIN -gt $now ] && sleep $((BEGIN - now))
 

@@ -203,6 +203,8 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
                  play_success=bool(line['success']), policy=dict(set=folder.parent.name, attempt=attempt, decision=int(k), of=len(taken['time_s']), success=bool(line['success']), start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                  side=dict(id=label, place=name, way='stand', off=row['off'], source=line['trajectory'], piece=int(target), own=None), flow='arrived', near_switch=row['near_switch'],
                  right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits])
+    if taken.get('no_plans'):
+        extra['policy_plan_rad'] = None
     limits = trial.limits
     saved = keep_correction(types.SimpleNamespace(data=DATA / 'data', corrections=args.out), dict(name=label, recording=line['trajectory'], late=line['late'], weights=line['weights'], motion=str(folder / 'motion' / f'{attempt}.npz')), recording,
                             dict(decision=int(k), tick=tick, tries=tries, kind=last['kind']), going, np.clip(taken['plan_rad'][k].astype(float), limits[:, 0], limits[:, 1]), line['outcome']['late_start']['tick'], None if place else target, extra)
@@ -228,7 +230,11 @@ def opened(folder, line):
     with np.load(folder / 'motion' / f"{line['attempt']}.npz") as file:
         motion = {key: file[key] for key in ('requested_joint_targets_rad', 'tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s')}
     with np.load(folder / 'decisions' / f"{line['attempt']}.npz") as file:
-        taken = {key: file[key] for key in ('time_s', 'plan_rad')}
+        taken = dict(time_s=file['time_s'])
+        try:
+            taken['plan_rad'] = file['plan_rad']
+        except ValueError:  # No plans are kept there, only None for each; then what was ordered from each decision on stands for its plan.
+            taken.update(no_plans=True, plan_rad=np.array([at_frames(motion['requested_joint_targets_rad'].astype(float), max(0, round(float(s) / DT) - 1), 50) for s in taken['time_s']]))
     return arm, recording, motion, taken
 
 
