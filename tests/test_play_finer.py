@@ -75,7 +75,7 @@ def place_with(rows, parts=3):
     going, left = object.__new__(command_continuation.Place), iter(rows[1:])
     recorder = SimpleNamespace(observations=[(0., 'lift', None, *rows[0])], touching=set())
     recorder.tick = lambda: recorder.observations.append((0., 'lift', None, *next(left)))
-    going.recorder, going.seen, going.demo = recorder, 1, SimpleNamespace(target=0, scene=SimpleNamespace(parts=[None] * parts))
+    going.arm, going.recorder, going.seen, going.demo = SimpleNamespace(lessons=False), recorder, 1, SimpleNamespace(target=0, scene=SimpleNamespace(parts=[None] * parts))
     return going
 
 

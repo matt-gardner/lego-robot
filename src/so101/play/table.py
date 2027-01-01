@@ -65,8 +65,9 @@ def posed(arm, q):
 
 
 def on_wide_table(arm):
-    """``arm``, but its table goes on for ``TABLE`` metres. In recordings it ends 60 cm from the robot, which matters once the robot is moved."""
+    """``arm``, but its table goes on for ``TABLE`` metres. In recordings it ends 60 cm from the robot, which matters once the robot is moved. What it does is not for a policy to learn from."""
     other = copy.copy(arm)
+    other.lessons = False
     other.robot = _Changed(arm.robot, fixed=[dict(thing, size=[TABLE, TABLE, *thing['size'][2:]]) if thing['kind'] == 'plane' else thing for thing in arm.robot.doc['description']['fixed']])
     return other
 

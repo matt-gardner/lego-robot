@@ -127,9 +127,10 @@ def test_a_sinking_piece_a_little_off_its_goal_is_steered_there_on_the_way_down(
     def before(episode):
         sinking(arm)(episode)
         where.update(centre=episode.demo.resting_centre())
-    tried('place', arm, hand(arm, .19, .01, .05), [.2, 0.], before=before, pressed=True, lifted=True)
+    poses = [PILE[0], [.2, .08, *PILE[1][2:]]]  # With room for the open fingers on every side.
+    tried('place', arm, hand(arm, .19, .01, .05), [.2, 0.], poses, before=before, pressed=True, lifted=True)
     goal = where['centre'][:2] + off
-    report, going = tried('place', arm, hand(arm, .19, .01, .05), goal.tolist(), before=before, pressed=True, lifted=True)[-1]
+    report, going = tried('place', arm, hand(arm, .19, .01, .05), goal.tolist(), poses, before=before, pressed=True, lifted=True)[-1]
     assert report['success'] and going.steered and report['goal_error_mm'] < 5
     recorder = going.recorder
     assert 'transport' not in recorder.tick_phase[going.from_tick:]
@@ -278,6 +279,13 @@ def test_on_open_table_the_jaws_go_round_without_rising(arm):
     assert report['success'] and report['kind'] == 'along the table'
     way = sites(arm, going, 'realign')
     assert np.ptp(way[:, 2]) < .006
+
+
+def test_asked_to_the_hand_goes_over_the_piece_rather_than_round_it(arm):
+    report, going = tried('push', arm, behind(arm, -.035), [.2, -.06], TILES, [TILE] * 2, over_first=True)[-1]
+    assert report['success'] and report['kind'] == 'from above'
+    way = sites(arm, going, 'approach')
+    assert .01 < np.ptp(way[:, 2]) < .06
 
 
 def test_a_standing_hand_gets_going_at_once(arm):

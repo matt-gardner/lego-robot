@@ -151,7 +151,7 @@ def facing(arm, centre, seed):
 
 def candidates(arm, scene, target, toward, fine=True):
     """Yields ``(seed, options)`` in the order in which they should be tried: those of recordings, then finer leans, then jaws more and more askew. Made only when asked for."""
-    seed, options = grasping.recorded_grasps(arm, scene, target, toward)
+    seed, options = grasping.recorded_grasps(arm, scene, target, toward, finer=False)
     yield seed, options
     if fine:
         if np.array_equal(seed[:5], arm.home[:5]):  # No upright hand gets there.

@@ -1,4 +1,5 @@
 import json
+import time
 
 import numpy as np
 import pytest
@@ -176,6 +177,8 @@ def test_a_later_view_keeps_finished_windows_and_a_resumed_run_adopts_it(lego_da
     try:
         sampler.take()
         plan = sampler.commit(1)
+        while not sampler.ready:
+            time.sleep(.001)
         finished = dict(sampler.ready)
         lego_data.recording('b', frames=700, scale=.001)
         report = json.loads((view.root / 'collection.json').read_text())

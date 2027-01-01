@@ -21,6 +21,7 @@ the engine, with the recorder's own check.
 Everything starts from where the hand is. Where something holds it up and its order has run ahead, the order comes back
 first (``let_up``); otherwise the hand would jump to that order as soon as it is free.
 """
+import itertools
 import math
 
 import numpy as np
@@ -31,6 +32,9 @@ from so101 import demo_recorder
 from so101.arm_planner import CLOSED, FINGERS, TABLE_Z, rotation
 from so101.demo_recorder import DT
 from so101.episodes import _own
+from so101.correction_selection import spreads
+from so101.finger_room import Roomy, numbered
+from so101.demo_recorder import DT, FPS
 
 LEVER = .05  # Metres. Turning the hand by an angle counts like moving it by the arc at this distance, 0.9 mm a degree.
 WIDE_COSTS = .005  # Metres. Wider pieces slip more easily, so an easy grasp may be this much farther away.
@@ -46,8 +50,10 @@ LEAST_S, OPEN_S = .2, 1.  # For one leg of the way, and for each radian that the
 PEAK = 1.875 * 1.9 / 2.5, 1.875 * .05 / 1.5  # Radians and metres a second: the most that recordings reach on their way from home and on their way down.
 QUICK, QUICK_SETTLE_S = (.15, .2), (.1, .2)  # Seconds to speed up and to brake on a quick way; and to wait and to take out the remaining error after it.
 EARLY = .3, .35  # The same two for hands that are still moving: gentler, as they also have to leave their old course.
+GENTLE, MOST_LONGER = 4.5, 2.  # Of the spreads in ``correction_selection``, whose limit is 6: the rest is for an order that is ahead of the hand.
 TURNS = .1  # Radians a second of an arm joint's order, from which a hand is under way even if it stays in place.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
+BEGINS = .0005  # Metres that no part of the arm moves in the first tick of a way, apart from the speed the hand had: six joints at up to .5 m, 1e-4 radians each, and some more.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
 LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways from its middle. A hand within both is already down beside it.
@@ -62,8 +68,12 @@ CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a 
 CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
 HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
+FINE_LEANS, FINE_TURNS = np.radians([0., -5., 5., -10., 10., -20., 20., -25., 25., -35., 35.]), np.radians([0., -6., 6., -12., 12.])  # Leans, and turns of the jaws against the piece's sides, that are tried once all usual ones fail.
 NO_WAY_IN = 'no graspable sides', 'no room for the hand'  # Why a piece cannot be grasped from anywhere.
+LOOKS_AWAY = math.radians(15)  # Of the base, from the direction to the piece: beyond it leans are taken for a base that faces the piece.
+TWISTS = 0.,  # Radians between the jaws' closing way and a piece's sides, in the order in which they are tried. Recordings always close square on.
 APART = (.004, math.radians(10))  # A grasp nearer than this to one that failed is no new try; twice this after two failures, and so on.
+TWIN_FROM, TWIN_LIKE, NEARLY_TWIN, TWINS_ASKED = 80., (.03, math.radians(8)), (.02, math.radians(29)), (24, 400)  # Degrees of the wrist from which the same grasp half a turn round is asked for; metres and turn within which one is that; the same for one with other leans or jaws askew, asked for where the very twin is blocked; and how many of each are tried.
 
 
 def turn_between(a, b):
@@ -122,20 +132,32 @@ def smooth_way(points, speed, seconds):
     return np.vstack(way)
 
 
-def nearest_grasps(arm, scene, target, toward, seed):
-    """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first. Not yet tested."""
-    cloud, piece = scene.clouds[target], rotation(scene.poses[target][3:])
-    seed = np.asarray(seed, float) - [0., 0., 0., .1, 0., 0.]  # Only the pan angle matters, and at its limit the wrist would not bend.
+def facing(arm, centre, seed):
+    """``seed`` with the base turned toward a piece, also one too far out for an upright hand. The leans of a grasp are in the plane of the arm, so the base must be right."""
+    seed = np.r_[np.asarray(seed, float)[:5], 0.]
+    for share in (1., .9, .8, .7, .6, .5):
+        if (q := arm.ik([*(share * np.asarray(centre[:2])), max(centre[2], TABLE_Z + .015)], 0., arm.home)) is not None:
+            return np.r_[q[0], seed[1:]]
+    return seed
+
+
+def nearest_grasps(arm, scene, target, toward, seed, finer=True):
+    """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first, then, for lessons, the ``finer_grasps`` unless told not to. Not yet tested."""
+    cloud, piece, seed = scene.clouds[target], rotation(scene.poses[target][3:]), np.asarray(seed, float)
+    if arm.lessons and abs((there := facing(arm, scene.centre(target), seed))[0] - seed[0]) > LOOKS_AWAY:
+        seed = there
+    seed = seed - [0., 0., 0., .1, 0., 0.]  # Only the pan angle matters, and at its limit the wrist would not bend.
     bend, up = arm.bend(seed), int(np.abs(piece[2]).argmax())
     up = piece[:, up] * np.sign(piece[2, up])
     aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])
     fits = abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60)
     found, limits = [], arm.shover or arm
-    for pitch in dict.fromkeys((aligned, *limits.pitches) if fits else limits.pitches):
+    pitches, twists = limits.pitches or planner.PITCHES, limits.twists or TWISTS
+    for pitch in dict.fromkeys((aligned, *pitches) if fits else pitches):
         lean = arm.lean(seed, pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
-        for heading in (math.atan2(y, x) + half + twist for twist in limits.twists for x, y in level.T for half in (0., math.pi)):
+        for heading in (math.atan2(y, x) + half + twist for twist in twists for x, y in level.T for half in (0., math.pi)):
             width = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)])
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = LEVER * turn_between(quaternion(turn), toward[3:])
@@ -143,7 +165,25 @@ def nearest_grasps(arm, scene, target, toward, seed):
                 site = lean @ local
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
-    return sorted(found, key=lambda row: row[0])
+    found = sorted(found, key=lambda row: row[0])
+    return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
+
+
+def finer_grasps(arm, scene, target, toward, seed):
+    """Further options as from ``nearest_grasps``, for pieces that others hem in: leans between the usual ones, and jaws up to 12 degrees askew to the piece's sides. Least askew first."""
+    cloud, piece, found = scene.clouds[target], rotation(scene.poses[target][3:]), []
+    for pitch in FINE_LEANS:
+        lean = arm.lean(seed, pitch)
+        axes = lean.T @ piece
+        for x, y in axes[:2, np.linalg.norm(axes[:2], axis=0) > .5].T:
+            for half, askew in itertools.product((0., math.pi), FINE_TURNS):
+                heading = math.atan2(y, x) + half + askew
+                turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
+                turned = LEVER * turn_between(quaternion(turn), toward[3:])
+                for local in planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None):
+                    site = lean @ local
+                    found.append(((abs(askew), abs(pitch)), (float(np.linalg.norm(site - toward[:3]) + turned), site, turn, lean, heading, pitch)))
+    return [option for _, option in sorted(found, key=lambda row: (row[0], row[1][0]))]
 
 
 def grasps_near(arm, scene, target, toward, seed):
@@ -151,35 +191,38 @@ def grasps_near(arm, scene, target, toward, seed):
     return arm.other_grasps(arm, scene, target, toward)[1] if arm.other_grasps else nearest_grasps(arm, scene, target, toward, seed)
 
 
-def recorded_grasps(arm, scene, target, toward):
+def recorded_grasps(arm, scene, target, toward, finer=True):
     """As ``nearest_grasps``, but in the order in which ``arm_planner.plan_grasp`` tries them, so that recordings and corrections grip alike.
 
     Narrow before wide, upright or leaning with the piece before other leans, the middle of the piece before its ends.
     Recordings choose at random between the sides of a piece; here the one that needs the least turn from ``toward`` is first.
+    For lessons the ``finer_grasps`` follow unless told not to.
     """
     cloud, centre, piece = scene.clouds[target], scene.centre(target), rotation(scene.poses[target][3:])
     start = arm.ik([*centre[:2], max(centre[2], TABLE_Z + .015)], 0., arm.home)
-    seed = np.r_[arm.home[:5] if start is None else start, 0.]
+    seed = np.r_[start, 0.] if start is not None else facing(arm, centre, arm.home) if arm.lessons else np.r_[arm.home[:5], 0.]
     bend, up = arm.bend(seed), int(np.abs(piece[2]).argmax())
     up = piece[:, up] * np.sign(piece[2, up])
     aligned = math.atan2(bend @ np.cross([0., 0., 1.], up), up[2])
     fits = abs(up @ bend) < math.sin(math.radians(10)) and abs(aligned) < math.radians(60)
     found, limits = [], arm.shover or arm
-    for rank, pitch in enumerate((aligned, *limits.pitches) if fits else limits.pitches):
+    pitches, twists = limits.pitches or planner.PITCHES, limits.twists or TWISTS
+    for rank, pitch in enumerate((aligned, *pitches) if fits else pitches):
         lean = arm.lean(seed, pitch)
         axes = lean.T @ piece
         level = axes[:2, np.linalg.norm(axes[:2], axis=0) > .5]
-        for twisted, heading in ((order, math.atan2(y, x) + half + twist) for order, twist in enumerate(limits.twists) for x, y in level.T for half in (0., math.pi)):
+        for twisted, heading in ((order, math.atan2(y, x) + half + twist) for order, twist in enumerate(twists) for x, y in level.T for half in (0., math.pi)):
             wide = np.ptp(cloud @ lean[:, :2] @ [math.cos(heading), math.sin(heading)]) > planner.EASY_GRASP_WIDTH
             turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
             turned = turn_between(quaternion(turn), toward[3:])
             for number, local in enumerate(planner.grasp_sites(cloud @ lean, heading, TABLE_Z if abs(pitch) < .05 else None, limits.slope, limits.width)):
                 site = lean @ local
                 found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
-    return seed, [option for _, option in sorted(found, key=lambda row: row[0])]
+    found = [option for _, option in sorted(found, key=lambda row: row[0])]
+    return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
-def low_beside(hand, points):
+def low_beside(hand, points, low=LOW):
     """Whether a hand at ``hand`` is already down beside the piece with these ``points``. Then it goes straight on.
 
     Any other hand comes down as in recordings (``recorded_way``). The border depends on nothing but the hand and the piece,
@@ -187,7 +230,7 @@ def low_beside(hand, points):
     """
     points = np.asarray(points)
     middle = (points.min(0) + points.max(0)) / 2
-    return bool(hand[2] - points[:, 2].max() < LOW and np.linalg.norm(np.subtract(hand[:2], middle[:2])) < BESIDE)
+    return bool(hand[2] - points[:, 2].max() < low and np.linalg.norm(np.subtract(hand[:2], middle[:2])) < BESIDE)
 
 
 def time_left(whole, change, speed):
@@ -200,13 +243,14 @@ def time_left(whole, change, speed):
     return float(whole * (1 - np.interp(max(0., speed @ change / far) * whole / far, pace, u)))
 
 
-def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, near=NEAR, ramps=QUICK):
+def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, near=NEAR, ramps=QUICK, room=None):
     """The way of recordings from ``joints``: to rest above the piece, already turned, then straight down.
 
     Returns ``(way, ticks of the first part, height of the stop)`` or None. ``grasp`` needs ``site`` and ``up`` in metres,
     ``at`` (arm joints there), ``opened`` (jaw angle), ``heading`` and ``pitch``; the beginning of a stroke will do as well.
     A hand below the usual height of that stop rises no more than it must; one that is already above the grasp and turned
     only goes down. One that ``stands`` within ``near`` of the grasp, but not above it, gets going at once on the same way.
+    With ``room`` (a ``planner.Room``) the hand keeps that from the pieces.
     """
     joints, up, end = np.asarray(joints, float), np.asarray(grasp['up'], float), np.r_[grasp['at'], grasp['opened']]
     here = arm.site(joints)
@@ -238,7 +282,7 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
             first = smooth_way([joints, above], speed, [seconds])
         first = np.clip(first, limits[:, 0], limits[:, 1])
         last = np.clip(smooth_way([above, end], np.zeros(6), [DESCENT[0] * math.sqrt(min(1., stop / DESCENT[2]))]), limits[:, 0], limits[:, 1])
-        if free(first, False) and free(last, True) and arm.reaches([above, end]):
+        if free(first, False) and free(last, True) and arm.reaches([above, end]) and (room is None or room.kept(arm, [joints, *np.vstack([first, last])[::25], end])):
             return np.vstack([first, last]), len(first), stop
         if height >= STOPS[0]:
             return None  # As in recordings: the highest stop within reach, or another grasp.
@@ -259,6 +303,16 @@ class Obstacles:
         self.others, self.own = cKDTree(others), cKDTree(scene.clouds[target])
         near = others[np.linalg.norm(others[:, :2] - centre[:2], axis=1) < .2]
         self.beside = cKDTree(np.vstack([near, planner.table_points(centre)]))
+        self.asked = {}
+
+    def may_hold(self, arm, option):
+        """``(free, first)``: False only if ``fit`` would refuse this grasp because a finger has no room, and the number of the jaw angle from which on ``contact`` has to ask. Asked for its neighbours in the list at the same time."""
+        options = getattr(option, 'options', None)
+        if options is None:  # Not from a list of ``nearest_grasps`` or ``recorded_grasps``.
+            return True, 0
+        if (id(arm), id(options)) not in self.asked:
+            self.asked[id(arm), id(options)] = Roomy(arm, options, np.asarray(self.own.data), np.asarray(self.beside.data))  # Which holds both, so that no other gets their ids.
+        return self.asked[id(arm), id(options)](option.number)
 
 
 def clear_of_table(arm, site, turn, opened, meets):
@@ -268,8 +322,11 @@ def clear_of_table(arm, site, turn, opened, meets):
 
 def fit(arm, obstacles, option, joints, as_recorded=False):
     """Turn one of ``nearest_grasps`` into joints and jaw angles, or None if the fingers or the arm do not fit."""
+    free, first = obstacles.may_hold(arm, option)
+    if not free:
+        return None
     _, site, turn, lean, heading, pitch = option
-    meets = arm.contact(site, turn, obstacles.own)
+    meets = arm.contact(site, turn, obstacles.own, first)
     if meets is None:
         return None
     jaws = [*(planner.OPENINGS + meets), arm.opened]
@@ -290,7 +347,19 @@ def fit(arm, obstacles, option, joints, as_recorded=False):
     return dict(site=site, up=lean[:, 2], heading=heading, pitch=pitch, at=at, grip=grip, lift=lift, meets=meets, opened=opened)
 
 
-def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
+def gentle(make, start, lessons=True):
+    """``make(longer)``, a short way ``longer`` times as long as usual: by just as much as its targets need to stay within ``GENTLE`` usual changes of ``start``, up to ``MOST_LONGER``. As long as usual where it is not for ``lessons``."""
+    if not lessons:
+        return make(1.)
+    shown = (np.arange(1, 51) / FPS / DT).round().astype(int) - 1
+    for longer in np.arange(1., MOST_LONGER + .01, .1):
+        way = make(longer)
+        if spreads(way[np.minimum(shown, len(way) - 1)], start) <= GENTLE:
+            break
+    return way
+
+
+def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK, longer=1.):
     """``smooth_way``'s path through ``points``, travelled so that a hand that stands gets going at once: it speeds up within
     ``ramps[0]`` s, goes on at the greatest speed that recordings have on their way down (or turn at), and brakes over ``ramps[1]`` s.
 
@@ -306,7 +375,7 @@ def quick_way(arm, points, speed, seconds, least=0., peak=PEAK, ramps=QUICK):
     top = min(1., math.sqrt(gone[-1] / ramps_s)) if gone[-1] > 0 else 1.
     up, brake = ramps[0] * top, ramps[1] * top
     whole = max(gone[-1] / top + (up + brake) / 2, 1e-6)
-    count = max(1, round(max(whole, least, LEAST_S) / DT))
+    count = max(1, round(longer * max(whole, least, LEAST_S) / DT))
     t = np.arange(0, count + 1) / count * whole
     ease = lambda u: np.clip(u, 0., 1.) ** 2 * (3 - 2 * np.clip(u, 0., 1.))
     pace = top * np.minimum(ease(t / up) if top else 1., ease((whole - t) / brake))
@@ -325,10 +394,22 @@ def leg_seconds(turn, move, last=True):
     return max(LEAST_S, APPROACH[0] * max(turn / APPROACH[1], move / APPROACH[2]), DESCENT[0] * min(1., move / DESCENT[2]) if last else 0.)
 
 
-def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False):
+def begins_blocked(arm, obstacles, joints, speed, limits):
+    """Whether every way of ``way_to`` from ``joints`` is surely blocked at its first point, whatever the grasp. False says nothing.
+
+    That point is one tick away. Apart from the speed the hand had, a way moves a joint by less than 1e-4 radians in it, and so no part of the arm by more than ``BEGINS`` metres."""
+    if np.abs(speed).max() > 2.:
+        return False
+    q, fingers = np.clip(np.asarray(joints, float) + np.asarray(speed, float) * DT, limits[:, 0], limits[:, 1]), arm.shover or arm
+    return bool(fingers.hits(q, obstacles.others, touch=True) and fingers.surely_hits(q, obstacles.others, True, BEGINS) or arm.hits(q, obstacles.own, touch=True) and arm.surely_hits(q, obstacles.own, True, BEGINS))
+
+
+def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False, heights=HEIGHTS):
     """The smoothest free way from ``joints`` at ``speed`` to the grasp: straight, or else bending down to it from ever higher. None if all are blocked. ``quick`` for a hand that stands."""
     end, start = np.r_[grasp['at'], grasp['opened']], arm.site(joints)[:3]
-    for height in HEIGHTS:
+    if arm.jams(end):  # ``passes_itself`` would refuse every way that ends there.
+        return None
+    for height in heights:
         points = [joints, end]
         if height:
             above = arm.ik(grasp['site'] + grasp['up'] * height, grasp['heading'], end, grasp['pitch'])
@@ -338,7 +419,7 @@ def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False):
         sites = [arm.site(q)[:3] for q in points]
         turns, moves = [np.abs(b - a)[:5].max() for a, b in zip(points, points[1:])], [np.linalg.norm(b - a) for a, b in zip(sites, sites[1:])]
         seconds = [leg_seconds(turn, move, last=i == len(turns) - 1) for i, (turn, move) in enumerate(zip(turns, moves))]
-        way = quick_way(arm, points, speed, seconds, OPEN_S * abs(end[5] - joints[5])) if quick else smooth_way(points, speed, seconds)
+        way = gentle(lambda longer: quick_way(arm, points, speed, seconds, OPEN_S * abs(end[5] - joints[5]), longer=longer) if quick else smooth_way(points, speed, longer * np.asarray(seconds)), joints, arm.lessons)
         way = np.clip(way, limits[:, 0], limits[:, 1])
         shown = way[::max(1, min(25, len(way) // 12))]
         if not any(blocked(arm, obstacles, q, start, sites[-1]) for q in shown) and arm.camera_clear(shown, obstacles.others) and arm.passes_itself([joints, *shown, end]):
@@ -367,7 +448,8 @@ def small_way(arm, obstacles, grasp, joints, speed, limits, rise, quick=False):
     share = np.maximum(np.maximum(turns, .02) / sum(turns) if sum(turns) > .02 else np.ones(len(turns)), .15)
     opening = OPEN_S * abs(end[5] - joints[5])
     seconds = max(0. if quick else opening, leg_seconds(sum(turns), sum(np.linalg.norm(b[:3] - a[:3]) for a, b in zip(sites, sites[1:]))))
-    way = quick_way(arm, points, speed, seconds * share / share.sum(), opening) if quick else smooth_way(points, speed, seconds * share / share.sum())
+    legs = seconds * share / share.sum()
+    way = gentle(lambda longer: quick_way(arm, points, speed, legs, opening, longer=longer) if quick else smooth_way(points, speed, longer * legs), joints, arm.lessons)
     u = np.minimum(1., np.arange(1, len(way) + 1) * DT / min(.3, len(way) * DT / 2))
     way[:, 5] = joints[5] + (end[5] - joints[5]) * u ** 3 * (10 - 15 * u + 6 * u * u)
     way = np.clip(way, limits[:, 0], limits[:, 1])
@@ -404,6 +486,7 @@ class Continuation:
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
 
     near, ramps = NEAR, QUICK
+    straight_from, heights = LOW, HEIGHTS  # From how high above the piece it goes straight, and where that way may bend.
 
     def __init__(self, trial, toward, pressed=False):
         """``pressed``: both jaws press on the piece. The trial cannot tell, as a kept state does not include the last contact forces."""
@@ -537,25 +620,68 @@ class Continuation:
         recorder.world.configure_impulse_ledger()
         vars(recorder).update({name: _own(value) for name, value in measured.items()})
         self.speed, self.stuck = np.zeros(6), False
+    def shorter_twin(self, plan, options, skip, make):
+        """Of two grasps that differ by half a turn of the hand, the one that turns the wrist joint less from where it is. The jaws grip alike either way.
+
+        ``plan`` is the grasp found, ``make(option)`` gives a plan like it or says in a word why there is none. The plan returned
+        has ``twin``: the wrist's turn in degrees, that of the other one if it was asked for, and why the short side was not taken.
+        """
+        if not self.arm.lessons:
+            return plan
+        joints = self.recorder.request
+        turns = lambda plan: math.degrees(plan['at'][4] - joints[4])
+        mine, other, why = turns(plan), None, None
+        if abs(mine) > TWIN_FROM:
+            half = quaternion(rotation(plan['pose'][3:]) @ np.diag([-1., -1., 1.]))
+            low, high = np.degrees(self.trial.limits[4])
+            wrists = [angle for angle in (math.degrees(plan['at'][4]) - 180, math.degrees(plan['at'][4]) + 180) if low <= angle <= high]
+            if not wrists:
+                why = 'the wrist does not turn that far'
+            elif min(abs(angle - math.degrees(joints[4])) for angle in wrists) > abs(mine) + 5:
+                why = 'the other side is longer still'
+            else:
+                why = 'no place for the pads on that side'
+                off = lambda option: (np.linalg.norm(option[1] - plan['pose'][:3]), turn_between(quaternion(option[2]), half))
+                very = [option for option in options if (away := off(option))[0] <= TWIN_LIKE[0] and away[1] <= TWIN_LIKE[1]]
+                nearly = [option for option in options if (away := off(option))[0] <= NEARLY_TWIN[0] and TWIN_LIKE[1] < away[1] <= NEARLY_TWIN[1]]
+                for option in [*very[:TWINS_ASKED[0]], *nearly[:TWINS_ASKED[1]]]:
+                    pose = np.r_[option[1], quaternion(option[2])]
+                    if failed_before(pose, skip, self.arm.avoid):
+                        why = 'it failed when carried out'
+                        continue
+                    found = make(option)
+                    if isinstance(found, str):
+                        why = found
+                    elif abs(turns(found)) < abs(mine):
+                        plan, other, mine, why = found, mine, turns(found), None
+                        break
+                    else:
+                        why = 'the other side is longer still'
+        plan['twin'] = dict(wrist_deg=round(mine, 1), other_deg=None if other is None else round(other, 1), short_side_blocked=why, near_90=80 <= abs(mine) <= 100)
+        return plan
 
     def choose(self, skip=()):
         """The nearest grasp that fits and has a free way, leaving out those like ``skip``. Raises ``NoPlan``."""
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
         obstacles = Obstacles(demo.scene, demo.target)
-        why = 'no room for the hand' if arm.other_grasps else 'no graspable sides'
-        for option in grasps_near(arm, demo.scene, demo.target, self.toward, joints):
+        why, options = 'no room for the hand' if arm.other_grasps else 'no graspable sides', grasps_near(arm, demo.scene, demo.target, self.toward, joints)
+
+        def make(option):
+            grasp = self.fit(obstacles, option, joints)
+            if grasp is None:
+                return 'no room for the hand'
+            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.heights)
+            return dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=found[0], bend=found[1]) if found else 'no free way to a grasp'
+        for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
             if failed_before(pose, skip, arm.avoid):
                 continue
-            grasp = self.fit(obstacles, option, joints)
-            if grasp is None:
-                why = 'no room for the hand' if why.startswith('no g') else why
-                continue
-            found = way_to(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands)
-            if found is None:
-                why = 'no free way to a grasp'
-                continue
-            return dict(grasp, cost=option[0], pose=pose, way=found[0], bend=found[1])
+            plan = make(option)
+            if not isinstance(plan, str):
+                return self.shorter_twin(plan, options, skip, make)
+            if plan.startswith('no free') and not why.startswith('no free') and begins_blocked(arm, obstacles, joints, self.speed, self.trial.limits):
+                raise planner.NoPlan(plan)  # No other grasp has a way either.
+            why = plan if why.startswith('no g') or plan.startswith('no free') else why
         raise planner.NoPlan(why)
 
     def choose_recorded(self, skip=()):
@@ -564,21 +690,26 @@ class Continuation:
         obstacles, why = Obstacles(demo.scene, demo.target), 'no room for the hand' if arm.other_grasps else 'no graspable sides'  # The others are listed only where there may be room.
         seed, options = (arm.other_grasps or recorded_grasps)(arm, demo.scene, demo.target, self.toward)
         fitting = 0
+
+        def make(option):
+            grasp = self.fit(obstacles, option, seed, as_recorded=True)
+            if grasp is None:
+                return 'no room for the hand'
+            found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
+            return dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=found[0], first_part=found[1], bend=found[2]) if found else 'no free way to a grasp'
         for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
             if failed_before(pose, skip, arm.avoid):
                 continue
-            grasp = self.fit(obstacles, option, seed, as_recorded=True)
-            if grasp is None:
-                why = 'no room for the hand' if why.startswith('no g') else why
-                continue
-            found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
-            if found is None:
-                why, fitting = 'no free way to a grasp', fitting + 1
+            plan = make(option)
+            if not isinstance(plan, str):
+                return self.shorter_twin(plan, options, skip, make)
+            if plan == 'no free way to a grasp':
+                why, fitting = plan, fitting + 1
                 if fitting == 40:  # As many as recordings try.
                     break
-                continue
-            return dict(grasp, cost=option[0], pose=pose, way=found[0], first_part=found[1], bend=found[2])
+            elif why.startswith('no g'):
+                why = plan
         raise planner.NoPlan(why)
 
     def loosen(self):
@@ -603,7 +734,17 @@ class Continuation:
             looked += 1
             if looked == NEARBY:
                 break
-        return sorted(found, key=lambda plan: plan['length'])
+        if not arm.lessons:
+            return sorted(found, key=lambda plan: plan['length'])
+        wrist = lambda plan: math.degrees(plan['at'][4] - joints[4])
+
+        def shorter(plan):
+            """Whether another of these plans is the same grasp from the side that turns the wrist less."""
+            half = quaternion(rotation(plan['pose'][3:]) @ np.diag([-1., -1., 1.]))
+            return abs(wrist(plan)) > TWIN_FROM and any(abs(wrist(other)) < abs(wrist(plan)) and np.linalg.norm(other['pose'][:3] - plan['pose'][:3]) < TWIN_LIKE[0] and turn_between(other['pose'][3:], half) < TWIN_LIKE[1] for other in found)
+        for plan in found:
+            plan['twin'] = dict(wrist_deg=round(wrist(plan), 1), other_deg=None, short_side_blocked='not among the nearest that fit' if abs(wrist(plan)) > TWIN_FROM else None, near_90=80 <= abs(wrist(plan)) <= 100)
+        return sorted((plan for plan in found if not shorter(plan)), key=lambda plan: plan['length'])
 
     def pick(self):
         """In place of ``Demonstration.pick``: the smooth way, then closing and lifting as in recordings."""
@@ -704,7 +845,7 @@ class Continuation:
                 demo.plan = plan = plan or (self.choose_recorded if kind == 'as recorded' else self.choose)(skip)
                 demo.pick = self.carry_on if self.nowhere_to_go(plan) else self.pick
                 report.update(grasp=plan['pose'].tolist(), cost_mm=plan['cost'] * 1e3, bend_mm=plan['bend'] * 1e3, opened=plan['opened'], way_s=len(plan['way']) * DT,
-                              grasp_joints=[*map(float, plan['at']), plan['opened']])
+                              grasp_joints=[*map(float, plan['at']), plan['opened']], twin=plan.get('twin'))
             success, measured = self.finish()
             report.update({key: float(value) for key, value in measured.items()}, success=bool(success), why=None if success else 'not held')
         except planner.NoPlan as error:
@@ -734,6 +875,16 @@ class Early(Continuation):
         super().__init__(*args)
         if not self.touches and not (self.stands and np.abs(self.speed[:5]).max() < TURNS):
             self.stands, self.near, self.ramps = True, math.inf, EARLY  # One that rests far away still starts softly, as recordings do.
+
+
+class Sinking(Early):
+    """Turns while it goes down, from up to 60 mm above the piece, and is turned 10 mm above the grasp.
+
+    ``recorded_way`` turns such a hand at its height first. In the half second that a policy carries out it then comes no lower, and one that is not sure of the turn stays up for good:
+    each new plan turns again and puts off the way down.
+    """
+
+    straight_from, heights = .06, (.01, .02, .03, .05)
 
 
 def is_stuck(recorder, arm):
@@ -820,7 +971,7 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     kinds = ['carry on'] if pressed or closing and first.surrounds() or first.closes() or first.in_place() else []
     if first.touches:
         kinds += ['small move', 'back up']
-    elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points()):
+    elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points(), first.straight_from):
         kinds += ['straight', 'small move', 'back up']
     else:
         kinds.append('as recorded')  # Nothing else: like states must get like answers.

@@ -47,13 +47,16 @@ ENGINES = {
     'f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e': dict(commit='c8403e0e', defaults={}),
     'ecd413594fab933a8d2e79cd3e456f816a2da74074f2b5479681304f64a5cdf0': dict(commit='a9ed2942', defaults={}),
 }
-ENGINE_SHA256 = '51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306'  # The build for new recordings.
-ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
+ENGINE_SHA256 = 'f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e'  # The build for new recordings.
+ENGINE_SETTINGS = {'LEGOPHYS_PROFILE': 'exact'}
+# What the builds before the real-time step (those with ``defaults``) ran with.
+OLD_SETTINGS = {'LEGOPHYS_PROFILE': 'exact', 'LEGOPHYS_STICK_R1': '1', 'LEGOPHYS_STICK_DESAXCE': '0', 'LEGOPHYS_REST_REUSE': '1',
                    'LEGOPHYS_STILL_PAIRS': '1', 'LEGOPHYS_REST_LIMIT': '1e-3', 'LEGOPHYS_GRIP_SWEEPS': '1', 'LEGOPHYS_GRIP_TOL': '1e-3',
-                   'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2'}
+                   'LEGOPHYS_FAST_ROWS': '1', 'LEGOPHYS_GRIP_LOCAL': '64', 'LEGOPHYS_GRIP_SETTLED': '1e-2', 'LEGOPHYS_STICK_FILTER': '1'}
 # One friction cone and one contact search per tick: close to real time, but other motions than the builds before. The play page runs it.
 REALTIME_ENGINE = dict(native_sha256='ecd413594fab933a8d2e79cd3e456f816a2da74074f2b5479681304f64a5cdf0', settings={'LEGOPHYS_PROFILE': 'exact'})
 DT, FPS = .002, 30
+NEAR_TABLE = .004  # Metres over the table from which a piece coming down is asked for contact with it: listing all contacts of a large pile takes 10 ms a tick.
 HELD_SHARE = .5  # Share of the hold in which each jaw must press on the piece.
 CAMERA_OVERLAP_MM = 1  # The camera's lens and board may go this far into a piece.
 PUSH_STROKES = 6
@@ -123,7 +126,7 @@ def _find_build(checksum, wheels):
     installed = importlib.util.find_spec('legophys')
     if installed and any(_checksum(path.read_bytes()) == checksum for path in Path(installed.origin).parent.glob('_native*')):
         return
-    for wheel in sorted(Path(wheels).rglob('*.whl')) if wheels else ():
+    for wheel in (path for folder in (wheels, Path(wheels).resolve().parents[1] / 'results/physics-audit/wheels') for path in sorted(Path(folder).rglob('*.whl'))) if wheels else ():  # New builds lie there first.
         with zipfile.ZipFile(wheel) as archive:
             if not any(name.startswith('legophys/_native') and _checksum(archive.read(name)) == checksum for name in archive.namelist()):
                 continue
@@ -142,6 +145,9 @@ def _find_build(checksum, wheels):
 
 
 engine.active = None
+
+
+_STARTS = {}  # Of ``build_world``: the last pile's.
 
 
 def build_world(robot, parts, poses, walls, saved=False):
@@ -164,6 +170,9 @@ def build_world(robot, parts, poses, walls, saved=False):
 
     if saved:
         poses = np.asarray(poses, float)
+        key = hash(b''.join(parts)), poses.tobytes()
+        if key in _STARTS:  # The same pile again, as for many hands at it: the search below gives the same every time.
+            return build(parts, _STARTS[key])[0]
         world, actual = build(parts, poses)
         starts = poses.copy()
         for i in np.flatnonzero((actual != poses).any(1)):
@@ -173,6 +182,8 @@ def build_world(robot, parts, poses, walls, saved=False):
                     break
             else:
                 starts[i] = poses[i]
+        _STARTS.clear()
+        _STARTS[key] = starts
         return world if np.array_equal(starts, poses) else build(parts, starts)[0]
     for _ in range(8):  # The engine renormalizes quaternions, which can move the last bit; settle on a fixed point.
         world, actual = build(parts, poses)
@@ -184,6 +195,7 @@ def build_world(robot, parts, poses, walls, saved=False):
 
 class Recorder:
     """Drives the arm with smooth joint motions and logs every control tick."""
+    rest_of_motion = ()  # What the motion before still lacks to its end, tick by tick, while the next one is under way already. States kept by older code have none.
 
     def __init__(self, world, target, command):
         self.world, self.target, self.command, self.phase = world, target, command, 'settle'
@@ -262,15 +274,16 @@ class Recorder:
             self.support.append(sum(impulse[2] for kind, _, impulse, _ in self._contacts()[0] if kind == 'static'))
 
     def tick(self):
-        gravity, stiffness = self.world.arm_gravity_torque(self.request.tolist())
-        applied = self.request.copy()
+        order = self.request + self.rest_of_motion.popleft() if self.rest_of_motion else self.request
+        gravity, stiffness = self.world.arm_gravity_torque(order.tolist())
+        applied = order.copy()
         applied[:5] += np.asarray(gravity[:5]) / stiffness  # Servos sag without this lead.
         self.world.control(applied.tolist())
         started = time.perf_counter()
         self.world.step(1)
         self.step_seconds.append(time.perf_counter() - started)
         self.spent += self.step_seconds[-1]
-        self.requested.append(self.request.copy())
+        self.requested.append(order.copy())
         self.applied.append(applied)
         self.tick_phase.append(self.phase)
         self.q.append(self.world.joints())
@@ -291,8 +304,11 @@ class Recorder:
         for _ in range(round(seconds / DT)):
             self.tick()
 
-    def move(self, waypoints, seconds, stop=None):
-        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it."""
+    def move(self, waypoints, seconds, stop=None, run_on=0.):
+        """Minimum-jerk motion through joint waypoints; returns True if ``stop()`` ended it.
+
+        The last ``run_on`` seconds of it are left to be carried out during the next motion, so that the hand does not stand still between the two.
+        """
         points = np.vstack([self.request, *waypoints])
         legs = np.linalg.norm(np.diff(points, axis=0), axis=1)
         length = np.r_[0., np.cumsum(legs)]
@@ -300,10 +316,15 @@ class Recorder:
             steepest = (np.abs(np.diff(points, axis=0))[:, :5].max(1) / np.maximum(legs, 1e-9)).max()
             seconds = max(seconds, 1.875 * length[-1] * steepest / JOINT_SPEED)
         count = round(seconds / DT)
+        self.rest_of_motion = deque(self.rest_of_motion)
         for i in range(1, count + 1):
             u = i / count
             along = length[-1] * u ** 3 * (10 - 15 * u + 6 * u * u)
-            self.request = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            at = np.array([np.interp(along, length, column) for column in points.T]) if length[-1] else points[-1]
+            if i > count - round(run_on / DT) and not stop:
+                self.rest_of_motion.append(at - points[-1])
+                continue
+            self.request = at
             self.tick()
             if stop and stop():
                 return True
@@ -407,6 +428,14 @@ class Demonstration:
         self.recorder.phase = name
         return self.recorder
 
+    def stand(self, seconds, lesson=0.):
+        """Hold still for ``seconds``, or ``lesson`` seconds where a policy is to learn from it: one that sees a hand stand still may do so for ever."""
+        self.recorder.hold(lesson if self.arm.lessons else seconds)
+
+    def run_on(self, seconds):
+        """How much of a motion may be left for the next one: nothing but in lessons, where the hand shall not stand between them."""
+        return seconds if self.arm.lessons else 0.
+
     def view(self):
         path = self.plan['path']
         self.phase('approach')
@@ -430,15 +459,15 @@ class Demonstration:
 
     def pick(self):
         plan = self.plan
-        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5)
+        self.phase('approach').move([np.r_[plan['above'], plan['opened']]], 2.5, run_on=self.run_on(.3))
         self.phase('descend').move([np.r_[plan['at'], plan['opened']]], 1.5)
         self.recorder.settle_at(plan['at'])
         lead = self.recorder.request[:5] - plan['at']
         near = min(plan['opened'], plan['meets'] + .05)  # Come down over the last few millimetres of closing.
         self.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
-        self.recorder.hold(.3)
+        self.stand(.3, .15)  # The jaws' force must build up before they carry anything.
         self.phase('lift').move([np.r_[plan['lift'], CLOSED]], 1.5)
-        self.recorder.hold(.3)
+        self.stand(.3, .1)
         if self.pose[2] - self.start[2] < .01:
             raise Failed('piece was not picked up')
 
@@ -487,26 +516,26 @@ class Demonstration:
             raise Failed('goal is out of reach with the piece as held')
         across, down, heading = path
         held = self.in_hand()
-        self.phase('transport').move(across, max(2., len(across) * .005 / .05))
-        recorder.hold(.3)
+        self.phase('transport').move(across, max(2., len(across) * .005 / .05), run_on=self.run_on(.3))
+        self.stand(.3)
         if np.linalg.norm(self.in_hand() - held) > .01:
             raise Failed('piece was dropped')
         return self.set_down(lambda stop: recorder.move(down, 2., stop=stop), heading)
 
-    def set_down(self, lower, heading, wait=.3):
+    def set_down(self, lower, heading, wait=None):
         """Bring the held piece down onto the table with ``lower(stop)``, let go of it after ``wait`` seconds, and go home. The hand is turned to ``heading``."""
         arm, recorder = self.arm, self.recorder
-        on_table = lambda: self.points()[:, 2].min() < TABLE_Z + .005 and any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())  # Higher up it cannot; its own points are within a millimetre of its lowest one.
+        on_table = lambda: self.points()[:, 2].min() - TABLE_Z < NEAR_TABLE and any({0, self.target + 1} == {int(a), int(b)} and gap <= 1e-5 for a, b, gap, *_ in self.world.current_contacts())
         self.phase('place')
         if lower(on_table):
             recorder.request = np.r_[np.asarray(self.world.joints())[:5], CLOSED]
-        recorder.hold(wait)
+        self.stand(.3, .05) if wait is None else recorder.hold(wait)
         # A hand that takes over from another one may have begun to open the jaws already. What is done takes no time again.
         self.phase('release')
         left = min(1., (arm.opened - recorder.request[5]) / (arm.opened - CLOSED - .05))
         if left > .02:
             recorder.move([np.r_[recorder.request[:5], arm.opened]], .8 * left)
-            recorder.hold(.2)
+            self.stand(.2)
         if recorder.touching and (left := min(1., (arm.fully_open - recorder.request[5]) / (arm.fully_open - arm.opened))) > .02:
             recorder.move([np.r_[recorder.request[:5], arm.fully_open]], .4 * left)
         away = -np.array([math.cos(heading), math.sin(heading)])  # Backs the fixed jaw off the piece.
@@ -519,7 +548,7 @@ class Demonstration:
         opening, q = recorder.request[5], arm.up_from(self.world.joints(), heading, recorder.request, self.lean)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
-        self.phase('retract').move([np.r_[q, opening]], 1.2)
+        self.phase('retract').move([np.r_[q, opening]], 1.2, run_on=self.run_on(.3))
         recorder.move([np.r_[arm.home[:5], opening]], 2.)
         first = self.pose
         self.phase('rest').hold(1.)
@@ -551,12 +580,12 @@ class Demonstration:
 
         def to_begin(seconds=1.5):
             if shift is None:
-                self.phase('approach').move([stroke['above']], seconds)
-                self.phase('descend').move(stroke['path'][:1], 1.5)
-                recorder.hold(.2)
+                self.phase('approach').move([stroke['above']], seconds, run_on=self.run_on(.3))
+                self.phase('descend').move(stroke['path'][:1], 1.5, run_on=self.run_on(.05))  # Longer, and it would begin the stroke too high and slip over the piece.
+                self.stand(.2)
             else:
                 way = np.linalg.norm(np.diff([self.arm.site(q)[:2] for q in (recorder.request, *shift)], axis=0), axis=1).sum()
-                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED))
+                self.phase('realign').move(shift, max(.8, way / SHIFT_SPEED), run_on=self.run_on(.1))
         for attempt in range(PUSH_STROKES):
             if reach and not attempt:
                 planned = self.centre()
@@ -579,8 +608,8 @@ class Demonstration:
             self.ends.append(self.slide(stroke, 0. if attempt else speed))
             if not attempt:  # Before the hand is taken back, which may drag the piece along.
                 self.first_idle = bool(np.linalg.norm(self.centre()[:2] - before[:2]) < .003)
-            recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2)  # Its target runs ahead of the hand; without this it would creep on.
-            recorder.hold(.2)
+            recorder.move([np.r_[np.asarray(self.world.joints())[:5], CLOSED]], .2, run_on=self.run_on(.1))  # Its target runs ahead of the hand; without this it would creep on.
+            self.stand(.2)
             self.strokes = attempt + 1
             error, moved = np.linalg.norm(goal - self.centre()[:2]), np.linalg.norm(self.centre()[:2] - before[:2])
             idle = idle + 1 if moved < .001 else 0
@@ -624,7 +653,7 @@ class Demonstration:
         heading = 2 * math.atan2(here[6], here[3])
         q = next((q for dz in (.05, .04, .03, .02) if (q := self.arm.ik(here[:3] + [0, 0, dz], heading, self.recorder.request)) is not None), None)
         if q is not None:
-            self.phase('retract').move([np.r_[q, CLOSED]], 1.2)
+            self.phase('retract').move([np.r_[q, CLOSED]], 1.2, run_on=self.run_on(.3))
 
     def slide(self, stroke, speed=0.):
         """Push along ``stroke`` toward its aim, steering by where the piece really is. Returns why it ended. ``speed`` is the hand's at the start."""

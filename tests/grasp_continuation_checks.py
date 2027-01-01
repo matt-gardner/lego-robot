@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip('scipy')
+from scipy.spatial import cKDTree
 
 from recorder_checks import FLAT, REST, ROBOT, WHEELS, block
 from so101 import arm_planner as planner
@@ -224,6 +225,23 @@ def test_a_hand_that_stands_higher_near_the_piece_gets_going_at_once_but_not_one
     assert gone['near'] > .018 and gone['above'] < .013 and gone['far'] < .015, gone
 
 
+def test_a_sinking_hand_comes_down_while_it_turns(arm):
+    start, down = hand(arm, .2, .02, .045), {}
+    toward = arm.site(start)
+
+    def begin():
+        episode = Episode(arm, [PILE[0], [.2, -.12, REST, *FLAT]], start)
+        episode.demo.recorder.hold(.5)
+        return episode
+    for make in (continuation.Early, continuation.Sinking):
+        *_, (report, going) = continuation.corrections(begin, toward, make=make)
+        assert report['success']
+        q, first = going.recorder.q, going.from_tick
+        down[make] = arm.site(q[first])[2] - arm.site(q[first + 250])[2], report['kind']
+    assert down[continuation.Early][1] == 'as recorded' and down[continuation.Sinking][1] == 'straight'
+    assert down[continuation.Sinking][0] > .008 and down[continuation.Sinking][0] > 2 * down[continuation.Early][0], down
+
+
 def test_a_hand_on_another_course_starts_to_turn_at_once_with_early_and_a_far_one_at_rest_does_not(arm):
     pile, end = [PILE[0], [.2, -.12, REST, *FLAT]], hand(arm, .2, .1, .08)
 
@@ -260,6 +278,35 @@ def test_the_quick_way_keeps_the_path_the_first_speed_and_the_limits(arm):
     moving = np.vstack([a, continuation.quick_way(arm, [a, b], np.full(6, .05), [1.])])
     np.testing.assert_allclose((moving[1] - moving[0]) / DT, np.full(6, .05), atol=.01)
     np.testing.assert_allclose(moving[-1], b, atol=1e-9)
+
+
+def test_a_hand_that_begins_blocked_moves_too_little_in_its_first_tick_to_come_free(arm):
+    rng, low, high = np.random.default_rng(5), *np.asarray(arm.world.arm_limits(), float).T
+    for _ in range(150):
+        points = list(rng.uniform(low, high, (rng.integers(2, 4), 6)))
+        if rng.random() < .5:  # Near to each other, where a way is shortest.
+            points = [points[0], *(np.clip(points[0] + rng.normal(0, .03, 6), low, high) for _ in points[1:])]
+        sites = [arm.site(q)[:3] for q in points]
+        seconds = [continuation.leg_seconds(np.abs(b - a)[:5].max(), np.linalg.norm(y - x), last=i == len(points) - 2) for i, (a, b, x, y) in enumerate(zip(points, points[1:], sites, sites[1:]))]
+        speed = rng.uniform(-2., 2., 6)
+        for way, at in ((continuation.smooth_way(points, speed, seconds), speed), (continuation.quick_way(arm, points, speed * .05, seconds), speed * .05)):
+            assert np.abs(way[0] - points[0] - at * DT).max() < 1e-4
+            moved = np.array([np.asarray(arm.world.arm_fk(q.tolist()), float)[:, :3] for q in (way[0], points[0] + at * DT)])
+            assert np.linalg.norm(moved[0] - moved[1], axis=1).max() < continuation.BEGINS / 2
+
+
+def test_surely_hit_is_hit_from_everywhere_near_and_a_shallow_hit_is_not_sure(arm):
+    q = np.array([0., -.4, .6, .8, 0., arm.opened])
+    link, kind, position, turn, shapes, _ = next(shape for shape in arm.shapes if shape[0] == planner.FINGERS[0])
+    frame = np.asarray(arm.world.arm_fk(q.tolist())[link], float)
+    inside = frame[:3] + planner.rotation(frame[3:]) @ (position + turn @ (shapes[True].points.mean(0) if kind == 'mesh' else np.zeros(3)))
+    out = np.array([0., 1., 0.])
+    steps = [inside + out * mm / 1e3 for mm in np.arange(0., 60., .1)]
+    hit = [arm.hits(q, cKDTree([p]), touch=True) for p in steps]
+    sure = [arm.surely_hits(q, cKDTree([p]), True, .0005) for p in steps]
+    assert sure[0] and not any(s and not h for s, h in zip(sure, hit))
+    edge = max(i for i, h in enumerate(hit) if h)
+    assert not sure[edge]
 
 
 def test_a_stuck_hand_starts_from_where_it_is_and_not_from_its_order(arm):

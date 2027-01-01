@@ -1,6 +1,7 @@
 """The camera's lens and circuit board may not pass through pieces, although the engine lets them."""
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -36,11 +37,12 @@ def test_depth_is_measured_into_the_lens_and_past_the_boards_outer_face():
 
 def test_a_good_outcome_is_refused_when_the_camera_passed_through_a_piece():
     demo = object.__new__(demo_recorder.Demonstration)
+    demo.recorder = SimpleNamespace(behind=lambda: 2.)
     for overlap, kept in ((0., True), (.9, True), (1.1, False)):
         demo.camera_overlap = lambda: overlap
         success, report = demo.with_camera(True, dict(slip_mm=0.))
         assert success == kept and report['camera_overlap_mm'] == overlap and ('failure' in report) != kept
-    assert demo.with_camera(False, dict(failure='piece was dropped')) == (False, dict(failure='piece was dropped', camera_overlap_mm=1.1))
+    assert demo.with_camera(False, dict(failure='piece was dropped')) == (False, dict(failure='piece was dropped', camera_overlap_mm=1.1, behind_deg=2.))
 
 
 @pytest.mark.parametrize('name, refused', (

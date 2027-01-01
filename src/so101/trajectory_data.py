@@ -172,11 +172,17 @@ class Trajectory(Mapping):
         return self
 
 
+def shared(data, name):
+    """The data tree's folder ``name``: beside the recordings or, for a set kept apart further down, the nearest one above."""
+    data = Path(data).absolute()
+    return next((place / name for place in (data, *data.parents) if (place / name).is_dir()), data / name)
+
+
 def load_trajectory(folder, *, piles=None, robots=None):
     """Open one recording; pile and robot roots default to the shared data tree."""
     folder = Path(folder).absolute()
     data = folder.parents[2]
-    return Trajectory(folder, piles or data / 'piles', robots or data / 'robot')
+    return Trajectory(folder, piles or shared(data, 'piles'), robots or shared(data, 'robot'))
 
 
 def iter_trajectories(root):
@@ -184,10 +190,10 @@ def iter_trajectories(root):
         yield load_trajectory(path.parent)
 
 
-def save_trajectory(root, doc, channels):
-    """Validate, publish and read back one recording. Never overwrites a different one."""
+def save_trajectory(root, doc, channels, piles=None):
+    """Validate, publish and read back one recording. Never overwrites a different one. ``piles`` defaults to the shared data tree's."""
     root = Path(root)
-    pile = load_pile(root.parent / 'piles' / doc['pile_id'] / 'pile.json')
+    pile = load_pile(Path(piles or shared(root.parent, 'piles')) / doc['pile_id'] / 'pile.json')
     if pile.sha256 != doc['pile_sha256']:
         raise ValueError('pile hash mismatch')
     doc = dict(doc, schema=SCHEMA)

@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import time
 import traceback
 from xml.etree import ElementTree
 
@@ -18,6 +19,7 @@ import numpy as np
 from scipy.spatial import ConvexHull, Delaunay, QhullError, cKDTree
 
 TABLE_Z = -0.003
+KNOWN = 200_000  # Answers that an arm remembers of each kind, some 60 MB.
 CLOSED = -0.17453
 OPEN_FRACTION = 0.3  # Wider openings sweep the hinged jaw through neighbouring pieces.
 OPENINGS = np.array([.15, .08])  # Jaw angles beyond contact, tried before the full opening; about 12 and 6 mm.
@@ -25,7 +27,6 @@ REACH = (0.15, 0.26)
 AZIMUTH = math.radians(75)
 MARGIN = 0.001  # Added to every arm shape in clearance tests.
 FINGERS = (4, 5)  # Gripper body with the fixed jaw, and the hinged jaw.
-KNOWN = 200_000  # Answers about the hand that an arm remembers, some 60 MB.
 TOUCH = 0.002  # Overlap with loose neighbours the fingers may have while reaching in.
 FULL_LEAD = 0.04  # Jaw angle over which the full-size finger touches a piece before the one shrunk by TOUCH; 3 mm.
 PITCHES = tuple(math.radians(d) for d in (0, -15, 15, -30, 30, -45, -60))
@@ -46,6 +47,8 @@ PUSH = (.03, .30)  # Push distances in metres; reach is the real limit.
 PUSH_PART = .04  # A first stroke that cannot reach the goal must get this far.
 JAW_FACE = np.array([-.005, 0., 0.])  # Middle of the closed jaws' broad side, seen from the grasp site.
 JAW_ROOM = .016  # Between the piece's outline and the grasp site while the jaws circle it.
+ROOM_OVER, ROOM_BESIDE = .008, .005  # Metres that a hand keeps above and beside pieces on its way to the next stroke. Policies follow a way to within some millimetres; closer, they drag the piece along.
+LETS_GO, COMES_DOWN = .004, .012  # Metres, level, from the ends of such a way within which it may be nearer.
 SAME_HEIGHT = .008  # A hand that rode up on the piece farther than this must rise to get off it.
 STEER_GAIN, STEER_MOST, STEER_UNTIL = 130., math.radians(60), .012  # Radians for each metre beside the jaws, at most; and metres from the goal.
 PUSH_GAP, CLEAR_GAP = .04, .07  # Least room around a push goal, and the room beyond which more is no better.
@@ -220,6 +223,26 @@ def thinned(tree, step=24, least=5000):
     return cKDTree(np.asarray(tree.data)[::step]) if tree.n >= least else None
 
 
+@lru_cache(maxsize=32)
+def contents(tree):
+    """What tells a tree from others with other points. The planner makes the same trees anew for each of its tries."""
+    return hashlib.sha256(np.ascontiguousarray(tree.data).tobytes()).digest()
+
+
+def any_within(tree, points, reach):
+    """Whether any of ``points`` is nearer than ``reach`` to one in ``tree``. Far quicker than to measure how near each is."""
+    return bool(np.isfinite(tree.query(points, distance_upper_bound=reach)[0]).any())
+
+
+def remembered(known, key, find):
+    """``find()``, asked once for each ``key``."""
+    if key not in known:
+        if len(known) >= KNOWN:
+            known.clear()
+        known[key] = find()
+    return known[key]
+
+
 def ball_of(hull):
     """Middle and radius of a ball that holds a ``Delaunay`` hull, made once."""
     if not hasattr(hull, 'ball'):
@@ -235,19 +258,15 @@ def box_of(hull):
     return hull.box
 
 
-@lru_cache(maxsize=32)
-def contents(tree):
-    """What tells a tree from others with other points. The planner makes the same trees anew for each of its tries."""
-    return hashlib.sha256(np.ascontiguousarray(tree.data).tobytes()).digest()
-
-
 class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
     touch, slope, shover = TOUCH, MAX_SIDE_SLOPE, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
-    pitches, twists, width = PITCHES, (0.,), MAX_GRASP_WIDTH  # Of a shover: leans, radians between the jaws' closing way and a piece's sides, both in the order in which they are tried, and widest grasp.
+    pitches, twists, width = None, None, None  # Of a shover: leans, radians between the jaws' closing way and a piece's sides, both in the order in which they are tried, and widest grasp. None: as usual, ``PITCHES``, ``grasp_continuation.TWISTS`` and ``MAX_GRASP_WIDTH``.
     other_grasps = None  # Set to a function like ``all_grasps.exposed_first`` where continuations shall choose from its grasps instead of the usual ones.
     avoid = ()  # Grasps, as ``(site, wxyz)`` rows, that failed before.
     slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
+    lessons = True  # Whether a policy is to learn from what the planner does. Then the hand does not stand still between two motions, starts gently, keeps some room from pieces it passes,
+    # turns the wrist the shorter way to one of two like grasps, and finer grasps follow right after the usual ones. The play page only wants the piece moved: there it is off.
 
     def __init__(self, path):
         from legophys import robot_file  # Optional native simulator dependency.
@@ -286,13 +305,9 @@ class Arm:
         return found
 
     def ik(self, position, heading, seed, pitch=0.):
-        """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane. Remembered: most that fail are asked again for the next kind of hand."""
+        """Joints holding the grasp site at ``position``; ``pitch`` leans the gripper within the arm's own plane."""
         key = np.r_[np.asarray(position, float), float(heading), np.asarray(seed, float), float(pitch)].tobytes()
-        if key not in self.solved:
-            if len(self.solved) >= KNOWN:
-                self.solved.clear()
-            self.solved[key] = self._ik(position, heading, seed, pitch)
-        found = self.solved[key]
+        found = remembered(self.solved, key, lambda: self._ik(position, heading, seed, pitch))
         return None if found is None else found.copy()
 
     def _ik(self, position, heading, seed, pitch):
@@ -366,34 +381,21 @@ class Arm:
             back = rotation(pose[3:]).T
             self.hands[jaw] = {link: (back @ (np.asarray(links[link][:3]) - pose[:3]), back @ rotation(links[link][3:])) for link in FINGERS}
         links = {link: (site + turn @ position, turn @ base) for link, (position, base) in self.hands[jaw].items()}
-        # Remembered for each finger: only one of them moves with the jaw, and the next try of a command asks the same again.
-        return any(self._known(link, links, tree, touch) for link in FINGERS)
+        # Remembered for each finger, as only one of them moves with the jaw.
+        return any(remembered(self.known, (self.touch, link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()), lambda: self._hits(links, (link,), tree, touch)) for link in FINGERS)
 
-    def _known(self, link, links, tree, touch):
-        key = self.touch, link, touch, contents(tree), links[link][0].tobytes(), links[link][1].tobytes()
-        if key not in self.known:
-            if len(self.known) >= KNOWN:
-                self.known.clear()
-            self.known[key] = self._hits(links, (link,), tree, touch)
-        return self.known[key]
-
-    def contact(self, site, turn, piece):
-        """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws."""
+    def contact(self, site, turn, piece, first=0):
+        """Jaw angle at which the closing hand reaches ``piece`` (a KD-tree), or None if the piece is not between the jaws. ``first``: so many of the widest angles are known not to reach it."""
         closing = np.linspace(self.opened, CLOSED, 24)
         for touch, lead in ((True, 0.), (False, FULL_LEAD)):  # A shallow grip slips past the shrunken fingers.
-            for jaw in closing:
+            for jaw in closing[first if touch else 0:]:
                 if self.hand_hits(site, turn, float(jaw), piece, touch):
                     return max(float(jaw) - lead, CLOSED)
         return None
 
     def finger_drop(self, turn, jaw):
         """How far the lowest finger point lies below the grasp site with the gripper turned to ``turn``."""
-        key = float(jaw), turn.tobytes()  # Not how far fingers may press: that is another shape than the one with margin.
-        if key not in self.dropped:
-            if len(self.dropped) >= KNOWN:
-                self.dropped.clear()
-            self.dropped[key] = self._finger_drop(turn, jaw)
-        return self.dropped[key]
+        return remembered(self.dropped, (float(jaw), turn.tobytes()), lambda: self._finger_drop(turn, jaw))
 
     def _finger_drop(self, turn, jaw):
         self.hand_hits(np.zeros(3), turn, jaw, cKDTree([[9., 9., 9.]]))  # Fills self.hands for this jaw angle.
@@ -426,8 +428,19 @@ class Arm:
         few = thinned(tree)
         return few is not None and self._hits_all(links, moving, few, touch) or self._hits_all(links, moving, tree, touch)
 
-    def _hits_all(self, links, moving, tree, touch):
-        for link, kind, position, turn, shapes, radius in self.shapes:
+    def surely_hits(self, q, tree, touch, slack):
+        """Whether one of the points in ``tree`` lies inside one arm shape at joints ``q`` and stays there wherever that shape is moved by up to ``slack`` metres. False says nothing."""
+        links, corners = self.world.arm_fk(list(map(float, q))), slack * math.sqrt(3) * np.vstack([np.eye(3), -np.eye(3)])  # An octahedron round the ball; every shape is convex.
+        for shape in self.shapes:
+            link, _, position, _, _, radius = shape
+            centre = np.asarray(links[link][:3]) + rotation(links[link][3:]) @ position
+            for point in tree.data[tree.query_ball_point(centre, radius)]:
+                if all(self._hits_all(links, (link,), cKDTree([point + corner]), touch, (shape,)) for corner in corners):
+                    return True
+        return False
+
+    def _hits_all(self, links, moving, tree, touch, only=None):
+        for link, kind, position, turn, shapes, radius in only or self.shapes:
             if link not in moving:
                 continue
             frame = links[link]
@@ -448,7 +461,7 @@ class Arm:
             elif kind == 'mesh':
                 low, high = box_of(data)
                 local = local[((local >= low) & (local <= high)).all(1)]
-                inside = data.find_simplex(local) >= 0
+                inside = data.find_simplex(local) >= 0 if len(local) else np.zeros(0, bool)
             else:
                 local[:, 2] -= np.clip(local[:, 2], -data[1], data[1])
                 inside = np.linalg.norm(local, axis=1) <= data[0] + margin
@@ -584,7 +597,7 @@ def covered(scene, target):
     return count
 
 
-def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE, width=MAX_GRASP_WIDTH):
+def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE, width=None):
     """Places along a piece where both pads meet steep sides, nearest its middle first.
 
     ``cloud`` is in the gripper's own upright frame. Only the slice under the
@@ -602,7 +615,7 @@ def grasp_sites(cloud, heading, floor=None, slope=MAX_SIDE_SLOPE, width=MAX_GRAS
             continue
         side, height = across[near], cloud[near, 2]
         low, high = side.min(), side.max()
-        if high - low > width:
+        if high - low > (width or MAX_GRASP_WIDTH):
             continue
         z = np.arange(height.max(), height.min() - 1e-9, -.0005)
         level = np.abs(height - z[:, None]) <= .0011  # Wider than half the sampling spacing, so both sides appear.
@@ -841,6 +854,37 @@ def turned_by(angle, start):
     return (angle - start + math.pi) % (2 * math.pi) - math.pi
 
 
+class Room:
+    """Pieces with the room that a hand keeps from them on its way to the next stroke: ``ROOM_OVER`` above them, ``ROOM_BESIDE`` to every side.
+
+    Next to a piece just pushed, and where the next stroke begins, a hand must be nearer. So this holds from where it has gone ``LETS_GO`` sideways without
+    getting farther from what it stood at, until it is within ``COMES_DOWN`` of the end, seen from above.
+    """
+
+    def __init__(self, points):
+        near = [points + [0., 0., up] for up in np.arange(.002, ROOM_OVER + 1e-9, .002)]
+        near += [points + [ROOM_BESIDE * math.cos(a), ROOM_BESIDE * math.sin(a), 0.] for a in np.arange(8) * math.pi / 4]
+        self.points, self.tree = cKDTree(points), cKDTree(np.vstack([points, *near]))
+
+    def kept(self, arm, way):
+        """Whether the hand keeps the room through the joints ``way``, whose first and last are its ends. Looks every 2 mm or closer, whatever the distance between them."""
+        middle = lambda q: (site := arm.site(q))[:3] + rotation(site[3:]) @ JAW_FACE
+        way = [np.asarray(q, float) for q in way]
+        dense = [way[0]]
+        for before, after in zip(way, way[1:]):
+            steps = max(1, int(np.ceil(np.linalg.norm(middle(after) - middle(before)) / .002)))
+            dense += [before + (after - before) * step / steps for step in range(1, steps + 1)]
+        way, hands = dense, np.array([middle(q) for q in dense])
+        gaps, gone = self.points.query(hands)[0], np.linalg.norm(hands[:, :2] - hands[0, :2], axis=1)
+        left = np.linalg.norm(hands[:, :2] - hands[-1, :2], axis=1)
+        leaving = True
+        for q, gap, far, near in zip(way, gaps, gone, left):
+            leaving = leaving and (far < LETS_GO or gap - gaps[0] > .8 * far and far < ROOM_OVER + ROOM_BESIDE)
+            if not leaving and near > COMES_DOWN and arm.hits(q, self.tree):
+                return False
+        return True
+
+
 def around(arm, q, stroke, cloud, centre, others):
     """Joints that bring the closed jaws from ``q`` round the piece to the start of ``stroke`` without leaving the table.
 
@@ -865,7 +909,8 @@ def around(arm, q, stroke, cloud, centre, others):
             return None
         joints.append(np.r_[found, CLOSED])
     clear = (arm.passes_itself([q, *joints]) and arm.clear(joints, own, touch=True) and arm.camera_clear(joints, own)
-             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces)))
+             and (pieces is None or arm.clear([q, *joints], pieces, touch=True) and arm.camera_clear(joints, pieces))
+             and (not arm.lessons or Room(np.vstack([others, cloud]) if len(others) else cloud).kept(arm, [q, *joints])))
     return joints if clear else None
 
 
@@ -990,8 +1035,8 @@ class WristViewAside:
     Building a camera model takes 0.1 s, but leaves about 400 MB behind in the process that does it.
     """
 
-    def __init__(self, arm, scene):
-        self.arm, self.scene = arm, scene
+    def __init__(self, arm, scene, kind=None):
+        self.arm, self.scene, self.kind = arm, scene, kind or WristView
 
     def fewest_pixels(self, shots, target):
         return int(self.answer(lambda view: view.fewest_pixels(shots, target)))
@@ -1003,15 +1048,23 @@ class WristViewAside:
         """``pixels`` of every one of ``(joints, piece poses)``."""
         return json.loads(self.answer(lambda view: json.dumps([view.pixels(q, poses, target) for q, poses in shots])))
 
-    def answer(self, question):
-        """What ``question`` says about a ``WristView``, as text."""
+    def answer(self, question, tries=4):
+        """What ``question`` says about a ``WristView``, as text. The copy needs about 400 MB for a moment. If it gets killed or finds none, it is asked again a little later: the answer is the same."""
+        for number in range(tries):
+            if number:
+                time.sleep(2. ** number)
+            if text := self._once(question):
+                return text
+        raise RuntimeError(f'the camera check failed in its own process {tries} times')
+
+    def _once(self, question):
         read, write = os.pipe()
         child = os.fork()
         if not child:
             status = 1
             try:
                 os.close(read)
-                os.write(write, str(question(WristView(self.arm, self.scene))).encode())
+                os.write(write, str(question(self.kind(self.arm, self.scene))).encode())
                 status = 0
             except BaseException:
                 traceback.print_exc()
@@ -1020,8 +1073,10 @@ class WristViewAside:
         os.close(write)
         with os.fdopen(read, 'rb') as answer:
             text = answer.read()
-        if os.waitpid(child, 0)[1] or not text:
-            raise RuntimeError('the camera check failed in its own process')
+        ended = os.waitpid(child, 0)[1]
+        if ended or not text:
+            print(f'the camera check ended with status {ended} (9: killed, as when memory runs out)', flush=True)
+            return None
         return text.decode()
 
 
