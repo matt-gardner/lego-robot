@@ -31,7 +31,7 @@ from scipy.spatial import cKDTree
 
 from collect_trajectories import ROBOT, reserved_piles
 from continue_commands import FARTHEST_ORDER, MOST_SPREADS, at_frames, grips, keep, spreads
-from held_states import Held, one_state, planner_names
+from held_states import Held, one_state, planner_names, yield_to_plays
 from planner_takeover import Moment
 from so101 import arm_planner as planner
 from so101 import command_continuation as continuation
@@ -46,7 +46,8 @@ from so101.trajectory_data import load_trajectory
 
 SMALL, LARGE, NEXT_TO = .027, .060, .006  # Metres: longest side of a small piece as it lies, of a large one, and the gap between them.
 TRY_S, PLACE_TURNS = 150., 60
-FAR = .26, .33  # Metres from the robot, beyond what recordings ask for; half of the goals on the play page lie there.
+FAR = .27, .35  # Metres from the robot to a far goal.
+FAR_PIECE = .28, .36  # To a far piece. The other end of the move then lies at planner.REACH.
 OPENS, OUT, LEAVES = .6, (.05, .035, .02), .15  # Radians that jaws open to let go of a wrong piece; metres that the hand then rises, as many as it can; greatest speed of that in metres a second.
 LAST, LATE = 45, 14.6  # Camera frames before a late moment at which a play is taken up; seconds of it that can be repeated from its start.
 SAME = .05, .01  # Radians and metres by which a repeated play may differ from what the page showed.
@@ -138,7 +139,7 @@ def play_job(args, arm, part, rows):
     weights, first = dict(name=play['weights']), play['first']
     kind, _, rest = part.partition(':')
     end = first + round(float(rest) * 30) if kind == 'at' else 0
-    late = end / 30 > LATE
+    late = end / 30 > args.late
     exact = np.array_equal(motion['body_poses_xyz_wxyz'][0], recording['body_poses_xyz_wxyz'][0])  # The pile as recorded, not as an earlier play left it.
     if not exact:
         print(f'{part}: the pile does not lie as in the recording: {np.linalg.norm(motion["body_poses_xyz_wxyz"][0][:, :3] - recording["body_poses_xyz_wxyz"][0][:, :3], axis=1).max() * 1e3:.3f} mm', flush=True)
@@ -187,7 +188,7 @@ def play_job(args, arm, part, rows):
         print(f'{part}: repeats the play to {joints:.6f} rad and {pieces * 1e3:.3f} mm', f'from {(now - offset) * DT:.1f} s before' if offset else '', flush=True)
         return now - offset
     if kind == 'at':
-        begins = (end - LAST) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
+        begins = (end - args.last) // 3 * 3  # Every third camera frame falls on the same tick of its tenth of a second.
         if late:  # Small differences have grown too large by then: begin with what the page kept of one moment, and repeat only what came after it.
             posed_arm, robot = copy.copy(arm), copy.copy(arm.robot)
             robot.doc = dict(arm.robot.doc, description=arm.robot.doc['description'] | dict(q=[float(value) for value in motion['joint_positions_rad'][begins]]))
@@ -389,10 +390,10 @@ def far_places(args, arm, name, rows):
     """Whole places from rest as they are asked for on the play page: an open table, the robot anywhere round the pile, the goal far out (two of three) or the piece."""
     pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 17, zlib.crc32(name.encode())]), Slot()
     for placed in range(args.placements):
-        far_goal = (placed + zlib.crc32(name.encode())) % 3 > 0
+        far_goal = (placed + zlib.crc32(name.encode())) % 3 == 0  # Two of three have the piece far out: those are rarer among the tasks.
         for _ in range(PLACE_TURNS):
             aim = int(rng.integers(len(pile.poses)))
-            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*(planner.REACH if far_goal else FAR))), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
+            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*(planner.REACH if far_goal else FAR_PIECE))), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
             scene = planner.place_scene(pile.part_bytes, pile.poses, [], aim, *placement.values())
             if planner.base_is_clear(arm, scene):
                 break
@@ -401,12 +402,13 @@ def far_places(args, arm, name, rows):
             continue
         scene = planner.Scene(pile.part_bytes, np.asarray(Demonstration(arm, scene, 'place', aim, dict(goal=np.zeros(2))).world.poses(), float), [])
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
-        reach, done = planner.REACH if far_goal else FAR, 0
+        reach, done = planner.REACH if far_goal else FAR_PIECE, 0
         usable = [int(i) for i in rng.permutation(len(scene.clouds)) if reach[0] <= np.hypot(*scene.centre(i)[:2]) <= reach[1] and abs(math.atan2(scene.centre(i)[1], scene.centre(i)[0])) <= planner.AZIMUTH and not planner.covered(scene, i)]
-        for target in usable[:4]:
+        taken = {int(line.split()[1]) for line in Path(os.environ['TAKEN']).read_text().splitlines() if line.split()[0] == name} if os.environ.get('TAKEN') else set()  # A piece that is a lesson or a task already can be neither again.
+        for target in [i for i in usable if i not in taken][:4]:
             if done == args.pieces:
                 break
-            goals = continuation.places_free(scene, target, 'place', rng, 1, radii=FAR if far_goal else (.15, FAR[1]))
+            goals = continuation.places_free(scene, target, 'place', rng, 1, radii=FAR if far_goal else planner.REACH)
             if not goals:
                 continue
             trial = FromRest(arm, scene, target, goals[0])
@@ -416,7 +418,37 @@ def far_places(args, arm, name, rows):
             done += row['result'] == 'saved'
 
 
+def listed_places(args, arm, name, rows):
+    """Whole places from rest of the far pieces that ``--list`` names for this pile (work/far/far.jsonl): robot and pile stand as the line says, the goal is near."""
+    pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 19, zlib.crc32(name.encode())]), Slot()
+    taken = {int(line.split()[1]) for line in Path(os.environ['TAKEN']).read_text().splitlines() if line.split()[0] == name} if os.environ.get('TAKEN') else set()
+    for n, line in enumerate(line for line in map(json.loads, args.list.read_text().splitlines()) if line['pile'] == name and line['piece'] not in taken):
+        line = dict(line, aim=line.get('aim', line.get('about')), piece_mm=line['piece_mm'] if 'piece_mm' in line else line['distance_m'] * 1e3, **line.get('placement', {}))  # Written with either set of names.
+        if line['pile_sha256'] != pile.sha256:
+            rows.append(dict(result='another version of the pile', piece=line['piece']))
+            continue
+        target, placement = line['piece'], {key: line[key] for key in ('target_azimuth_rad', 'target_radius_m', 'pile_turn_rad')}
+        scene = planner.place_scene(pile.part_bytes, pile.poses, [], line['aim'], *placement.values())
+        scene = planner.Scene(pile.part_bytes, np.asarray(Demonstration(arm, scene, 'place', line['aim'], dict(goal=np.zeros(2))).world.poses(), float), [])
+        piece_mm = round(float(np.hypot(*scene.centre(target)[:2])) * 1e3)
+        if abs(piece_mm - line['piece_mm']) > 3:
+            rows.append(dict(result='the piece lies elsewhere than the list says', piece=target, piece_mm=piece_mm, listed_mm=line['piece_mm']))
+            continue
+        whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
+        near = piece_mm <= planner.REACH[1] * 1e3 + 3  # One end of the move is far out: the goal of a near piece.
+        lean = line['grasps'][0][2] if isinstance(line['grasps'][0], list) else line['grasps'][0]['pitch']
+        far = (FAR[0], line.get('goes_to_m') or (.33 if lean <= -.24 else .29))  # An upright hand puts nothing down beyond 29 cm (fa28182d): how far the grasp that lifted the piece gets.
+        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=far if near else planner.REACH):  # A second goal where the first is not solved.
+            trial = FromRest(arm, scene, target, goal)
+            tick = len(trial.demo.recorder.requested)
+            row = answer(args, slot, Moment(trial), target, goal, 0, state_of(f'{name}-list{args.seed}-{n}-p{target}', tick, f'{name}/none', target, goal, 'far out: from rest', from_rest=True), whole, 'on the way')
+            rows.append(dict(row, piece=target, far='goal' if near else 'piece', goal_mm=round(math.hypot(*goal) * 1e3), piece_mm=piece_mm, pieces=len(scene.clouds), listed=True))
+            if row['result'] == 'saved':
+                break
+
+
 def one_job(job):
+    yield_to_plays()
     args, name = job
     path, rows, began = args.out / 'states' / f"{name.replace(':', '-')}.json", [], time.process_time()
     try:
@@ -428,6 +460,8 @@ def one_job(job):
             play_job(args, arm, name, rows)
         elif args.tests:
             test_places(args, arm, name.split(':')[0], rows)
+        elif args.far and args.list:
+            listed_places(args, arm, name, rows)
         elif args.far:
             far_places(args, arm, name, rows)
         elif args.wrong:
@@ -447,6 +481,8 @@ def main():
     parser.add_argument('--play', type=Path)
     parser.add_argument('--at', type=float, nargs='*', default=[2.5, 3.5, 4.5, 6.5, 8.5])
     parser.add_argument('--parts', nargs='+', choices=('at', 'rest', 'held', 'turned'), default=['at', 'rest', 'held', 'turned'], help='with --play: only these')
+    parser.add_argument('--late', type=float, default=LATE, help='with --play: seconds of it after which a moment is taken up from what the page kept shortly before, not repeated from the start')
+    parser.add_argument('--last', type=int, default=LAST, help='with --play: camera frames before such a moment at which it is taken up')
     parser.add_argument('--others', type=int, default=2, help='with --play: other goals asked from each of the moments --at')
     parser.add_argument('--held', type=int, default=16)
     parser.add_argument('--turned', type=int, default=4)
@@ -462,6 +498,7 @@ def main():
     parser.add_argument('--placements', type=int, default=2)
     parser.add_argument('--goals', type=int, default=None)
     parser.add_argument('--processes', type=int, default=4)
+    parser.add_argument('--list', type=Path, help='with --far: only the pieces and robot places of this file, of piles whose sha256 is even')
     parser.add_argument('--patience', type=float, default=3.)
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
@@ -482,7 +519,15 @@ def main():
     else:
         banned, jobs = set(names).union(*(planner_names(path) for path in args.not_piles)), []
         piles = sorted(path.parent.name for path in (args.data / 'piles').glob('pile_*/pile.json'))
-        for i in np.random.default_rng(args.seed).permutation(len(piles)):
+        if args.list:  # The other half of the list is for lessons.
+            piles = sorted({name for name in (json.loads(line)['pile'] for line in args.list.read_text().splitlines()) if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 2 == 0})
+        order = list(np.random.default_rng(args.seed).permutation(len(piles)))
+        if args.list:  # Piles with pieces that can be put down far out come first.
+            best = {}
+            for line in map(json.loads, args.list.read_text().splitlines()):
+                best[line['pile']] = max(best.get(line['pile'], 0.), line.get('goes_to_m') or 0.)
+            order.sort(key=lambda i: -best[piles[i]])
+        for i in order:
             name = piles[i]
             if len(jobs) == args.piles:
                 break
