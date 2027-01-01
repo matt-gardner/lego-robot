@@ -57,6 +57,7 @@ BEGINS = .0005  # Metres that no part of the arm moves in the first tick of a wa
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
 LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways from its middle. A hand within both is already down beside it.
+INWARD, IN_STEP, OVERHEAD = (.05, .035, .02), .005, (0., .04, .08)  # Metres from the grasp along the fingers where the straight way in may begin; its steps; and how far above that the hand may come from.
 STOPS = .05, .04, .03, .02  # Metres above the grasp at which recordings come to rest before going down: the highest within reach.
 OVER = .006, math.radians(6)  # A hand this near to the line above the grasp, and this well turned, only has to go down.
 NEAR = .08  # Metres. A hand that stands this near to its grasp gets going at once. Farther away recordings rest too, before they start.
@@ -304,6 +305,49 @@ def recorded_way(arm, obstacles, grasp, joints, speed, limits, stands=False, nea
             return np.vstack([first, last]), len(first), stop
         if height >= STOPS[0]:
             return None  # As in recordings: the highest stop within reach, or another grasp.
+    return None
+
+
+def way_in(arm, obstacles, grasp, joints, speed, limits):
+    """As ``recorded_way``, for a hand at any angle: straight in along its fingers from as far out as there is room, and there from above if the direct way is blocked.
+
+    Recordings turn on their way to one place above the piece and swing down from it, which a hand that leans far over mostly cannot do between other pieces.
+    """
+    joints, end = np.asarray(joints, float), np.r_[grasp['at'], grasp['opened']]
+    here, up = arm.site(joints)[:3], rotation(arm.site(end)[3:])[:, 2]
+    loose = arm.shover or arm
+
+    def free(way, middle):
+        """``middle``: where the hand is near enough to the grasp, or its start, to brush loose pieces."""
+        for q in way[::max(1, min(25, len(way) // 12))]:
+            at = arm.site(q)[:3]
+            soft = bool(np.linalg.norm(at - middle) < SOFT or np.linalg.norm(at - here) < SOFT)
+            if (loose if soft else arm).hits(q, obstacles.others, touch=soft) or arm.hits(q, obstacles.own, touch=True):
+                return False
+        return arm.camera_clear(way[::50], obstacles.others) and arm.passes_itself(way[::25])
+    inward = [end]
+    for back in np.arange(IN_STEP, STOPS[0] + 1e-9, IN_STEP):  # From the piece outward: most fail near it.
+        q = move_hand(arm, inward[-1], up * IN_STEP)
+        if q is None or loose.hits(q := np.r_[q[:5], end[5]], obstacles.others, touch=True) or arm.hits(q, obstacles.own, touch=True):
+            break
+        inward.append(q)
+    for stop in INWARD:
+        steps = round(stop / IN_STEP)
+        if steps >= len(inward):
+            continue
+        points = inward[steps::-1]
+        above, seconds = points[0], DESCENT[0] * math.sqrt(min(1., stop / DESCENT[2]))
+        last = np.clip(smooth_way(points, np.zeros(6), [seconds / steps] * steps), limits[:, 0], limits[:, 1])
+        if not arm.reaches([above, end]) or not arm.camera_clear(last[::50], obstacles.others) or not arm.passes_itself(last[::25]):
+            continue
+        for over in OVERHEAD:
+            over = move_hand(arm, above, (0., 0., over)) if over else ()
+            if over is None:
+                break
+            legs = [joints, *([np.r_[over[:5], end[5]]] if len(over) else []), above]
+            first = np.clip(smooth_way(legs, speed, [max(LEAST_S, leg_seconds(np.abs(b - a)[:5].max(), np.linalg.norm(arm.site(b)[:3] - arm.site(a)[:3]), last=False)) for a, b in zip(legs, legs[1:])]), limits[:, 0], limits[:, 1])
+            if free(first, arm.site(above)[:3]):
+                return np.vstack([first, last]), len(first), stop
     return None
 
 
@@ -743,6 +787,8 @@ class Continuation:
             if grasp is None:
                 return 'no room for the hand'
             found = recorded_way(arm, obstacles, grasp, joints, self.speed, self.trial.limits, self.stands, self.near, self.ramps)
+            if not found and arm.other_grasps and not arm.lessons:
+                found = way_in(arm, obstacles, grasp, joints, self.speed, self.trial.limits)
             return dict(grasp, cost=option[0], pose=np.r_[option[1], quaternion(option[2])], way=found[0], first_part=found[1], bend=found[2]) if found else 'no free way to a grasp'
         for option in options:
             pose = np.r_[option[1], quaternion(option[2])]

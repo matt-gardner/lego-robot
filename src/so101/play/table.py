@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
-from so101 import all_grasps, command_continuation, demo_recorder
+from so101 import all_grasps, any_grasps, command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
 from so101.grasp_continuation import quaternion
@@ -29,8 +29,8 @@ PLANNING_S, WAY_S = 1800., 600.  # Seconds after which the planner looks for no 
 TWISTS, WIDEST = tuple(math.radians(degrees) for degrees in (0, 15, -15, 30, -30)), .026
 LEANS = tuple(math.radians(degrees) for degrees in (0, -7.5, 7.5, -15, 15, -22.5, 22.5, -30, 30, -37.5, -45, -52.5, -60, 37.5, 45))
 # What the planner allows itself where nothing gentler works, step by step: metres by which its fingers shove neighbours aside, jaws that close at a slant to the piece's sides, wider pieces, finer leans.
-FLAT = dict(pitches=tuple(math.radians(degrees) for degrees in (-62.5, -67.5, -72.5, -77.5)), raised=tuple((math.radians(degrees), aside) for degrees, aside in ((10, .004), (10, -.004), (15, .004), (15, -.004), (15, .008), (15, -.008))))  # A hand nearly flat on the pile, which takes a plate by its thickness.
-SHOVES = (dict(by=.002, **FLAT), dict(by=.004, **FLAT), dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
+SHOVES = (dict(by=.006), dict(by=.008), dict(by=.008, twists=TWISTS), dict(by=.008, width=WIDEST), dict(by=.01), dict(by=.01, pitches=LEANS, twists=TWISTS, width=WIDEST))
+ANYWHERE = ((None, 3), (dict(by=.004), 3), (dict(by=.01), 4))  # The same for hands from anywhere, each with the grasps to try.
 MOST_GRASPS = 6  # Failed grasps after which the planner takes no further step.
 AFTER_S = 3.  # Seconds after the planner's motion in which its outcome may still prove itself.
 TABLE = 5.  # Metres from the robot to where the engine's table ends.
@@ -502,14 +502,15 @@ class Table:
             return trial
 
         def ways():
-            """First those that hardly touch another piece: the usual grasps, then finer ones, where the piece is exposed first. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
+            """First those that hardly touch another piece: the usual grasps, then finer ones, where the piece is exposed first, then hands from anywhere. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
             nonlocal shover, avoid, others
-            worked, failed = False, []
-            steps = [(None, None), (None, all_grasps.exposed_first), *((limits, None) for limits in SHOVES)] if command in ('grasp', 'place') and not pressed else [(None, None)]
-            for limits, others in steps:
+            worked, failed, steps = False, [], [(None, None, 2)]
+            if command in ('grasp', 'place') and not pressed:
+                steps += [(None, all_grasps.exposed_first, 2), *((limits, any_grasps.any_hand, tries) for limits, tries in ANYWHERE), *((limits, None, 2) for limits in SHOVES)]
+            for limits, others, tries in steps:
                 shover = limits and self.arm.shoving(**limits)
                 avoid = list(failed)
-                for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted, tries=2):
+                for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted, tries=tries):
                     worked |= report['success']
                     if 'grasp' in report and not report['success']:
                         avoid.append(np.array(report['grasp']))
