@@ -499,7 +499,6 @@ class Table:
                 tick()
             arm, trial.freed = trial.demo.arm, freed
             trial.demo.recorder.tick, arm.shover, arm.other_grasps, arm.avoid, arm.slanted = watched, shover, others, tuple(avoid), True
-            arm.closes_here = shover is None and others is None  # Once, at the first step.
             return trial
 
         def ways():

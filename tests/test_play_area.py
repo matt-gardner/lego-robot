@@ -89,9 +89,9 @@ def tile(load, start):
     return table
 
 
-def test_a_hand_put_round_a_tile_by_hand_just_closes_and_lifts(load):
+def test_a_hand_put_round_a_tile_by_hand_is_one_that_the_search_lists(load):
     told = planned(tile(load, 'by_hand'))
-    assert told['tried'] == 1 and told['ended']['success']
+    assert told['ended']['success']
 
 
 def test_from_elsewhere_the_planner_finds_that_nearly_flat_hand_itself(load):

@@ -830,8 +830,8 @@ class Continuation:
         if demo.pose[2] - demo.start[2] < .01:
             raise demo_recorder.Failed('piece was not picked up')
 
-    def carry_on(self, lifts=LIFTS):
-        """In place of ``Demonstration.pick`` when the piece is already between the jaws. ``lifts``: metres to raise it by, the first that the arm can."""
+    def carry_on(self):
+        """In place of ``Demonstration.pick`` when the piece is already between the jaws."""
         recorder, demo = self.recorder, self.demo
         joints = recorder.request.copy()
         orders = np.asarray(recorder.requested[-round(HOLD_S / DT):], float)[:, 5] < CLOSED + .02
@@ -844,8 +844,8 @@ class Continuation:
                 recorder.move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else CLOSE_S)
         recorder.hold(0. if self.pressed and not shut_s else HOLD_S - shut_s)
         done = max(0., float(demo.pose[2] - demo.start[2])) if self.pressed and shut_s else 0.  # Of the lift.
-        rows = [] if self.arm.lessons or done > .001 else next((rows for d in lifts if (rows := straight_rise(self.arm, joints, d))), [])
-        raised = rows[-1] if rows else next((q for d in lifts if (q := move_hand(self.arm, joints, (0., 0., max(0., d - done)))) is not None), None)
+        rows = [] if self.arm.lessons or done > .001 else next((rows for d in LIFTS if (rows := straight_rise(self.arm, joints, d))), [])
+        raised = rows[-1] if rows else next((q for d in LIFTS if (q := move_hand(self.arm, joints, (0., 0., max(0., d - done)))) is not None), None)
         if raised is None:
             raise demo_recorder.Failed('cannot rise any further')
         turn = rotation(self.arm.site(joints)[3:])
@@ -883,9 +883,6 @@ class Continuation:
         try:
             if kind == 'carry on':
                 demo.pick = self.carry_on  # The piece's rise is still measured from where the attempt found it.
-            elif kind == 'close here':
-                self.look()
-                demo.pick = lambda: self.carry_on((height,))
             else:
                 near = np.linalg.norm(self.arm.site(demo_joints(demo))[:3] - planner.box_centre(demo.points())) < NEAR
                 if kind == 'back up':
@@ -1023,8 +1020,6 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
     first, done = make(begin(), toward, pressed), 0
     touches = bool(first.touches)
     kinds = ['carry on'] if pressed or closing and first.surrounds() or first.closes() or first.in_place() else []
-    if first.arm.closes_here and not first.held() and not first.stuck and first.surrounds():
-        kinds.append('close here')  # Whatever the list of grasps says: the engine shows whether it holds.
     if first.touches:
         kinds += ['small move', 'back up']
     elif low_beside(first.arm.site(demo_joints(first.demo)), first.demo.points(), first.straight_from):
@@ -1042,9 +1037,9 @@ def corrections(begin, toward, tries=4, pressed=False, closing=False, most=math.
             if worked or stop:
                 return
             continue
-        for height in BACK_UP if kind == 'back up' else LIFTS[::2] if kind == 'close here' else (None,):
+        for height in BACK_UP if kind == 'back up' else (None,):
             skip = []
-            for _ in range(1 if kind in ('carry on', 'close here') else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
+            for _ in range(1 if kind == 'carry on' else tries if height in (None, BACK_UP[-1]) else min(tries, ENOUGH)):
                 if done >= most:
                     return
                 going, first = first or make(begin(), toward, pressed), None

@@ -266,7 +266,6 @@ class Arm:
     other_grasps = None  # Set to a function like ``all_grasps.exposed_first`` where continuations shall choose from its grasps instead of the usual ones.
     avoid = ()  # Grasps, as ``(site, wxyz)`` rows, that failed before.
     slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
-    closes_here = False  # Whether a hand that stands with the piece between its jaws first tries to close them there, even where no listed grasp is like it.
     lessons = True  # Whether a policy is to learn from what the planner does. Then the hand does not stand still between two motions, starts gently, keeps some room from pieces it passes,
     # turns the wrist the shorter way to one of two like grasps, and finer grasps follow right after the usual ones. The play page only wants the piece moved: there it is off,
     # and pushes end, tries to place are given up, and hands turn past the arm by rules that the loops do without so far.
