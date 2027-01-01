@@ -32,8 +32,8 @@ from so101.control_model import rl_update
 from so101.control_model.mask_head import MaskTraining, attach_mask_head
 from so101.control_model.modeling_entity_smolvla import load_entity_checkpoint, save_entity_checkpoint
 from so101.control_model.seen_command import Errors
-from so101.rollout_policy import BatchPolicy, Episode, Known, Renders, command_wobble, play_steps
-from so101.trajectory_data import load_trajectory
+from so101.rollout_policy import ROWS, BatchPolicy, Episode, Known, Renders, command_wobble, play_steps
+from so101.trajectory_data import decode_actions, decode_joints, encode_joints, load_trajectory
 
 import draws
 from rl_mix import WEIGHTS, Mix, part_of
@@ -47,6 +47,11 @@ RENDERER = {'samples': 256}
 class Timed(BatchPolicy):
     """Where the time of a decision goes: preparing the inputs (collating, words, copying to the GPU), the pictures and the prefix together with the ten denoising steps."""
     parts = Counter()
+
+    def targets(self, chunk, previous_applied, limits):
+        """What is sent, as a view of the whole plan, which is saved with the play (21f1f7ff, Jan 1: without it plan_rad was None in the files of RL tries). The learner reads the drawn path, not this."""
+        last = encode_joints(previous_applied, limits).astype(np.float32)
+        return decode_joints(decode_actions(chunk, last, self.normalization), limits)[:ROWS]
 
     def observation(self, samples):
         began = time.perf_counter()
