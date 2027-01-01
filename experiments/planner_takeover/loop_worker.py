@@ -35,6 +35,7 @@ import side_scenes as side  # First: sets thread counts before numpy.
 import numpy as np
 
 import loop_answers
+import lower_ways
 import matt_plays
 import next_set_audit
 import own_attempts
@@ -117,9 +118,33 @@ def audited(folder):
             named.append('holds a second piece')  # One that only rides on the told piece is no fault (coordinator, 1 January).
         if not named and second_piece.brings_another(folder):
             named.append('sets another piece down at the goal too')
+        if named == ['long way round']:
+            named = lower_or_allowed(folder)
         return dict(folder=str(folder), named=named, frames=dict(seen=sight.get('seen150'), start=sight['start'], closes=sight['closes']), turn_deg=round(row['start_turn'], 1), side_mm=round(row['start_side'], 1))
     except Exception as error:
         return dict(folder=str(folder), named=[f'not measured: {type(error).__name__}'], frames=None, trace=traceback.format_exc()[-600:])
+
+
+LOWER = DATA / 'work/stand-mass/seed-900'  # Lower answers go the way of the mass runs: audited and handed over like theirs.
+
+
+def lower_or_allowed(folder):
+    """What stays against an answer whose only fault is a long way: nothing if its hand has just closed on nothing and no lower way works. If one does, that one is put where it is audited and handed over in its stead."""
+    entry = json.loads((folder / 'trajectory.json').read_text())['correction']
+    if entry.get('lower_way'):  # It is the lowest that worked, and was held to the limits of ``lower_ways``.
+        return []
+    row = lower_ways.one((folder, LOWER / 'all'))
+    with (DATA / 'work/lower-ways.jsonl').open('a') as file:
+        file.write(json.dumps(row, default=float) + '\n')
+    if row['allowed']:
+        return []
+    if row.get('lower'):
+        (LOWER / 'states').mkdir(parents=True, exist_ok=True)
+        path = LOWER / 'states' / f"{folder.parent.name}-{folder.name}.json"
+        path.with_suffix('.partial').write_text(json.dumps(dict(pile=folder.parent.name, rows=[dict(saved=row['lower'], piece=entry.get('side', {}).get('piece'), result='works')])))
+        path.with_suffix('.partial').rename(path)
+        return ['long way round, a lower one works']
+    return ['long way round']
 
 
 def audited_out(folder):
