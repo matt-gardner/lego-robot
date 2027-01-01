@@ -40,7 +40,7 @@ from rl_mix import WEIGHTS, Mix, part_of
 from rl_tasks import LADDER, Tasks
 
 ROOT, number, say = Path(os.environ['LEGO_ROOT']), lambda name, usual: type(usual)(os.environ.get(name, usual)), r.say
-DATA, NOISE = ROOT / 'data', .1
+DATA, NOISE = ROOT / 'data', number('NOISE', .1)
 RENDERER = {'samples': 256}
 
 
@@ -274,7 +274,7 @@ def main(out, server, listed):
     seed = number('SEED', 1)
     sft = Sft(policy, config, normalization, masks, DATA / os.environ.get('ORDINARY_SET', 'sft-audited-20261226'), os.environ['CORRECTIONS'], seed + (state['update'] if state else 0))
     learning = Timed(loaded, sizes=(8, 12, 16, 24, 32))
-    learner = rl_update.Learner(learns.values(), lambda samples: policy.model._rl_velocity_function(learning.observation(samples)), sft.loss, 1e-6, most_change=.5, batch=number('BATCH', 8), device='mps',
+    learner = rl_update.Learner(learns.values(), lambda samples: policy.model._rl_velocity_function(learning.observation(samples)), sft.loss if number('SFT_SHARE', 1.) else (lambda: torch.zeros(())), 1e-6, most_change=.5, batch=number('BATCH', 8), device='mps',
                                 sft_share=number('SFT_SHARE', 1.), most_decisions=number('DECISIONS', 6), seed=seed, tries=4, rates=tuple(map(float, os.environ.get('RATES', '1e-6 3e-6').split())))
     if state:
         learner.restore(state['learner'])
@@ -297,7 +297,7 @@ def main(out, server, listed):
 
     def ask(row):
         if row['name'] not in asked:
-            client.add(row['name'], row['trajectory'], row['late'])
+            client.add(row['name'], row['trajectory'], row['late'], row.get('limit_s'))
             asked[row['name']] = 'asked'
     tasks = Tasks(lambda row: load_trajectory(recordings / 'trajectories' / row['trajectory']), ask, state and state.get('tasks') or os.environ.get('TASKS_FROM') and torch.load(os.environ['TASKS_FROM'], map_location='cpu', weights_only=False)['tasks'] or dict(used={name: n for name, n in (state or {}).get('used', {}).items()}), ahead=number('AHEAD', 4) * number('STARTS_EACH', 16))
 

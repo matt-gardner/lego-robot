@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import threading
 import time
 import traceback
 
@@ -134,6 +135,10 @@ class Player:
 
         torch.mps.set_per_process_memory_fraction(8e9 / torch.mps.recommended_max_memory())
         self.torch, self.weights = torch, weights
+        for file in (ROOT / 'outputs' / weights).iterdir():  # Once through in big pieces: from the file as needed it comes in tiny ones, minutes long when others use the drive.
+            with file.open('rb', buffering=0) as read:
+                while read.read(1 << 25):
+                    pass
         plain, torch.load = torch.load, lambda *a, **k: plain(*a, **dict(k, mmap=True))  # Read from the file as needed: no copy of 1.8 GB beside the RL run.
         try:
             self.loaded = load_entity_checkpoint(ROOT / 'outputs' / weights, 'mps')
@@ -297,9 +302,28 @@ def main(folder):
                 info, arrays = unpack(job.read_bytes())
             except FileNotFoundError:
                 continue
-            if player is None:
-                status('loading')
-            player, answer, found = handle(player, info, arrays, tries)
+            over = threading.Event()
+            if player is None or info.get('first'):  # Only then other weights can be wanted.
+                if player is None:
+                    status('loading')
+
+                def alive():  # Jan 1: a slow disk kept it silent for 4 minutes, and the page took it for dead.
+                    while not over.wait(10):
+                        try:
+                            write('status.json', json.dumps(dict(state='loading', at=time.time(), models={'best': dict(note=note(BEST)), 'rl': dict(note=note(newest()))})).encode())
+                        except OSError:
+                            pass
+                voice = threading.Thread(target=alive, daemon=True)
+                voice.start()
+            else:
+                voice = None
+            try:
+                player, answer, found = handle(player, info, arrays, tries)
+            finally:
+                over.set()
+                if voice:
+                    voice.join()
+                told = None, 0.  # The next status is written at once.
             if job.exists():  # Otherwise it's no longer wanted.
                 write('answer-' + job.name[4:], pack(answer, found))
             answered, last = job.name, time.time()

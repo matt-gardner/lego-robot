@@ -77,6 +77,12 @@ class Tasks:
             step = 4 if whole or chance < SPREAD['rest'] else min(4, now + 1) if chance < SPREAD['rest'] + SPREAD['earlier'] else max(0, now - 1) if chance < sum(SPREAD.values()) else now
             if HALF_REST:  # The RL test (rl-plan.md): half from rest, half as listed or 1.5 s before; no distances that move.
                 step = 4 if chance < float(os.environ.get('REST_SHARE', .5)) else 1 if chance < .8 else 0  # REST_SHARE: .7 from the end of the test on.
+            if os.environ.get('LISTED') == '1':  # GRPO (Jan 1): the list is mixed already; every line as it stands, in its order.
+                if name not in self.refused:
+                    self.rows[name], self.at[name] = dict(self.base[name], base=name), 4 if self.base[name]['kind'] == 'whole' else 1
+                    self.planned.append(name)
+                    self.ask(self.rows[name])
+                continue
             for wanted in ([*range(step, 5), 1] if step > 1 else [step, 1]):  # What the recording doesn't have, or the server refused, is passed over.
                 row = self.variant(name, wanted)
                 if row and row['name'] not in self.refused:

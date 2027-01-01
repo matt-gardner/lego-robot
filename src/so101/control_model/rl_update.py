@@ -219,7 +219,8 @@ class Learner:
                    torch.tensor([value for _, value in some], dtype=torch.float32, device=self.device))
 
     def _norm(self):
-        return float(torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(p.grad.float()) for p in self.parameters if p.grad is not None])))
+        found = [torch.linalg.vector_norm(p.grad.float()) for p in self.parameters if p.grad is not None]
+        return float(torch.linalg.vector_norm(torch.stack(found))) if found else 0.  # None: RL without lessons in its step.
 
     def _gradient(self, rows, noise_scale, scale):
         """Add the gradient of ``rows``. Returns the loss, the log-probabilities of every batch and the most memory held."""
