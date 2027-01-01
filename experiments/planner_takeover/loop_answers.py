@@ -185,10 +185,16 @@ def answer(args, arm, folder, line, recording, motion, taken, k, name, fits):
         name = row['moment'] = UNSEEN
     moment, slot, tries, going = Moment(trial), Slot(), [], None
     demo_recorder.ATTEMPT_LIMIT, place = (180., True) if line['command'] == 'place' else (90., False)
-    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=CarefulPlace if place else CarefulGrasp):
+    make, pushed, done = CarefulPlace if place else CarefulGrasp, [], lambda report: report['success'] and (report['kind'] != 'back up' or AFTER)
+    for report, going in grasping.corrections(lambda: slot.begin(moment), hand, 2, most=MOST, make=make):
         tries.append(report)
+        if report['why'] in flowing.PUSHED and isinstance(going.demo.plan, dict) and 'site' in going.demo.plan:
+            pushed.append(dict(going.demo.plan))
         if report['success'] or report['kind'] == 'back up' and not AFTER:
             break
+    if pushed and not done(tries[-1]):
+        for report, going in flowing.detours(lambda: slot.begin(moment), hand, False, make, pushed):
+            tries.append(report)
     demo_recorder.ATTEMPT_LIMIT = turning.PATIENT_S
     last = tries[-1] if tries else dict(success=False, why='nothing tried', kind=None)
     if not last['success'] or last['kind'] == 'back up' and not AFTER:

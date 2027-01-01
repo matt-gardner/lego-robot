@@ -11,6 +11,7 @@ from so101.demo_recorder import CLOSED, DT
 
 AHEAD, START_S, STOP_S, CLOSES_S, LEAD_S, LEAD = .12, .10, .20, .80, .20, .03  # AHEAD: of the way's end that ``close_along`` plays itself.
 PUSHES = .003  # Metres that any piece may move before the jaws close: the audit's rules "moves another" and "early".
+PUSHED = 'moves another piece on its way', 'pushes the piece on its way'
 NEAR, GAIN = (.002, np.radians(3.)), .02  # Metres and radians from the grasp at which the jaws begin; share of the arm's error added to its order every tick.
 
 
@@ -104,13 +105,66 @@ class KeepsOthers(Flow):
         before, now = np.asarray(self.recorder.observations[self.seen - 1][4], float), np.asarray(demo.world.poses(), float)
         moved = np.linalg.norm(now[:, :3] - before[:, :3], axis=1)
         if np.delete(moved, demo.target).max(initial=0.) > PUSHES:
-            raise grasping.demo_recorder.Failed('moves another piece on its way')
+            raise grasping.demo_recorder.Failed(PUSHED[0])
         if moved[demo.target] > PUSHES:
-            raise grasping.demo_recorder.Failed('pushes the piece on its way')
+            raise grasping.demo_recorder.Failed(PUSHED[1])
 
 
 class Flowing(Flow, grasping.Sinking):
     pass
+
+
+DETOURS = tuple((0., over) for over in (.005, .01, .02, .03, .05)) + tuple((.01, over) for over in (.01, .02))  # Metres straight up first, and over the grasp from where it goes down along the fingers. Smallest first.
+
+
+def detour(going, plan, rise, over):
+    """``plan``, a grasp and its way, with another way to the same joints: ``rise`` up, to ``over`` above the grasp, and down. None if the arm cannot do it."""
+    arm, joints, limits, end = going.arm, going.recorder.request.copy(), going.trial.limits, np.r_[plan['at'], plan['opened']]
+    above = arm.ik(plan['site'] + plan['up'] * over, plan['heading'], end, plan['pitch'])
+    first = grasping.move_hand(arm, joints, (0., 0., rise)) if rise else joints[:5]
+    if above is None or first is None:
+        return None
+    points = [joints, *([np.r_[first, joints[5]]] if rise else []), np.r_[above, plan['opened']], end]
+    sites = [arm.site(q)[:3] for q in points]
+    seconds = [grasping.leg_seconds(np.abs(b - a)[:5].max(), np.linalg.norm(y - x), last=i == len(points) - 2) for i, (a, b, x, y) in enumerate(zip(points, points[1:], sites, sites[1:]))]
+    opening = grasping.OPEN_S * abs(end[5] - joints[5])
+    way = grasping.gentle(lambda longer: grasping.quick_way(arm, points, going.speed, seconds, opening, longer=longer) if going.stands else grasping.smooth_way(points, going.speed, longer * np.asarray(seconds)), joints)
+    way = np.clip(way, limits[:, 0], limits[:, 1])
+    if not arm.camera_clear(way[::25], grasping.Obstacles(going.demo.scene, going.demo.target).others) or not arm.passes_itself([joints, *way[::25], end]):
+        return None
+    return dict({key: value for key, value in plan.items() if key not in ('length', 'first_part')}, way=way, bend=over)
+
+
+def detours(begin, toward, pressed, make, failed):
+    """For when no grasp worked: the grasps that were given up because something was pushed on the way in, by other ways. ``failed``: their plans, in the order tried. Yields ``(report, continuation)``, one that works last.
+
+    First from as high as the arm can: if something is pushed from there too, the grasp itself has no room, as in most of them, and the next is asked. If that works, the smallest detour that does is taken."""
+    asked = []
+
+    def tried(plan, rise, over):
+        going = make(begin(), toward, pressed)
+        other = detour(going, plan, rise, over)
+        return other and (going.run('straight', plan=other), going)
+    for plan in failed:
+        if any(np.allclose(plan['at'], at, atol=1e-6) for at in asked):
+            continue
+        asked.append(plan['at'])
+        ways = [(rise, over) for rise, over in DETOURS if rise or over > plan.get('bend', 0.) or 'first_part' in plan]  # Not as high as it has been.
+        highest = next(((way, found) for way in sorted(ways, key=lambda way: (-way[1], way[0])) if (found := tried(plan, *way))), None)
+        if highest is None:
+            continue
+        way, best = highest
+        if not best[0]['success']:
+            yield best
+            continue
+        for other in ways:
+            if other != way and other[1] <= way[1] and (found := tried(plan, *other)):
+                if found[0]['success']:
+                    best = found
+                    break
+                yield found
+        yield best
+        return
 
 
 class FlowingHeld(Flowing):
