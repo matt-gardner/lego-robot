@@ -4,7 +4,7 @@ Plays of loop-1 after step 720. Each decision with 50 rows left, by what the tol
   pushed      more than 20 mm from where it was, and never held in the window: knocked, pushed, slid or fell
   taken       not held at the start, held later in the window, and then more than 20 mm away
   carried     held at the start and through the window, more than 20 mm
-  lost        held at the start, not at the end
+  lost        held at the start, not at the end, and then over 2 cm from its place in the hand (10:35Z, before anything was asked: without this a hand that holds still counted as 'lost')
 HELD = over 10 frames the piece moves over 6 mm and with the hand: its place in the hand's frame changes under 4 mm.
 The predicted direction and depth of row k, with the camera's true pose of row k, give a place in the world. Predicted MOVEMENT = that place at row k minus that place at row 1 (so a wrong distance at the start does not count as movement).
   foreseen share  = sum(predicted movement . true movement) / sum(|true movement|^2): 1 perfect, 0 = says "it stays"
@@ -33,6 +33,18 @@ def frames_of(links, rig):
     return links[:, :3] + turn @ np.asarray(rig['pos'], float), turn @ (np.asarray(rig['rot'], float) * [1., -1., -1.])
 
 
+class Once:
+    """A saved play whose arrays are read once; what is taken from it is copied, so the whole arrays can go (Jan 1 10:25Z: 11,616 views kept over 100 GB of pictures alive and paused a test)."""
+
+    def __init__(self, file):
+        self.file, self.read = np.load(file, allow_pickle=True), {}
+
+    def __getitem__(self, key):
+        if key not in self.read:
+            self.read[key] = self.file[key]
+        return self.read[key]
+
+
 def held_of(piece, origin, axes):
     """Per frame: does the piece move with the hand over the next 10 frames?"""
     inside, n = np.einsum('nij,ni->nj', axes, piece - origin), len(piece)
@@ -43,13 +55,13 @@ def held_of(piece, origin, axes):
     return held
 
 
-def kind_of(piece, held, f):
+def kind_of(piece, held, f, inside):
     """The group of the window after frame f, and the largest way the piece went in it."""
     way = np.linalg.norm(piece[f + 1:f + ROWS + 1] - piece[f], axis=1)
     own = held[f:f + ROWS + 1]
     last = float(way[-1])
     if own[0]:
-        return ('carried' if own[-1] and last > .02 else 'lost' if not own[-6:].any() else None), last
+        return ('carried' if own[-1] and last > .02 else 'lost' if not own[-6:].any() and np.linalg.norm(inside[f + ROWS] - inside[f]) > .02 else None), last
     if own.any():
         return ('taken' if last > .02 else None), last
     return ('stays' if way.max() < .003 else 'pushed' if last > .02 else None), last
@@ -63,10 +75,11 @@ def prepare():
     for line in map(json.loads, (loop / 'attempts.jsonl').read_text().splitlines()):
         if (line.get('step') or 0) <= 720 or line['command'] not in ('place', 'grasp'):
             continue
-        m, d = (np.load(loop / k / f"{line['attempt']}.npz", allow_pickle=True) for k in ('motion', 'decisions'))
+        m, d = (Once(loop / k / f"{line['attempt']}.npz") for k in ('motion', 'decisions'))
         t, piece, links = m['time_s'], m['body_poses_xyz_wxyz'][:, line['target'], :3], m['arm_poses_xyz_wxyz'][:, rig['link']]
         origin, axes = frames_of(links, rig)
         held, applied = held_of(piece, origin, axes), m['applied_joint_targets_rad']
+        inside = np.einsum('nij,ni->nj', axes, piece - origin)
         folder = next((x for x in (data / line['trajectory'], b.P / 'loop/answered/trajectories' / line['trajectory']) if (x / 'trajectory.json').exists()), None)
         if folder is None:
             skipped += 1
@@ -76,24 +89,29 @@ def prepare():
             f = int(np.argmin(abs(t - at)))
             if f + ROWS >= len(t) or abs(t[f + ROWS] - t[f] - ROWS / HZ) > .05:
                 continue
-            kind, way = kind_of(piece, held, f)
+            kind, way = kind_of(piece, held, f, inside)
             if kind is None:
                 continue
-            sample = {key: d[key][k] for key in ('images', 'history_state', 'history_action', 'entity_box', 'entity_visibility', 'entity_mask')}
+            sample = {key: np.array(d[key][k]) for key in ('history_state', 'history_action', 'entity_box', 'entity_visibility', 'entity_mask')}
             last = (sample['history_action'][-1] * np.asarray(norm['action_std']) + np.asarray(norm['action_mean'])).astype(np.float32)
             ticks = np.clip(np.round((t[f + 1:f + ROWS + 1]) / .002).astype(int) - 1, 0, len(applied) - 1)  # What was told at the end of each row.
             sample.update(task=line['command'], roles=d['roles'][k].tolist(), entity_depth_m=np.zeros(4, np.float32), entity_depth_valid=np.zeros(4, np.float32), entity_camera_position=np.zeros((4, 3), np.float32),
                           actions=encode_actions(encode_joints(applied[ticks], limits).astype(np.float32), last, norm).astype(np.float32))
             first = d['roles'][k].tolist().index('object')
-            found.append(dict(attempt=line['attempt'], success=bool(line['success']), command=line['command'], group=kind, way=way, first=first, seen=bool(d['entity_box'][k][first, 7] > .5), sample=sample,
+            found.append(dict(decision=k, attempt=line['attempt'], success=bool(line['success']), command=line['command'], group=kind, way=way, first=first, seen=bool(d['entity_box'][k][first, 7] > .5), sample=sample,
                               planned=encode_actions(encode_joints(d['plan_rad'][k], limits).astype(np.float32), last, norm).astype(np.float32),
-                              piece=piece[f:f + ROWS + 1], origin=origin[f:f + ROWS + 1], axes=axes[f:f + ROWS + 1]))
+                              piece=piece[f:f + ROWS + 1].copy(), origin=origin[f:f + ROWS + 1].copy(), axes=axes[f:f + ROWS + 1].copy()))
     from collections import Counter
     print('ALL', len(found), Counter(r['group'] for r in found), 'plays', len({r['attempt'] for r in found}), 'without a folder', skipped)
     rng, chosen = np.random.default_rng(0), []
     for g in ('stays', 'pushed', 'taken', 'carried', 'lost'):
         own = [r for r in found if r['group'] == g]
         chosen += [own[i] for i in sorted(rng.permutation(len(own))[:400])]
+    for name in sorted({r['attempt'] for r in chosen}):  # Only now the pictures, of the chosen ones.
+        images = np.load(loop / 'decisions' / f'{name}.npz')['images']
+        for r in chosen:
+            if r['attempt'] == name:
+                r['sample']['images'] = images[r['decision']].copy()
     FILE.write_bytes(pickle.dumps(chosen))
     gap = [float(np.abs(r['planned'][:12] - r['sample']['actions'][:12]).mean()) for r in chosen]
     print('READY', Counter(r['group'] for r in chosen), Counter((r['group'], r['success']) for r in chosen), 'plan against deed, first 12 rows, in spreads: median', round(float(np.median(gap)), 3))
@@ -194,8 +212,9 @@ def lessons():
             piece = bodies[:, t.command['target_index'], :3]
             origin, axes = frames_of(links.reshape(len(links), -1, 7)[:, rig['link']], rig)
             held = held_of(piece, origin, axes)
-            kinds = [kind_of(piece, held, f)[0] or 'between' for f in range(len(piece) - ROWS)]
-            count.update(kinds), used.__class__
+            inside = np.einsum('nij,ni->nj', axes, piece - origin)
+            kinds = [kind_of(piece, held, f, inside)[0] or 'between' for f in range(len(piece) - ROWS)]
+            count.update(kinds)
             used, any_pushed = used + 1, any_pushed + ('pushed' in kinds)
         total = max(1, sum(count.values()))
         print(f'{source} {command}: {len(own)} lessons, {used} read;', {k: f'{v / total:.1%}' for k, v in count.most_common()}, f'| lessons with any pushed window {any_pushed / max(1, used):.0%}', flush=True)
