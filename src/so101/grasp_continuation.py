@@ -146,6 +146,11 @@ def nearest_grasps(arm, scene, target, toward, seed):
     return sorted(found, key=lambda row: row[0])
 
 
+def grasps_near(arm, scene, target, toward, seed):
+    """``nearest_grasps``, or the ones that the arm is told to choose from instead."""
+    return arm.other_grasps(arm, scene, target, toward)[1] if arm.other_grasps else nearest_grasps(arm, scene, target, toward, seed)
+
+
 def recorded_grasps(arm, scene, target, toward):
     """As ``nearest_grasps``, but in the order in which ``arm_planner.plan_grasp`` tries them, so that recordings and corrections grip alike.
 
@@ -462,7 +467,14 @@ class Continuation:
         return fit(self.arm, obstacles, option, joints, as_recorded)
 
     def finish(self):
-        """What follows once a way is chosen, and the recorder's verdict."""
+        """What follows once a way is chosen, and the recorder's verdict. It is known as soon as anything but the jaws carries the piece while they hold it."""
+        recorder, tick = self.recorder, self.recorder.tick
+
+        def watched():
+            tick()
+            if recorder.phase == 'hold' and recorder.supported:
+                raise demo_recorder.Failed('not held')
+        recorder.tick = watched
         return self.demo.grasp()
 
     def in_place(self):
@@ -530,8 +542,8 @@ class Continuation:
         """The nearest grasp that fits and has a free way, leaving out those like ``skip``. Raises ``NoPlan``."""
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
         obstacles = Obstacles(demo.scene, demo.target)
-        why = 'no graspable sides'
-        for option in nearest_grasps(arm, demo.scene, demo.target, self.toward, joints):
+        why = 'no room for the hand' if arm.other_grasps else 'no graspable sides'
+        for option in grasps_near(arm, demo.scene, demo.target, self.toward, joints):
             pose = np.r_[option[1], quaternion(option[2])]
             if failed_before(pose, skip, arm.avoid):
                 continue
@@ -549,8 +561,8 @@ class Continuation:
     def choose_recorded(self, skip=()):
         """The first grasp in the order of recordings that fits and can be reached their way, leaving out those like ``skip``. Raises ``NoPlan``."""
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
-        obstacles, why = Obstacles(demo.scene, demo.target), 'no graspable sides'
-        seed, options = recorded_grasps(arm, demo.scene, demo.target, self.toward)
+        obstacles, why = Obstacles(demo.scene, demo.target), 'no room for the hand' if arm.other_grasps else 'no graspable sides'  # The others are listed only where there may be room.
+        seed, options = (arm.other_grasps or recorded_grasps)(arm, demo.scene, demo.target, self.toward)
         fitting = 0
         for option in options:
             pose = np.r_[option[1], quaternion(option[2])]
@@ -582,7 +594,7 @@ class Continuation:
         """Ways to nearby grasps, shortest first: for each grasp every rise that is free, as each may fail in its own way."""
         arm, demo, joints = self.arm, self.demo, self.recorder.request.copy()
         obstacles, found, looked = Obstacles(demo.scene, demo.target), [], 0
-        for option in nearest_grasps(arm, demo.scene, demo.target, arm.site(joints), joints):
+        for option in grasps_near(arm, demo.scene, demo.target, arm.site(joints), joints):
             grasp = self.fit(obstacles, option, joints)
             if grasp is None:
                 continue
@@ -657,11 +669,22 @@ class Continuation:
             recorder.request = order
             recorder.tick()
 
+    def watch_joints(self):
+        """End the try as soon as a joint has fallen so far behind its order that the check at the end, which asks for the largest lag, would refuse it."""
+        recorder, tick = self.recorder, self.recorder.tick
+
+        def watched():
+            tick()
+            if np.degrees(np.abs(np.subtract(recorder.applied[-1], recorder.q[-1]))[:5].max()) > demo_recorder.BEHIND_DEG:
+                raise demo_recorder.Failed('a joint did not follow its order')
+        recorder.tick = watched
+
     def run(self, kind, skip=(), plan=None, height=None):
         """Carry out one ``kind`` of continuation and judge it. Returns the report; the motion stays in the recorder.
 
         ``plan`` is one of ``small_moves``, ``height`` how far to back up."""
         demo, recorder, report = self.demo, self.recorder, dict(kind=kind)
+        self.watch_joints()
         self.pushed = 0.
         recorder.phase = 'approach'
         recorder.new_hold()

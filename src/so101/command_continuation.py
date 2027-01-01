@@ -47,6 +47,7 @@ REST_OFF = .010  # Metres. A hand that rests with the piece this near to over it
 LOWER_SPEED = .045  # Metres a second: the most that a piece from there sinks, as those that are let down from the usual height.
 SLANT = math.radians(3)  # A stroke that leads farther past the goal than this goes round something.
 TRIES, WINNERS = 6, 2  # Ways carried out at most, and how many must work before the shortest of them is taken.
+LOST = .03  # Metres that a carried piece is from its place in the shut jaws, touching neither, to count as dropped at once. ``carry`` allows 10 mm in the end.
 ENDED = ('retract', 'rest', 'view', 'hold')  # Phases after the work is done.
 
 
@@ -325,6 +326,7 @@ def shortest(plans, make, act):
 
 class Place(Going):
     not_steered, steered = 'it does not carry the piece down', False  # Until ``carry`` has decided.
+    watching = False
 
     def fit(self, obstacles, option, joints, as_recorded=False):
         """Only grasps with which the goal can be reached."""
@@ -339,10 +341,33 @@ class Place(Going):
 
     def finish(self):
         """After ``pick``, which replaces the recorder's: carry the piece to the goal."""
+        self.watch_company()
         self.demo.pick()
         self.demo.plan['goal'] = np.asarray(self.trial.goal, float)
         self.speed = np.zeros(6)
         return self.carry()
+
+    def watch_company(self):
+        """End the try as soon as another piece has come along too far. That way only grows, so ``place_result`` would refuse whatever follows."""
+        if self.watching:
+            return
+        self.watching, recorder, target = True, self.recorder, self.demo.target
+        tick, seen, along = recorder.tick, max(0, self.seen - 1), np.zeros(len(self.demo.scene.parts))
+
+        def watched():
+            nonlocal seen, along
+            tick()
+            rows = recorder.observations[seen:]
+            if len(rows) > 1:
+                along = along + planner.carried_along([row[3][4] for row in rows], [row[4] for row in rows], target)
+                seen += len(rows) - 1
+                if np.delete(along, target).max(initial=0.) > planner.CARRIED_ALONG:
+                    raise demo_recorder.Failed('another piece came along')
+        recorder.tick = watched
+
+    def lost(self, before):
+        """Whether the carried piece is out of the shut jaws, which were to keep it at ``before`` in the gripper's frame. They do not get it back."""
+        return not self.recorder.touching and np.linalg.norm(self.demo.in_hand() - before) > LOST
 
     def run(self, kind, skip=(), plan=None, height=None):
         report = super().run(kind, skip, plan, height)
@@ -454,6 +479,7 @@ class Place(Going):
         return None if arm.camera_clear([*shown], self.others) else 'camera would pass through a piece'
 
     def carry(self, plan=None):
+        self.watch_company()
         recorder, demo = self.recorder, self.demo
         rise, way, down, heading = plan or self.carries()[0]
         before = demo.in_hand()
@@ -466,7 +492,10 @@ class Place(Going):
         self.steered = self.not_steered is None
         if self.not_steered:
             recorder.phase = 'transport'
-            self.play(way)
+            for recorder.request in way:
+                recorder.tick()
+                if self.lost(before):
+                    raise demo_recorder.Failed('piece was dropped')
             recorder.hold(.3)
             self.speed = np.zeros(6)
         if np.linalg.norm(demo.in_hand() - before) > .01:

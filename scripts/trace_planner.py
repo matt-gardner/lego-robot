@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-from so101 import arm_planner as planner, demo_recorder, grasp_continuation as grasping
+from so101 import all_grasps, arm_planner as planner, demo_recorder, grasp_continuation as grasping
 from so101.play import meshes, table as tables
 from so101.play.piles import Piles
 
@@ -26,12 +26,14 @@ class Log:
 
     def __init__(self):
         self.grasps, self.option, self.chosen_at = [], None, None
-        fit, way, listed = grasping.fit, grasping.recorded_way, grasping.recorded_grasps
+        fit, way = grasping.fit, grasping.recorded_way
 
-        def recorded_grasps(*args):
-            found = listed(*args)
-            self.grasps, self.listed = [], len(found[1])
-            return found
+        def watched_list(listed):
+            def grasps(*args, **more):
+                found = listed(*args, **more)
+                self.grasps, self.listed = [], len(found[1])
+                return found
+            return grasps
 
         def watched_fit(arm, obstacles, option, *args, **more):
             result = fit(arm, obstacles, option, *args, **more)
@@ -44,7 +46,8 @@ class Log:
             if result is not None:
                 self.chosen_at = time.monotonic()
             return result
-        grasping.fit, grasping.recorded_way, grasping.recorded_grasps = watched_fit, watched_way, recorded_grasps
+        grasping.fit, grasping.recorded_way = watched_fit, watched_way
+        grasping.recorded_grasps, all_grasps.exposed_first = watched_list(grasping.recorded_grasps), watched_list(all_grasps.exposed_first)  # Of the latter those without room for the fingers are left out already.
 
 
 def main():

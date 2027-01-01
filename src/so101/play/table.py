@@ -12,7 +12,7 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from so101 import arm_planner as planner
-from so101 import command_continuation, demo_recorder
+from so101 import all_grasps, command_continuation, demo_recorder
 from so101.demo_recorder import DT, FPS, Demonstration, Recorder
 from so101.episodes import _own
 from so101.grasp_continuation import quaternion
@@ -481,23 +481,27 @@ class Table:
                     raise Stopped
                 tick()
             arm, trial.freed = trial.demo.arm, freed
-            trial.demo.recorder.tick, arm.shover, arm.avoid, arm.slanted = watched, shover, tuple(avoid), True
+            trial.demo.recorder.tick, arm.shover, arm.other_grasps, arm.avoid, arm.slanted = watched, shover, others, tuple(avoid), True
             return trial
 
         def ways():
-            """First those that hardly touch another piece. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
-            nonlocal shover
-            worked = False
-            for limits in (None, *SHOVES) if command in ('grasp', 'place') and not pressed else (None,):
+            """First those that hardly touch another piece: the usual grasps, then finer ones, where the piece is exposed first. If none works, hands that shove their neighbours aside: whether that goes well, carrying it out decides."""
+            nonlocal shover, avoid, others
+            worked, failed = False, []
+            steps = [(None, None), (None, all_grasps.exposed_first), *((limits, None) for limits in SHOVES)] if command in ('grasp', 'place') and not pressed else [(None, None)]
+            for limits, others in steps:
                 shover = limits and self.arm.shoving(**limits)
+                avoid = list(failed)
                 for report, going in command_continuation.goings(command, begin, pressed=pressed, lifted=lifted, tries=2):
                     worked |= report['success']
                     if 'grasp' in report and not report['success']:
                         avoid.append(np.array(report['grasp']))
                     yield report, going
-                if worked or len(avoid) >= MOST_GRASPS:
+                if not others:  # What the finer ones failed at must not take a try from the hands that shove.
+                    failed = avoid
+                if worked or len(failed) >= MOST_GRASPS:
                     return
-        shover, avoid, freed = None, [], {}
+        shover, avoid, others, freed = None, [], None, {}
         return ways()
 
     def follow(self):
