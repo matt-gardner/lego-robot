@@ -421,6 +421,7 @@ class Continuation:
     """One way to go on, carried out in ``trial``, an episode that stands where the other hand was."""
 
     near, ramps = NEAR, QUICK
+    careful = None  # Metres that any piece may move before the jaws close. If more, that grasp has failed and the next is tried.
 
     def __init__(self, trial, toward, pressed=False):
         """``pressed``: both jaws press on the piece. The trial cannot tell, as a kept state does not include the last contact forces."""
@@ -670,6 +671,10 @@ class Continuation:
             recorder.hold(QUICK_SETTLE_S[0])
             recorder.settle_at(plan['at'], QUICK_SETTLE_S[1], rounds=1)
         self.pushed = float(np.linalg.norm(demo.pose[:3] - before))
+        if self.careful is not None:
+            then, now = np.asarray(recorder.observations[self.seen - 1][4], float), np.asarray(demo.world.poses(), float)
+            if (moved := np.linalg.norm(now[:, :3] - then[:, :3], axis=1).max()) > self.careful:
+                raise demo_recorder.Failed(f'moves a piece {moved * 1e3:.1f} mm on its way in')
         lead = recorder.request[:5] - plan['at']
         near = min(plan['opened'], plan['meets'] + .05)
         demo.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
