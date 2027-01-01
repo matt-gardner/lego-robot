@@ -19,25 +19,42 @@ import numpy as np
 
 import elsewhere
 import flowing
+import loop_answers
 import place_error
 from planner_takeover import Moment, at_frames, keep_correction
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
-from so101.demo_recorder import DT
+from so101.demo_recorder import DT, Demonstration
 from so101.episodes import Slot
+from so101.policy_trial import SETTLE_S
 from so101.trajectory_data import load_trajectory
 
 DATA = Path('/mnt/data/lego-planner-takeover/data')
 SHUT, MOST_RISE, LOWER = -.05, 15., 1.  # Radians of the jaws below which they are shut; mm; mm that another way must stay lower to count as lower.
 RISES, MANNERS = (0., .005, .010, .0125), ('opens on the way', 'opens first', 'turns first')
-OPENS_S = .25
+OPENS_S, PLACE_S = .25, 180.
 BEFORE = 'closes empty'  # Name of the moment in a play just before the jaws close on nothing.
 SAME = .0015, math.radians(1.5)  # Metres and radians between the recorded grasp and the same one found again.
 
 
 class Careful(flowing.KeepsOthers, flowing.Flowing):
     pass
+
+
+class StandingToPlace(stand_mass.Standing):
+    """An episode that begins with the arm standing at ``q`` and is to bring the piece to ``goal``."""
+
+    def __init__(self, arm, scene, target, q, goal):
+        self.own_build, self.command, self.goal = True, 'place', list(map(float, goal))
+        self.start(Demonstration(elsewhere.posed(arm, q), scene, 'place', target, dict(goal=np.asarray(goal, float)), saved=True), np.asarray(arm.world.arm_limits(), float))
+        self.demo.arm = arm
+        recorder = self.demo.recorder
+        for _ in range(round(SETTLE_S / DT)):
+            self._tick(recorder.request)
+        while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+            self._tick(recorder.request)
+        self.begin(60.)
 
 
 def shape(sites):
@@ -124,7 +141,8 @@ def check(folder, save=None):
     walls = [tuple(wall) for wall in doc['static_boxes']]
     settled = np.asarray(demo_recorder.build_world(arm.robot, recording.pile.part_bytes, poses, walls).poses(), float)  # To a fixed point of the engine's rounding: bringing back the recorded ones bit for bit takes minutes.
     scene = planner.Scene(recording.pile.part_bytes, settled, walls)
-    trial = stand_mass.Standing(arm, scene, target, start)
+    goal = doc['command']['goal_xy'] if doc['command']['phrase'] == 'place' else None  # A place is carried on to its goal, so that its answer stays one.
+    trial = StandingToPlace(arm, scene, target, start, goal) if goal else stand_mass.Standing(arm, scene, target, start)
     now = np.asarray(trial.demo.world.poses(), float)
     if np.linalg.norm(now[:, :3] - poses[:, :3], axis=1).max() > stand_mass.STAYS:
         return dict(row, why='the pile moves from there')
@@ -136,8 +154,8 @@ def check(folder, save=None):
     policy, hand = at_frames(trial.demo.recorder.requested, tick - 1, 50), arm.site(standing)
 
     def carry_out(way, rise):
-        demo_recorder.ATTEMPT_LIMIT = stand_mass.ONE_TRY_S
-        going = Careful(slot.begin(moment), hand)
+        demo_recorder.ATTEMPT_LIMIT = PLACE_S if goal else stand_mass.ONE_TRY_S
+        going = (loop_answers.CarefulPlace if goal else Careful)(slot.begin(moment), hand)
         report = going.run('small move', plan=dict(grasp, way=way, bend=rise, length=0.))
         q = np.asarray(going.recorder.q, float)
         phases = np.asarray(going.recorder.phases[tick:]) if hasattr(going.recorder, 'phases') else None
@@ -191,7 +209,7 @@ def keep(out, doc, recording, entry, target, going, report, policy, tick, tried)
     side = dict(entry.get('side') or {}, id=label, place=kind, way='stand', piece=int(target), own=None)
     extra = dict(moment=entry['moment'], state_repeats=True, policy_plan_rad=None, attempt=label, source_state='recording', made=kind, same_state=dict(id=label), side=side, flow='arrived', lower_way=dict(of=doc['trajectory_id'], **tried),
                  **{key: entry[key] for key in ('right_grasps', 'peeled') if key in entry})
-    return keep_correction(types.SimpleNamespace(data=DATA, corrections=Path(out)), dict(name=label, recording=f"{doc['pile_id']}/none", late=None, weights=elsewhere.MADE_BY), recording, dict(decision=0, tick=tick, tries=[report], kind='small move'), going, policy, tick, target, extra)
+    return keep_correction(types.SimpleNamespace(data=DATA, corrections=Path(out)), dict(name=label, recording=f"{doc['pile_id']}/none", late=None, weights=elsewhere.MADE_BY), recording, dict(decision=0, tick=tick, tries=[report], kind='small move'), going, policy, tick, None if doc['command']['phrase'] == 'place' else target, extra)
 
 
 def faults(folder):
@@ -202,10 +220,15 @@ def faults(folder):
 
 def one(job):
     folder, save = job
+    arm = place_error.ARM
+    slanted = arm.slanted
     try:
+        arm.slanted = json.loads((Path(folder) / 'trajectory.json').read_text())['command']['phrase'] == 'place'  # As for the answers to failed plays.
         return check(folder, save)
     except Exception as error:
         return dict(trajectory='/'.join(Path(folder).parts[-2:]), allowed=False, why=f'{type(error).__name__}: {error}'[:200], trace=traceback.format_exc()[-700:])
+    finally:
+        arm.slanted = slanted
 
 
 def main():
