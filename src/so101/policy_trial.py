@@ -163,6 +163,8 @@ class PolicyTrial:
     def _tick(self, request):
         self.demo.recorder.request = np.asarray(request, float)
         self.demo.recorder.tick()
+        if self.command in ('grasp', 'place'):
+            self.demo.recorder.note_rest()
 
     def run(self, targets):
         """Join ``targets`` (one per frame, the first for now) by straight lines. Returns False once the outcome is decided."""
@@ -192,10 +194,14 @@ class PolicyTrial:
         """Whether the piece rests on the table or on a piece that was not lifted, as the recorder's hold check sees it."""
         return self.demo.recorder.carriers()[1] > .1
 
+    def _above_rest(self):
+        """How much higher the piece is than where it last lay with no finger on it, which is not where it began if it fell or was moved."""
+        demo = self.demo
+        return float(demo.pose[2] - (demo.start[2] if demo.recorder.lay is None else demo.recorder.lay))
+
     def _lifted(self):
         """How far the piece is off its resting place in the hand; tipping it up is not lifting it."""
-        demo = self.demo
-        lift = float(demo.pose[2] - demo.start[2])
+        demo, lift = self.demo, self._above_rest()
         return lift if lift > 0 and demo.recorder.touching and not self._supported() else 0.
 
     def _centre(self):
@@ -205,7 +211,6 @@ class PolicyTrial:
     def _achieved(self):
         """Whether the outcome holds right now, as far as one frame can tell."""
         demo, recorder = self.demo, self.demo.recorder
-        lift = float(demo.pose[2] - demo.start[2])
         self.most_lift = max(self.most_lift, self._lifted())
         if self.command == 'view':
             seen = planner.image_position(demo.arm.site(recorder.q[-1], 'wrist_cam'), demo.centre(), demo.plan['fovy'])
@@ -214,7 +219,7 @@ class PolicyTrial:
             return off <= .15
         if self.command == 'grasp':
             slipped = self.opened is not None and np.linalg.norm(demo.in_hand() - self.before) > .002
-            return lift >= LIFTED and bool(recorder.touching) and not slipped and not (self.opened is not None and recorder.supported)
+            return self._above_rest() >= LIFTED and bool(recorder.touching) and not slipped and not (self.opened is not None and recorder.supported)
         goal, centre = np.asarray(self.goal), self._centre()
         error = float(np.linalg.norm(centre[:2] - goal))
         self.best_goal_error = min(error, math.inf if self.best_goal_error is None else self.best_goal_error)
