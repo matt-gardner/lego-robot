@@ -14,6 +14,7 @@ import numpy as np
 import torch
 
 import rollouts as r
+from play_groups import group_of
 from loop_publish import ask_only, barred
 from rl_sft import Timed
 from so101.control_model.seen_command import Errors
@@ -49,8 +50,8 @@ def told(row, recordings, folder=L):
 
 
 def kind_of(row):
-    """What is counted together: the commands, and the places far out as on Matt's page (05e6eddd, far-NNN.json) apart."""
-    return 'far' if row.get('far') else row['command']
+    """What is counted together: the commands, and two kinds of places far out as on Matt's page (05e6eddd, far-NNN.json) apart: see play_groups.py."""
+    return group_of(row)
 
 
 class Playing(Timed):

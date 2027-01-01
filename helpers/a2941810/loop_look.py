@@ -11,11 +11,14 @@ import numpy as np
 from standard_result import look
 
 
+from play_groups import group_of
+
+
 def main():
     folder, log, row = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3])
     plays = [line for line in map(json.loads, (folder / 'attempts.jsonl').read_text().splitlines()) if line['round'] == row['round']]
     commands = defaultdict(lambda: dict(played=0, succeeded=0))
-    kind = lambda play: 'far' if play.get('far') else play['command']  # As loop_play.kind_of: places far out are counted apart.
+    kind = lambda play: group_of(play)  # As loop_play.kind_of: places far out are counted apart.
     kinds = {play['attempt']: kind(play) for play in plays}
     for play in plays:
         commands[kind(play)]['played'] += 1
@@ -23,7 +26,7 @@ def main():
     try:
         with Pool(3) as pool:
             seen = pool.map(look, [(str(folder), play) for play in plays if play['command'] in ('grasp', 'place')])
-        for command in ('grasp', 'place', 'far'):
+        for command in ('grasp', 'place', 'far', 'piece'):
             own = [s for s in seen if kinds[s['attempt']] == command]
             if own:
                 first = [30. if s['first_hold_s'] is None else s['first_hold_s'] for s in own]
@@ -35,7 +38,7 @@ def main():
         from wrist_side import look as wrist
         with Pool(3) as pool:
             turns = pool.map(wrist, [(str(folder), play) for play in plays if play['command'] in ('grasp', 'place')])
-        for command in ('grasp', 'place', 'far'):
+        for command in ('grasp', 'place', 'far', 'piece'):
             known = [t['off'] for t in turns if kinds[t['attempt']] == command and 'off' in t]
             if known:
                 commands[command].update(wrist_known=len(known), wrist_over_30_askew=sum(o > 30 for o in known), wrist_off_deg_median=round(float(np.median(known)), 0))

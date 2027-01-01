@@ -8,6 +8,8 @@ import re
 import subprocess
 import sys
 
+from play_groups import group_of
+
 W, L = Path(__file__).parent, Path(os.environ['LEGO_PLANNER']) / 'loop'
 
 
@@ -45,7 +47,7 @@ def main():
             (folder / 'attempts.jsonl').write_text(''.join(json.dumps(dict(line, round=-1)) + '\n' for line in own))
             by = defaultdict(lambda: [0, 0])
             for line in own:
-                kind = 'far' if line.get('far') else line['command']
+                kind = group_of(line)
                 by[kind][0] += bool(line['success'])
                 by[kind][1] += 1
             row = dict(run=first, window=window + 1, round=-1, steps=[own[0].get('step'), own[-1].get('step')], success=by)
@@ -55,7 +57,7 @@ def main():
             (out / 'windows.jsonl').write_text(''.join(json.dumps(r) + '\n' for _, r in sorted(done.items())))
     for _, row in sorted(done.items()):
         c = row['commands']
-        first = {k: f"{c[k].get('held_at_first_try')} of {c[k]['played']}" for k in ('grasp', 'place', 'far') if k in c}
+        first = {k: f"{c[k].get('held_at_first_try')} of {c[k]['played']}" for k in ('grasp', 'place', 'far', 'piece') if k in c}
         print(f"run {row['run']}, window {row['window']}, steps {row['steps']}: {row['success']} | held at first try {first} | wrist over 30 askew {[(k, c[k].get('wrist_over_30_askew'), c[k].get('wrist_known')) for k in first]} | before the first closing {row.get('way_in')} | pieces also in lessons {row.get('pieces_also_in_lessons')}")
 
 
