@@ -1,6 +1,6 @@
 #!/bin/bash
 # lift.sh PART: lift_trial.py in /workspace/lego-lift with both lifts on the same numbers, in batches so that what is done so far is always paired.
-# PART place | stand
+# PART place [FIRST LAST] | stand
 D=/mnt/data/lego-planner-takeover/data
 W=/mnt/data/lego-planner-takeover/work
 P=/home/claude/.dockyard-venvs/lego-together/bin/python
@@ -18,16 +18,16 @@ mkdir -p /tmp/together/lift
 [ -e /tmp/together/lift/banned.txt ] || cp $W/banned-any-size.txt /tmp/together/lift/banned.txt  # Both lifts must choose from the same piles.
 case $1 in
 place)
-  for first in $(seq 1 6 60); do
+  for first in $(seq ${2:-1} 6 ${3:-60}); do
     for rule in today straight; do
       run place-$rule "UNDER=1 ALONG=/tmp/together/lift/along-$rule.jsonl STRAIGHT=$([ $rule = straight ] && echo 1 || echo 0)" elsewhere --ends $W/elsewhere-1/ends.json --seed 971 --command place --numbers $(seq $first $((first + 5)))
     done
   done ;;
 stand)
-  for piles in 4 8 12 16 20; do
+  for piles in 4 8; do
     for rule in today straight; do
       run stand-$rule "STRAIGHT=$([ $rule = straight ] && echo 1 || echo 0)" stand_mass --seed 973 --each 1 --right .1 --little .8 --fewest 40 --under 3 --options 4000 --pieces 20 --farthest .30 --piles $piles
     done
   done ;;
 esac
-touch /tmp/together/lift/$1-done
+touch /tmp/together/lift/$1$2-done
