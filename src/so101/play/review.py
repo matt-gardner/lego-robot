@@ -10,7 +10,7 @@ SHUT, OPENED = -5., 3.  # Degrees of the jaw: below this it met at most a thin w
 STEP, RIDES, KEEPS, RAISED = 5, 2.5, 8., 6.  # Frames over which a ride with the hand is judged; mm that the hand must move in them, that a held piece may shift in the hand, and that it must rise.
 CLOSE_BY = 90.  # Mm from the grasp site to the middle of a piece that the jaws may hold.
 NEAR, AT_GOAL = 40., 10.  # Beside the piece's middle: the hand works on it. From the goal: counts as there.
-TOO_HIGH, BESIDE = 9., 8.  # Of the grasp site from the piece's middle when the jaws close on nothing. A hand that holds is mostly closer.
+TOO_HIGH, BESIDE = 18., 8.  # Of the grasp site from the piece's middle when the jaws close on nothing. Hands that hold stand 9 mm above it in the median, nine in ten of them lower than 18.
 LATE, LONG = 12., 3.  # Seconds: a first hold later than this leaves little time for a place; standing longer than this is a stop.
 
 
