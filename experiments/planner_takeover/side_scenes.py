@@ -41,11 +41,14 @@ turning.INSIDE = .5  # A piece 35 mm beside a hand low over it cannot lie wholly
 
 def right_grasp(arm, scene, target, joints):
     """The nearest fitting grasp for a hand at ``joints``, or None."""
-    obstacles = grasping.Obstacles(scene, target)
-    for option in grasping.nearest_grasps(arm, scene, target, arm.site(joints), joints):
-        found = grasping.fit(arm, obstacles, option, joints)
-        if found is not None:
-            return found, obstacles
+    obstacles, usual = grasping.Obstacles(scene, target), 0
+    for finer in (False, True):  # The finer ones come after all the usual ones and take long to list; mostly a usual one fits.
+        options = grasping.nearest_grasps(arm, scene, target, arm.site(joints), joints, finer)
+        for option in options[usual:]:
+            found = grasping.fit(arm, obstacles, option, joints)
+            if found is not None:
+                return found, obstacles
+        usual = len(options)
     return None, obstacles
 
 
