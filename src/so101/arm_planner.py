@@ -671,12 +671,13 @@ def plan_grasp(arm, scene, target, rng, tries=40):
     raise NoPlan(why)
 
 
-def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0., slanted=False):
+def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0., slanted=False, sinks=0.):
     """Joints carrying a held piece until its bounding-box centre is over ``goal``, then lowering it onto the table.
 
     ``site`` and ``piece`` are the measured gripper and piece poses. On the way
     the gripper turns with the arm's azimuth and straightens to vertical, and turns by ``extra`` radians more in the first half of it.
     ``slanted``: it does not straighten. So it gets farther out, and a piece that lay flat is put down flat.
+    ``sinks``: metres that it has come down when it is over the goal, most of them in the last part of the way. A lower hand gets farther out.
     """
     ends = pitch if slanted else 0.
     grip = rotation(site[3:])
@@ -692,16 +693,16 @@ def carry_path(arm, site, heading, pitch, piece, cloud, goal, seed, extra=0., sl
         angle = math.atan2(end[1], end[0])
     lowest = there[:, 2].min()
     r0, r1 = np.linalg.norm(site[:2]), np.linalg.norm(end)
-    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1, abs(extra) * .1) / .005))
+    count = max(2, int(max(abs(angle - first) * max(r0, r1), abs(r1 - r0), abs(pitch) * .1, abs(extra) * .1, 2 * sinks) / .005))
     across, down = [], []
     for u in np.arange(1, count + 1) / count:  # An arc about the base stays inside the reach band.
         a, r = first + (angle - first) * u, r0 + (r1 - r0) * u
-        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2]], heading + a - first + extra * min(1., 2 * u), seed, pitch if slanted else pitch * (1 - u))
+        q = arm.ik([r * math.cos(a), r * math.sin(a), site[2] - sinks * u * u], heading + a - first + extra * min(1., 2 * u), seed, pitch if slanted else pitch * (1 - u))
         if q is None:
             return None
         seed = np.r_[q, CLOSED]
         across.append(seed)
-    height, floor = site[2], TABLE_Z - .0005 - lowest
+    height, floor = site[2] - sinks, TABLE_Z - .0005 - lowest
     count = max(1, int((height - floor) / .002))
     for i in range(1, count + 1):
         q = arm.ik([*end, height + (floor - height) * i / count], turn, seed, ends)

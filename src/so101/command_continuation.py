@@ -26,6 +26,8 @@ VIEW_AT = (.075, .145)  # Metres from camera to piece, inside what recordings us
 VIEW_ROOM = 1.3  # Times the pixels that the check asks for.
 VIEW_EFFORT = np.array([1., 1., 1., .7, .5])  # Of turning each joint: the wrist moves the hand less than the shoulder does.
 RISES = (0., .01, .02, .035, .05, .07)  # Metres above the higher end of a way.
+SINKS_BY = tuple(np.arange(.005, .0901, .005))  # Metres that a carried piece sinks on its way across where the goal is out of reach of a hand as high as it is.
+OUT_OF_REACH = 'goal is out of reach with the piece as held'
 FREE_AFTER = .25  # Share of a way after which nothing may be touched any more that was touched at its start.
 SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke within which fingers may brush loose pieces.
 CRUISE, SMALL_RISE = .006, .003  # Least height of a carried piece above the table, and metres that it rises while it goes across, not before.
@@ -335,8 +337,11 @@ class Place(Going):
         before, lift, demo = self.arm.site(np.r_[grasp['grip'], CLOSED]), self.arm.site(np.r_[grasp['lift'], CLOSED]), self.demo
         piece = demo.scene.poses[demo.target]
         lifted = np.r_[piece[:3] + lift[:3] - before[:3], piece[3:]]
-        return grasp if any(planner.carry_path(self.arm, lift, grasp['heading'], grasp['pitch'], lifted, demo.cloud, self.trial.goal, np.r_[grasp['lift'], CLOSED], slanted=slanted)
-                            for slanted in ((False, True) if self.arm.slanted else (False,))) else None
+
+        def reaches(slanted, sinks):
+            return planner.carry_path(self.arm, lift, grasp['heading'], grasp['pitch'], lifted, demo.cloud, self.trial.goal, np.r_[grasp['lift'], CLOSED], slanted=slanted, sinks=sinks) is not None
+        most = lift[2] - before[2] - CRUISE
+        return grasp if any(reaches(slanted, sinks) for sinks in (0., *(s for s in SINKS_BY if s <= most)) for slanted in ((False, True) if self.arm.slanted else (False,))) else None
 
     def finish(self):
         """After ``pick``, which replaces the recorder's: carry the piece to the goal."""
@@ -363,12 +368,22 @@ class Place(Going):
         self.demo.lean = 0.
         if not found and self.arm.slanted and (found := self.ways_over(slanted=True)[0]):
             self.demo.lean = attitude(self.arm, np.asarray(self.demo.world.joints(), float))[1]
+        if not found and why == OUT_OF_REACH:  # A hand that is high up does not get far out: it sinks while it goes across, no more than it must.
+            for slanted in (False, True) if self.arm.slanted else (False,):
+                for sinks in SINKS_BY:
+                    found, other = self.ways_over(slanted=slanted, sinks=sinks)
+                    if not found and other == JAMMED:
+                        found = next((more for size in TURNS_MORE for extra in (size, -size) if (more := self.ways_over(extra, slanted, sinks)[0])), [])
+                    why = why if other == OUT_OF_REACH else other
+                    if found:
+                        self.demo.lean = attitude(self.arm, np.asarray(self.demo.world.joints(), float))[1] if slanted else 0.
+                        return found
         if not found:
             raise planner.NoPlan(why)
         return found
 
-    def ways_over(self, extra=0., slanted=False):
-        """``carries`` with the hand turned by ``extra`` radians more, or ``slanted`` to the end; and why there are none."""
+    def ways_over(self, extra=0., slanted=False, sinks=0.):
+        """``carries`` with the hand turned by ``extra`` radians more, ``slanted`` to the end, or ``sinks`` metres lower over the goal; and why there are none."""
         arm, demo, recorder = self.arm, self.demo, self.recorder
         real, start, goal = np.asarray(demo.world.joints(), float), recorder.request.copy(), np.asarray(self.trial.goal, float)
         site, piece = arm.site(real), demo.pose
@@ -380,11 +395,13 @@ class Place(Going):
             there = arm.site(q)
             return in_hand @ rotation(there[3:]).T + there[:3]
         far = np.linalg.norm(demo.resting_centre()[:2] - goal)
-        found, why = [], 'goal is out of reach with the piece as held'
+        found, why = [], OUT_OF_REACH
         least = max(0., TABLE_Z + CRUISE - low) if far > .015 else 0.
         for rise in dict.fromkeys(max(rise, least) for rise in RISES):
+            if sinks and low + rise - sinks < TABLE_Z + CRUISE:
+                continue
             up = np.r_[0., 0., rise]
-            path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra, slanted)
+            path = planner.carry_path(arm, np.r_[site[:3] + up, site[3:]], heading, pitch, np.r_[piece[:3] + up, piece[3:]], demo.cloud, goal, start, extra, slanted, sinks)
             above = arm.ik(site[:3] + up, heading, start, pitch)
             if path is None or above is None:
                 continue

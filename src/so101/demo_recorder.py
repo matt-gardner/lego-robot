@@ -514,6 +514,10 @@ class Demonstration:
                 recorder.move([np.r_[q, recorder.request[5]]], .6)
         opening, here = recorder.request[5], arm.site(self.world.joints())[:3]
         q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request, self.lean)) is not None), None)
+        if q is None:  # Far out a hand does not get straight up. It leans as it rises, or else comes back toward the robot; carrying it out tells whether the piece stays.
+            back = -np.r_[here[:2] / np.linalg.norm(here[:2]), 0.]
+            q = next((q for dz in (.05, .04, .03, .02) for lean, share in ((-.1, 0.), (.1, 0.), (-.2, 0.), (.2, 0.), (-.35, 0.), (.35, 0.), (0., .5), (0., 1.))
+                      if (q := arm.ik(here + [0, 0, dz] + back * share * dz, heading, recorder.request, self.lean + lean)) is not None), None)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
         self.phase('retract').move([np.r_[q, opening]], 1.2, run_on=.3)
