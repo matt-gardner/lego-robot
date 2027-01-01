@@ -14,7 +14,8 @@ for r in map(json.loads, (B / 'loop/plays/attempts.jsonl').read_text().splitline
         names.add((r.get('weights') or {}).get('name'))
 print({key: f'{won[key]}/{n}' for key, n in sorted(tried.items())}, names)
 for log in ('loop-worker', 'tasks-11'):
-    print(log, (A / f'{log}.log').read_text().splitlines()[-1])
+    if (A / f'{log}.log').exists():
+        print(log, *(A / f'{log}.log').read_text().splitlines()[-1:])
 for work in ('far-list-try', 'near-list-1'):
     print(work, 'undrawn', len(list((B / 'other-commands' / work).glob('trajectories/*/traj_*'))) - len(Path(f'/tmp/sheets-{work}-audit/shown.txt').read_text().split()))
 queue = B / 'work/matt-queue'
