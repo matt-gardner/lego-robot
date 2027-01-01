@@ -7,9 +7,8 @@ B = `/mnt/data/lego-planner-takeover` (on the Mac `/Volumes/App Storage/lego-rob
 ## Set up a new container
 
 1. Clone the repository to `/workspace/lego-tools` at branch `helper/tools-05e6eddd`.
-2. `bash B/results/continue-tools/set_up.sh` makes the Python environment `~/venvs/continue`.
-3. `bash helpers/05e6eddd/set_up_tools.sh` puts the tools into `/tmp/audit` and makes the checkouts of `checkouts.list` under `/workspace`.
-4. `python3 /tmp/audit/pushed.py` must say "all pushed". Run it before anything that goes on for hours, and after a change `pushed.py --copy helpers/05e6eddd`, commit, push.
+2. `bash helpers/05e6eddd/set_up_tools.sh`, alone: it makes the Python environment `~/venvs/continue`, puts the tools into `/tmp/audit`, and makes the checkouts of `checkouts.list` and one of main (`lego-frommain`) under `/workspace`. What is in the repository always wins; an older tool of the same name goes to `/tmp/audit/replaced-TIME`. It must end with "ready". Do not use `B/results/continue-tools/set_up.sh` any more: it puts old tools and old checkouts there.
+3. `python3 /tmp/audit/pushed.py` must say "all pushed". Run it before anything that goes on for hours, and after a change `pushed.py --copy helpers/05e6eddd`, commit, push.
 
 Engines: rc6 (`f6164ab7…`) plays and answers now; the wheels are in `B/results/physics-audit/wheels`.
 
@@ -26,7 +25,7 @@ Both stop by themselves at the hour given and must then be started again. `bash 
 
 ### Answer given plays once, whatever their age, from main
 
-One command, in a container set up as above, with a checkout of main at `/workspace/lego-frommain` (`git worktree add --detach /workspace/lego-frommain origin/main`):
+One command, in a container set up as above, with the checkout of main at `/workspace/lego-frommain` (`set_up_tools.sh` makes it and brings it to the newest main each time it runs):
 
 ```
 ~/venvs/continue/bin/python /tmp/audit/loop_worker.py --checkout /workspace/lego-frommain --processes 4 --seconds 360 --old --only u1-7-0-1798826789 u2-16-1-1798826789
