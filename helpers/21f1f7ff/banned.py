@@ -13,6 +13,7 @@ probe = (E / 'results/unused-piles/probe.json').read_text()
 banned = read(E / 'work/displaced/test-piles.txt') | read(O / 'short-winner/piles.txt') | set(json.loads((O / 'dagger-7/barred-piles.json').read_text())['barred'])
 banned |= {name for name in piles if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 5 == 0 or f'"{name}"' in probe}
 banned |= {name for name in skip if (E / 'data/piles' / name).exists() and size(name) >= 40}
+banned |= set().union(*(read(E / 'work' / name) for name in ('matt-queue/test-piles.txt', 'sight-sets/EVALUATION-ONLY-piles.txt', 'far-test/piles.txt')))  # Test piles chosen later.
 Path('/tmp/planner/banned-any-size.txt').write_text('\n'.join(sorted(banned)) + '\n')
 small = [name for name in piles if size(name) < 40]
 print(len(piles), 'piles,', len(banned), 'banned; under 40:', len(small), 'of these allowed', sum(name not in banned for name in small), '; 40 and more allowed', sum(name not in banned for name in piles if name not in set(small)))

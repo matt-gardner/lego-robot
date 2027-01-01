@@ -31,6 +31,6 @@ The worker stops the makers while plays wait (`loop_worker.py`, `Others`). Mass 
 - `sight_list.py`, `sight_audit.py`, `sight_rulers.py`, `along.py`, `sight_pack.py`, `give_sets.py`: the steps of `sets.sh` and `give.sh`. `axes.sh` is only the template of the environment for `sets.sh`.
 - `lower15.sh`, `replace-low.sh`, `replace-places.sh` with `replace_low.py`, `replace_places.py`: exchange taught long ways for lower ones.
 - `round.py r00NN`, `watch.sh r00NN ...`, `far_count.py`, `faraway.py`: figures. `wd.py`: withdraws lessons on test piles of Matt's plays. `close.sh`: closes a set for good.
-- `banned-any-size.txt`: piles that are never taught, 688 on 1 January 2027. `banned.py` makes only its base: piles for evaluation that were added later (`work/matt-queue/test-piles.txt`, `work/sight-sets/EVALUATION-ONLY-piles.txt`) must be added again after running it.
+- `banned-any-size.txt`: piles that are never taught, 734 since 1 January 2027, 16:25Z. `banned.py` makes it, with the test piles of Matt's plays, of the distance sets and of the far test. The worker reads it when it starts, each maker at the start of each of its passes, `give.sh` each time.
 
 Until both branches are merged, `loop-live` has no `rulers.py`; `setup.sh` therefore copies it from the makers' commit to `/tmp/planner`.
