@@ -427,8 +427,23 @@ def main(out, server, listed):
             played['clock'] = end.value
             return False
 
+    def make_way(most):
+        """Matt's simulator has right of way: while he plays, this waits, at most ``most`` seconds at a time."""
+        began = time.time()
+        while time.time() - began < most:
+            try:
+                wanted = json.loads((ROOT / 'play/worker/wanted.json').read_text())
+                if time.time() - wanted['at'] > 15 or wanted['idle_s'] > 30:
+                    break
+            except (OSError, ValueError, KeyError):
+                break
+            time.sleep(.5)
+        waited['s'] += time.time() - began
+    waited = dict(s=0.)
+
     def meanwhile():
         """Between two pieces of learning: the next cycle's tries go on, as long as some wait for a decision, at most two batches."""
+        make_way(600)
         if coming is not None and coming['clock'] is None:
             began, decided = time.time(), 0
             while coming['clock'] is None and decided < 2 and time.time() - began < 4:
@@ -460,6 +475,7 @@ def main(out, server, listed):
                 share_of_gpu(None)
                 while played['clock'] is None:
                     advance(played)
+                    make_way(1.)  # No longer: the server and the tries' own clocks go on.
                 clock = played['clock']
                 row['play_alone_s'] = round(time.time() - played['alone'], 1) if played['alone'] else None
                 held = dict(play=graphics())
@@ -538,8 +554,12 @@ def main(out, server, listed):
             learner.use_stored, learner.between = bool(number('OVERLAP', 0)), meanwhile
             rl_update.advantages = lambda _: (values, sum(kind == 'mixed' for kind in kinds))  # The learner asks this one place what each episode is worth.
             if several:
-                found = learner.several(groups, NOISE, passes=number('PASSES', 3), parts=number('PARTS', 4), enough=number('ENOUGH', .15), too_far=number('MOST_OUTSIDE', .2))
-                if found['applied'] and found['ratio_outside_clip'] < .08 and learner.optimizer.param_groups[0]['lr'] < 4e-6:  # Room left: twice the rate from the next cycle on.
+                found = learner.several(groups, NOISE, passes=number('PASSES', 3), parts=number('PARTS', 4), enough=number('ENOUGH', .15), too_far=number('MOST_OUTSIDE', .2),
+                                        least=number('LEAST_CHANGE', 0.) or None, most_apart=number('MOST_APART', 0.) or None)
+                if learner.left_out:  # Whole, to find out what was wrong with them.
+                    torch.save(learner.left_out, out / f'left-out-{update}.pt')
+                    learner.left_out = []
+                if found['applied'] and found['ratio_outside_clip'] < number('ROOM', .08) and learner.optimizer.param_groups[0]['lr'] < 4e-6:  # Room left: twice the rate from the next cycle on.
                     for group in learner.optimizer.param_groups:
                         group['lr'] *= 2
                 found['next_learning_rate'] = learner.optimizer.param_groups[0]['lr']
@@ -574,7 +594,8 @@ def main(out, server, listed):
                         d.pop('sample', None)
                         d.pop('latents', None)
             held.update(lessons=graphics())
-            with torch.no_grad():
+            def look():
+                """The panels of closing and turning, for the weights and their running mean, and the guard."""
                 row['panel'] = sft.mix.panel(learning.decide)
                 steps_drawn = max(1, sft.mix.tally.pop('steps', 1))
                 row['drawn_a_step'] = {key: round(value / steps_drawn, 2) for key, value in sorted(sft.mix.tally.items())}
@@ -594,14 +615,19 @@ def main(out, server, listed):
                     say('note, update', update, 'the panel of the raw weights is low:', json.dumps(row['panel']))
                 low = lambda found: found['closes_on_time'] < number('LEAST_CLOSING', .74) or found['turn_share'] < number('LEAST_TURN', .30)
                 earlier = [json.loads(line).get('panel_mean') for line in log.read_text().splitlines()[-1:]] if log.exists() else []
-                if low(row['panel_mean']):
-                    say('WARNING, update', update, 'the panel of the running mean is low:', json.dumps(row['panel_mean']))
-                    if earlier and earlier[0] and low(earlier[0]):
-                        say('HELD: the panel of the running mean is low for the second update running')
+                if low(row['panel_mean']) or number('HOLD_AT_ONCE', 0) and low(row['panel']):
+                    say('WARNING, update', update, 'the panel is low:', json.dumps(dict(mean=row['panel_mean'], raw=row['panel'])))
+                    if number('HOLD_AT_ONCE', 0) or earlier and earlier[0] and low(earlier[0]):
+                        say('HELD: the panel is low', '' if number('HOLD_AT_ONCE', 0) else 'for the second update running')
                         (W / 'rl-HOLD').touch()
                         (out / 'STOP').touch()
+
+            if update % number('PANEL_EVERY', 1) == 0 or update == number('UPDATES', 1):
+                with torch.no_grad():
+                    look()
             held.update(panel=graphics())
             row['graphics_held_gb'], row['footprint_gb'] = held, round(sft.loader.pool.watch.data['peak_with_parent_bytes'] / 1e9, 1)
+            row['made_way_for_matt_s'], waited['s'] = round(waited['s'], 1), 0.
             if coming:
                 coming['alone'] = time.time()
             before_saving = time.time()
@@ -610,6 +636,12 @@ def main(out, server, listed):
             row.update(saving_s=round(time.time() - before_saving, 1), update_s=round(time.time() - now, 1), graphics_gb=round(torch.mps.driver_allocated_memory() / 1e9, 1), swap_gb=round(psutil.swap_memory().used / 1e9, 2), **{key: round((value - swap_before[key]) / 1e9, 2) for key, value in swapped().items()}, memory_free_percent=round(100 - psutil.virtual_memory().percent))
             with log.open('a') as f:
                 f.write(json.dumps(row) + '\n')
+            if number('TIDY', 0):  # Learned from and logged: the recordings go, but one try of two starts and what the planners got (262ce8a1, Jan 1 21:33Z). attempts.jsonl stays.
+                keep = {groups[g][0].name for g in range(min(2, len(groups)))} | {name for _, handed in row.get('to_the_planners', []) for name in handed}
+                for part in ('motion', 'decisions', 'states'):
+                    for file in (out / 'attempts' / part).glob(f'u{update}-*'):
+                        if file.name.split('.')[0] not in keep:
+                            file.unlink()
             say(json.dumps(row))
     finally:
         client.empty()

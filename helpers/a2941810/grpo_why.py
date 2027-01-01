@@ -28,7 +28,7 @@ def ask(name):
     from wrist_side import pose
     device, small = os.environ.get('DEVICE', 'mps'), os.environ.get('SMALL') == '1'
     if device == 'mps':
-        torch.mps.set_per_process_memory_fraction(5e9 / torch.mps.recommended_max_memory())
+        torch.mps.set_per_process_memory_fraction(float(os.environ.get('GB_WHY', 9)) * 1e9 / torch.mps.recommended_max_memory())
     loaded = load_entity_checkpoint(ROOT / 'outputs' / name, device)
     model, s = loaded[0].float().eval(), loaded[2]
     model.model.box_to_base = .78  # As in rl_sft.py.

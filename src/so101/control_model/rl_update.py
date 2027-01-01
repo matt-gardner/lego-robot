@@ -256,27 +256,53 @@ class Learner:
         moved = torch.cat([(now - then)[:, :len(self.last_rows) - i * self.batch].flatten() for i, (now, then) in enumerate(zip(self.now_probs(noise_scale), before, strict=True))])
         return dict(change_mean=round(float(moved.abs().mean()), 6), ratio_outside_clip=round(float(((moved.exp() - 1).abs() > self.clip).float().mean()), 6))
 
-    def several(self, groups, noise_scale, passes=3, parts=4, enough=.15, too_far=.2):
+    def _each_apart(self, rows, noise_scale):
+        """Per row the largest and the mean change from the probability it was drawn with, and the share outside the clip."""
+        found = []
+        with torch.no_grad():
+            for i, (velocity, path, steps, _) in enumerate(self._batches(rows, noise_scale)):
+                if self.stored is None:
+                    raise ValueError('several steps need the probabilities the tries were drawn with')
+                moved = (current_log_probs(velocity, path, steps) - self.stored)[:, :len(rows) - i * self.batch]
+                found.append(torch.stack([moved.abs().amax(0), moved.abs().mean(0), ((moved.exp() - 1).abs() > self.clip).float().mean(0)], 1).cpu())
+        return torch.cat(found).numpy()
+
+    def several(self, groups, noise_scale, passes=3, parts=4, enough=.15, too_far=.2, least=None, most_apart=None):
         """Several steps on the same tries. The old probability is always the one a decision was drawn with, so the clip holds for all steps together.
 
         Every try counts the same, however long it is: its value is shared among its decisions. After each pass the
         share of probabilities outside the clip is measured on all rows: from ``enough`` on it ends, and a pass that
         ends above ``too_far`` is taken back. If that was the first, it is repeated at half the rate, up to three times,
         or the tries would have been played for nothing. Each step has the SFT loss in it, as in ``update``.
+        ``least``: no further pass once the mean change has reached this. ``most_apart``: a decision whose stored probability is further
+        than this from what the weights that played give it now is left out (one batch of cycle 3 of grpo-1 was); ``left_out`` keeps them.
         """
         values, mixed = advantages([[episode.success for episode in group] for group in groups])
         chosen = [(episode, float(value)) for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value and len(episode.decisions)]
         report = dict(groups=len(groups), mixed=mixed, tries=len(chosen), applied=False, passes=[], learning_rate=self.optimizer.param_groups[0]['lr'])
         if not chosen:
             return dict(report, decisions=0, why='no try has a value')
-        usual, rows = float(np.mean([len(episode.decisions) for episode, _ in chosen])), []
+        usual, rows, names = float(np.mean([len(episode.decisions) for episode, _ in chosen])), [], []
         for episode, value in chosen:
             here, most = episode.decisions, min(len(episode.decisions), self.most_decisions or len(episode.decisions))
-            rows += [(here[i], value * usual / most) for i in sorted(self.rng.choice(len(here), most, replace=False))]
+            own = sorted(self.rng.choice(len(here), most, replace=False))
+            rows += [(here[i], value * usual / most) for i in own]
+            names += [(episode.name, int(i)) for i in own]
+        self.phase('compare')
+        self.left_out = []
+        if most_apart is None:
+            before = self._apart_from_stored(rows, noise_scale)
+        else:
+            apart = self._each_apart(rows, noise_scale)
+            good = apart[:, 0] <= most_apart  # Not a number: left out too.
+            self.left_out = [dict(rows[i][0], attempt=names[i][0], decision=names[i][1], apart=float(apart[i, 0])) for i in np.flatnonzero(~good)]
+            report.update(left_out=[[*names[i], round(float(apart[i, 0]), 3)] for i in np.flatnonzero(~good)])
+            if (~good).mean() > self.most_stale:
+                return dict(report, decisions=len(rows), why=f'not applied: {(~good).mean():.0%} of the decisions do not fit the probabilities they were drawn with')
+            rows = [row for row, fits in zip(rows, good, strict=True) if fits]
+            before = float(apart[good, 1].mean()), float(apart[good, 2].mean())
         report.update(decisions=len(rows))
         self.last_rows = rows
-        self.phase('compare')
-        before = self._apart_from_stored(rows, noise_scale)
         report.update(stored_apart_mean=before[0], stored_outside_clip=before[1])
         if before[1] > self.most_stale:
             return dict(report, why=f'not applied: {before[1]:.0%} of the probabilities the tries were drawn with are outside the clip')
@@ -333,7 +359,7 @@ class Learner:
                 continue
             done += 1
             report.update(applied=True, change_mean=change, ratio_outside_clip=outside, steps=done * parts, sft_weight=weight)
-            if outside >= enough or done == passes:
+            if outside >= enough or done == passes or least is not None and change >= least:
                 break
         return report
 

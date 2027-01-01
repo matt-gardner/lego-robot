@@ -1,0 +1,5 @@
+# GRPO without an end (Matt, Jan 1 21:31Z "Why not be running rl now?"; 262ce8a1 21:33Z). On top of grpo-options.sh; read anew at every start of the trainer.
+export STARTS="$W/rl-starts-grpo2.json" STARTS_EACH=10 AHEAD=3
+export PASSES=2 LEAST_CHANGE=.03 ROOM=.03  # A batch is used once; a second time only if the first pass moved it by less than .03. The rate doubles only while under 3% are outside the clip, and halves by itself over 20%.
+export MOST_APART=.05  # Decisions that do not fit their stored probability stay out (cycle 3 of grpo-1).
+export PANEL_EVERY=10 KEEP=10 MEAN_STEPS=10 HOLD_AT_ONCE=1 TIDY=1
