@@ -34,10 +34,8 @@ def lines(out):
 def play_all(out, server, *more_servers):
     import psutil
     import torch
-    from train_rl import SMALL, fixed_starts
     from so101.control_model.modeling_entity_smolvla import load_entity_checkpoint
     from so101.rollout_policy import Episode, Known, Renders, play
-    from so101.sft_view import SftView, current
     from so101.trajectory_data import load_trajectory
 
     out.mkdir(parents=True, exist_ok=True)
@@ -50,15 +48,7 @@ def play_all(out, server, *more_servers):
             listed_as = {row['name']: dict(row, for_score=False) for row in listed}
         wanted, paths = {(row['name'], row.get('number', 0), row['seed']): None for row in listed}, {row['name']: row['trajectory'] for row in listed}
     else:
-        wanted = old(0)
-        view = SftView(data / 'sft/revisions' / current(data / 'sft'))
-        held = {view.report['segments'][key]['trajectory'] for key in view.report['validation_segments']}
-        names = sorted(row['trajectory'] for row in view.report['recordings'].values() if row['trajectory'] in held and row['command'] == 'grasp')
-        found = [t for t in (load_trajectory(data / 'trajectories' / name) for name in names) if len(t.parts) < SMALL and (t.doc.get('engine') or {}).get('settings')]
-        rows = fixed_starts(found, ('grasp',))
-        missing = {start for start, _, _ in wanted} - set(rows)
-        if missing:
-            raise SystemExit(f'{len(missing)} of the old starts are not made any more: {sorted(missing)[:3]}')
+        raise SystemExit('STARTS, the list of starts, is missing')
 
     folder = r.ROOT / 'outputs' / os.environ['WEIGHTS']
     if 'FAILED' in os.environ:  # A diagnosis: late starts that failed in that set, the kinds of start in turn; REPEAT gives them other noise.

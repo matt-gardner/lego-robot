@@ -304,7 +304,10 @@ def main(out, server, listed):
         if row['name'] not in asked:
             client.add(row['name'], row['trajectory'], row['late'], row.get('limit_s'))
             asked[row['name']] = 'asked'
-    tasks = Tasks(lambda row: load_trajectory(recordings / 'trajectories' / row['trajectory']), ask, state and state.get('tasks') or os.environ.get('TASKS_FROM') and torch.load(os.environ['TASKS_FROM'], map_location='cpu', weights_only=False)['tasks'] or dict(used={name: n for name, n in (state or {}).get('used', {}).items()}), ahead=number('AHEAD', 4) * number('STARTS_EACH', 16))
+    levels = os.environ.get('LEVELS') == '1'  # The starting point follows success (rl_levels.py).
+    if levels:
+        from rl_levels import Levels
+    tasks = (Levels if levels else Tasks)(lambda row: load_trajectory(recordings / 'trajectories' / row['trajectory']), ask, state and state.get('tasks') or os.environ.get('TASKS_FROM') and torch.load(os.environ['TASKS_FROM'], map_location='cpu', weights_only=False)['tasks'] or dict(used={name: n for name, n in (state or {}).get('used', {}).items()}), ahead=number('AHEAD', 4) * number('STARTS_EACH', 16))
 
     def take_in():
         """New lines of the list, answers of the server, and what is to be prepared next; so the list may grow while this runs."""
@@ -527,9 +530,13 @@ def main(out, server, listed):
                 row['lost'] = Counter((e.outcome or {}).get('error', 'no outcome')[:80] for group in groups for e in group if e.success is None and not str((e.outcome or {}).get('error', '')).startswith('withdrawn'))
                 row.update(states_kept=len(kept_states), states_gb=round(room / 1e9, 1), engine=info.get('engine'))
                 hits = [(sum(bool(e.success) for e in group), sum(e.success is not None for e in group)) for group in groups]
-                before = [None if tasks.at[name] == 4 else rows[name]['before_s'] for name in chosen]
+                before = [None if (tasks.from_rest(name) if levels else tasks.at[name] == 4) else rows[name]['before_s'] for name in chosen]
                 row['start_s'] = dict(median=round(float(np.median([99. if b is None else b for b in before])), 2), from_rest=round(float(np.mean([b is None for b in before])), 3), each=[[name, 'rest' if b is None else round(b, 2), *h] for name, b, h in zip(chosen, before, hits)])
-                row['tasks'] = dict(new=fresh, seen_before=len(chosen) - fresh, moved=tasks.record(chosen, hits), distance={group: LADDER[at] for group, at in sorted(tasks.level.items())})
+                row['tasks'] = dict(new=fresh, seen_before=len(chosen) - fresh, moved=tasks.record(chosen, hits), distance=None if levels else {group: LADDER[at] for group, at in sorted(tasks.level.items())})
+                if levels:  # Each kind's starting point from the next starts on, and its tries there: won, of.
+                    row['tasks'].update(level=tasks.words())
+                    if row['tasks']['moved']:
+                        say('STARTING POINT MOVED, update', update, row['tasks']['moved'])
                 by = defaultdict(lambda: [0, 0])
                 for name, group in zip(chosen, groups):
                     for key in (rows[name]['command'], 'all'):

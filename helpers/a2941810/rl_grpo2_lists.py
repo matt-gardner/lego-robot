@@ -1,5 +1,5 @@
 """The starts of grpo-2 (262ce8a1, Jan 1 21:36Z): all training starts there are, so that no update repeats one while new ones last. Made anew at every start of the trainer (grpo2-options.sh).
-Ten an update: eight places from rest, one place before the grip, one grasp (see below; until update 19: five from rest, five from a kept state).
+Ten an update: eight places and two grasps (see below; until update 19: five from rest, five from a kept state), each to begin where its kind's level says (rl_levels.py).
 Two of the ten are starts that came back mixed before (1-7 of 8), those nearest to 4 of 8 first, each at most once in 15 updates; they get a name of their own (again-UPDATE-...), since the trainer plays what was played least first.
 Training piles only, by the rules of rl_grpo_lists.py; no pile of the 40 fixed tasks; no pile twice in one update.
 usage: rl_grpo2_lists.py LIST.json NEXT-UPDATE [count]      count: only says what there is"""
@@ -7,6 +7,7 @@ from collections import Counter, defaultdict
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -16,7 +17,17 @@ from play_groups import group_of
 from rl_grpo_lists import P, W, ask_only, barred, pile_of
 
 RUNS, AHEAD, REST = [Path(os.environ['LEGO_ROOT']) / 'outputs' / n / 'log.jsonl' for n in ('grpo-2', 'grpo-1')], 45, 15
-bare = lambda name: name.split('-of-', 1)[1] if name.startswith('again-') else name  # Only signs the play server takes in a file name: '~' ended the run after update 12.
+def bare(name):
+    """The task's own name: without again-UPDATE-of- and without the starting point (rl_levels.py). Only signs the play server takes in a file name: '~' ended the run after update 12."""
+    return re.sub(r'_\d-\ds$', '', name.split('-of-', 1)[1] if name.startswith('again-') else name)
+
+
+def own(row, known={}):
+    """Whether the recording does this very task, so that it can begin on the way to the grip. Others lend only their scene: 'retold'."""
+    if row['name'] not in known:
+        doc = json.loads((P / 'other-commands/rl-starts-1/data/trajectories' / row['trajectory'] / 'trajectory.json').read_text())
+        known[row['name']] = doc['command']['phrase'] == row['command'] and doc['command']['target_index'] == row['target'] and 'start only' not in json.dumps(doc.get('correction', {}))
+    return known[row['name']]
 
 
 def pools():
@@ -52,7 +63,7 @@ def main():
     every = {name: row for own in of.values() for name, row in own.items()}
     fresh = {key: [n for n in own if n not in won] for key, own in of.items()}
     print('distinct starts', len(every), {k: len(v) for k, v in sorted(of.items())}, '| never played by GRPO', {k: len(v) for k, v in sorted(fresh.items())})
-    a = {'rest place': 2, 'rest piece': 2, 'rest far': 2, 'rest grasp': .5, 'kept grasp': .5, 'kept close': 1}  # New ones an update.
+    a = {'rest place': 2, 'rest piece': 2, 'rest far': 2, 'rest grasp': 2}  # New ones an update.
     print('updates until a kind has no new one left (two of ten are repeats on purpose):', {k: round(len(fresh[k]) / v) for k, v in a.items()})
     if sys.argv[3:] == ['count']:
         return
@@ -67,13 +78,12 @@ def main():
 
         def take(pool, name_of=lambda n: n):
             for name in pool:
-                if pile_of(every[name]) not in used:
+                if pile_of(every[name]) not in used and own(every[name]):
                     pool.remove(name)
                     used.add(pile_of(every[name]))
                     return dict(every[name], name=name_of(name))
 
-        # From 262ce8a1, Jan 1 23:4xZ: starts that always work teach nothing (updates 6-17, mixed of all: place from rest 42 of 54, place before the grip 14 of 17; grasp 9 of 35, piece in the hand 2 of 14).
-        # Eight places from rest, a third each ordinary / piece far / goal far; one place 1.4-3.6 s before the grip; one grasp, from rest and near the grip in turn. None with the piece in the hand.
+        # From 262ce8a1, Jan 1: eight places, a third each ordinary / piece far / goal far, and two grasps. Each row is given as it begins from rest; from where it really begins the trainer decides (rl_levels.py).
         # Two of the eight are repeats of mixed ones, of the kind whose turn it is.
         turn = ('rest piece', 'rest far', 'rest place')
         kinds, chosen = [turn[(8 * k + i) % 3] for i in range(8)], []
@@ -83,8 +93,8 @@ def main():
             if again:
                 back[True].remove(bare(again['name']))
             chosen.append(again or take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}'))
-        for kind in ('kept close', ('rest grasp', 'kept grasp')[update % 2]):
-            chosen.insert(3 if kind == 'kept close' else 7, take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}'))
+        for at in (3, 7):
+            chosen.insert(at, take(fresh['rest grasp']) or take(oldest['rest grasp'], lambda n: f'again-{update}-of-{n}'))
         rows += chosen
     assert all(rows) and len(rows) == 10 * AHEAD, 'an update without ten starts'
     rows = [told(r, recordings) for r in rows]
