@@ -708,7 +708,7 @@ class Demonstration:
             if q is None:
                 return 'out of reach'
             # The way was free when it was planned, but the hand has steered and turned since. Pushed against the arm it would ride up and pass over the piece.
-            folded = arm.jams(np.r_[q, CLOSED]) or any({one, other} & {0, 1} and {one, other} & {4, 5} for one, other, *_ in self.world.current_self_contacts())
+            folded = not arm.lessons and (arm.jams(np.r_[q, CLOSED]) or any({one, other} & {0, 1} and {one, other} & {4, 5} for one, other, *_ in self.world.current_self_contacts()))
             if folded and (clear or gone > GET_CLEAR):
                 self.blocked.append(turn)
                 return 'blocked by the arm itself'

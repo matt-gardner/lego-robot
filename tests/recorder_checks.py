@@ -333,9 +333,10 @@ def test_a_push_on_open_table_takes_few_strokes_and_ends_at_the_goal(arm, monkey
         assert success and report['goal_error_mm'] < 6 and report['lifts'] == 0 and report['strokes'] <= most, report
 
 
-def test_a_stroke_that_would_press_the_hand_against_the_shoulder_ends_and_another_side_is_taken(arm):
+def test_a_stroke_that_would_press_the_hand_against_the_shoulder_ends_and_another_side_is_taken(arm, monkeypatch):
     from so101 import demo_recorder
 
+    monkeypatch.setattr(arm, 'lessons', False)  # The loops' pushes do without this so far.
     began = np.r_[.87471, -.42265, .93955, 1.02188, 2.06872, planner.CLOSED]  # Free of itself, but not once the hand has steered on: it would climb the shoulder and pass over the brick.
     here, goal = arm.site(began), np.array([.19969, .07344])
     heading = 2 * math.atan2(here[6], here[3])
