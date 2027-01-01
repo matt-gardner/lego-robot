@@ -1,11 +1,12 @@
 #!/bin/bash
-# Puts these files into /tmp/planner and makes the worktrees they run from. Nothing that exists is replaced. usage: setup.sh LOOP_COMMIT MAKERS_COMMIT      TO=/tmp/planner
+# Puts these files into /tmp/planner and makes the two worktrees they run from, both at one commit of main. Nothing that exists is replaced. usage: setup.sh COMMIT      TO=/tmp/planner
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); TO=${TO:-/tmp/planner}; REPO=$(git -C "$HERE" rev-parse --show-toplevel)
-[ $# = 2 ] || { sed -n 2p "$0"; exit 2; }
+[ $# = 1 ] || { sed -n 2p "$0"; exit 2; }
+git -C "$REPO" merge-base --is-ancestor "$1" origin/main || { echo "$1 is not on main"; exit 1; }
 mkdir -p "$TO"
-cp -n "$HERE"/*.sh "$HERE"/*.py "$HERE"/banned-any-size.txt "$TO"/
-worktree() { [ -e "$TO/$1" ] || git -C "$REPO" worktree add -q --detach "$TO/$1" "$2"; }
-worktree loop-live "$1"; worktree loop-run "$1"; worktree sight-live10 "$2"
-[ -e "$TO/rulers.py" ] || cp "$TO/sight-live10/experiments/planner_takeover/rulers.py" "$TO/rulers.py"
-git -C "$REPO" worktree list | grep "$TO/\(loop-live\|loop-run\|sight-live10\) "
+for file in "$HERE"/*.sh "$HERE"/*.py "$HERE"/banned-any-size.txt; do
+  [ -e "$TO/$(basename "$file")" ] || cp "$file" "$TO"/
+  cmp -s "$file" "$TO/$(basename "$file")" || echo "other than here, left as it is: $TO/$(basename "$file")"
+done
+for name in main-live loop-run; do [ -e "$TO/$name" ] || git -C "$REPO" worktree add -q --detach "$TO/$name" "$1"; echo "$name $(git -C "$TO/$name" log --oneline -1)"; done

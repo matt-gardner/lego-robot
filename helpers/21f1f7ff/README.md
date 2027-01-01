@@ -2,14 +2,13 @@
 
 Shell and Python glue around `experiments/planner_takeover`. The scripts use fixed paths:
 
-- `/tmp/planner`: these files, and two worktrees of this repository.
-  - `loop-live`: `loop_worker.py`, `lower_ways.py` (branch `helper/rc6-loop`).
-  - `sight-live10`: `stand_mass.py`, `elsewhere.py` of the makers (branch `helper/sight-sets`).
+- `/tmp/planner`: these files, and two worktrees of this repository, both from `main`.
+  - `main-live`: the worker and the makers run from it. It is not changed while they run.
   - `loop-run` is the worktree for editing; pictures, `give.sh` and the replacing scripts run from it.
 - `/mnt/data/lego-planner-takeover` (E): data, recordings, the loop's folders. The physics engine is unpacked from there by `demo_recorder.py`, by its checksum.
 - `/home/claude/venv-planner`: Python 3.12 with the packages in `requirements.txt`.
 
-`setup.sh LOOP_COMMIT MAKERS_COMMIT` copies the files and makes the three worktrees. It never replaces a file or worktree that is there already.
+`setup.sh COMMIT` (of main) copies the files and makes both worktrees. It never replaces a file or worktree that is there already. Handover of 1 January 2027: `docs/HANDOVER_GRASP_LESSONS.md`. Alone, without any of this, runs `answer_rl.py`: answers to RL starts on which all tries failed.
 
 ## What runs for hours
 
@@ -33,4 +32,4 @@ The worker stops the makers while plays wait (`loop_worker.py`, `Others`). Mass 
 - `round.py r00NN`, `watch.sh r00NN ...`, `far_count.py`, `faraway.py`: figures. `wd.py`: withdraws lessons on test piles of Matt's plays. `close.sh`: closes a set for good.
 - `banned-any-size.txt`: piles that are never taught, 734 since 1 January 2027, 16:22Z. `banned.py` makes it anew, with the test piles of Matt's plays, of the distance sets and of the far test, and keeps all that is in the list beside it. (It also lists ask-only piles from pile_5001 on, which the code refuses anyway.) The worker reads it when it starts, each maker at the start of each of its passes, `give.sh` each time.
 
-Until both branches are merged, `loop-live` has no `rulers.py`; `setup.sh` therefore copies it from the makers' commit to `/tmp/planner`.
+The mass makers of the last run were `makers22b.sh`; `makers22.sh` is the one before.
