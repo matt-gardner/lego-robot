@@ -45,3 +45,4 @@ export LESSON_CACHE=10e9 LESSON_PIECES=4 RENDERER_BYTES=4.5e9  # Jan 1 00:56Z: a
 export UNTAUGHT="$UNTAUGHT:$W/untaught-test-piles.txt"  # Dec 31 21:3xZ: pile_0305 is Matt's test pile now; its ordinary recordings teach no action (its corrections are not drawn at all, draws.py).
 export FRESH_RETRY=2,2  # Coordinator, Jan 1 08:20Z: windows a step just after an empty closing: too high, at the right height but beside or turned (loop_fresh.py, retry_kinds.py).
 export LOOP_TASKS=place=15,far=15,piece=15  # Coordinator, Jan 1 08:30Z: a third ordinary, a third with the PIECE at 28-36 cm, a third with only the GOAL far; what is missing is filled with ordinary ones.
+export SAVE_EVERY=7200  # Jan 1 08:30Z: the hourly save with its two panels took 4.5 minutes of every hour without lessons; its weights are deleted anyway. state.pt stays at every 40 steps.
