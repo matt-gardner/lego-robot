@@ -408,7 +408,7 @@ def far_places(args, arm, name, rows):
         for target in [i for i in usable if i not in taken][:4]:
             if done == args.pieces:
                 break
-            goals = continuation.places_free(scene, target, 'place', rng, 1, radii=FAR if far_goal else planner.REACH)
+            goals = continuation.places_free(scene, target, 'place', rng, 1, away=FAR if far_goal else planner.REACH)
             if not goals:
                 continue
             trial = FromRest(arm, scene, target, goals[0])
@@ -438,7 +438,7 @@ def listed_places(args, arm, name, rows):
         near = piece_mm <= planner.REACH[1] * 1e3 + 3  # One end of the move is far out: the goal of a near piece.
         lean = line['grasps'][0][2] if isinstance(line['grasps'][0], list) else line['grasps'][0]['pitch']
         far = (FAR[0], line.get('goes_to_m') or (.33 if lean <= -.24 else .29))  # An upright hand puts nothing down beyond 29 cm (fa28182d): how far the grasp that lifted the piece gets.
-        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=far if near else planner.REACH):  # A second goal where the first is not solved.
+        for goal in continuation.places_free(scene, target, 'place', rng, 2, away=far if near else planner.REACH):  # A second goal where the first is not solved.
             trial = FromRest(arm, scene, target, goal)
             tick = len(trial.demo.recorder.requested)
             row = answer(args, slot, Moment(trial), target, goal, 0, state_of(f'{name}-list{args.seed}-{n}-p{target}', tick, f'{name}/none', target, goal, 'far out: from rest', from_rest=True), whole, 'on the way')
