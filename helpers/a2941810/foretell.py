@@ -10,7 +10,7 @@ MEASURED on plays of the two standard tests (piles never taught), at 0, 10 and 3
   follows   how far other actions move the answer / how far the piece shifts in view, where the camera goes over 3 cm and the piece stays
 FIXED BEFOREHAND, F against its own look 0, ranges over plays:
   BETTER   push +.15 or more AND in hand -20 points or more, both 95% ranges clear of 0, AND follows +.15 or more
-  HARM     against D at the same look: untaught RIGHT 5 points lower, or a limit of the panel broken that D keeps, or its own plans close 5 points more often over 10 mm too high or over 10 mm beside
+  HARM     (arm D dropped by 262ce8a1 at 11:36Z, before any result: the measure is now F's own look 0 and the control S) against S at the same look: untaught RIGHT 5 points lower, or a limit of the panel broken that D keeps, or its own plans close 5 points more often over 10 mm too high or over 10 mm beside
   CONSEQUENCES, NOT AVERAGES   F better than S in push and follows
 usage: foretell.py prepare | score WEIGHTS TITLE (weights below outputs) | show NAME=FOLDER ..."""
 from collections import Counter
