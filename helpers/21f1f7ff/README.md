@@ -27,7 +27,7 @@ The worker stops the makers while plays wait (`loop_worker.py`, `Others`). Mass 
 
 ## The other files
 
-- `stand-mass.sh`: starts one run of `stand_mass.py`; `tasks_used.py`: pieces ordered by the loop's tasks, left alone by the makers; `peeled_share.py`: limit for piles with pieces laid aside.
+- `stand-mass.sh`: starts one run of `stand_mass.py`; `tasks_used.py`: pieces ordered by the loop's tasks, left alone by the makers; `peeled_share.py`, `peeled_singles.py` (used by `makers22b.sh`, the mass makers since 16:30Z of 1 January): limits for piles with pieces laid aside.
 - `sight_list.py`, `sight_audit.py`, `sight_rulers.py`, `along.py`, `sight_pack.py`, `give_sets.py`: the steps of `sets.sh` and `give.sh`. `axes.sh` is only the template of the environment for `sets.sh`.
 - `lower15.sh`, `replace-low.sh`, `replace-places.sh` with `replace_low.py`, `replace_places.py`: exchange taught long ways for lower ones.
 - `round.py r00NN`, `watch.sh r00NN ...`, `far_count.py`, `faraway.py`: figures. `wd.py`: withdraws lessons on test piles of Matt's plays. `close.sh`: closes a set for good.
