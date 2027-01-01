@@ -61,6 +61,7 @@ from so101.trajectory_data import load_trajectory
 
 DATA = loop_answers.DATA
 TASKS_S = 30.
+ALL_FAILED = 2  # Answers a task may get beyond MOST_A_TASK where all tries of an RL start failed (coordinator, 1 January).
 OLD_S, MOST, MOST_A_TASK, LOST_S, LEAVES = 45 * 60, 2, 4, 1200, 1  # Seconds; answers a play; answers a task; seconds after which a job counts as lost; processes that mass leaves free while the loop plays.
 MASS = dict(pieces=60, each=1, fewest=40, right=.25, tries=2, used=[], until=None, like=[])  # One hand a piece, as many different pieces as can be grasped.
 NEW_FROM, LIVE = 5001, Path('/mnt/dockyard/lego-robot-data/data/piles')  # Piles from this number on were built for the loop and come first.
@@ -213,6 +214,8 @@ def answer_out(args, arm, folder, line, recording, motion, taken, k):
                  policy=dict(set=folder.parent.name, attempt=attempt, decision=int(k), of=len(taken['time_s']), success=False, start=line.get('kind'), furthest=line['outcome'].get('furthest')),
                  side=dict(id=label, place=WRONG, way='out', off=row['off'], source=line['trajectory'], piece=int(target), own=None, wrong=sorted(touched - {target}), rose_mm=row['rose_mm']), flow='arrived', near_switch=False,
                  hemmed=dict(limits=going.level, firm=False, shift_mm=last['shift_mm'], held=None), right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(float(np.degrees(way)), 1)] for site, quat, way in fits])
+    if taken.get('no_plans'):
+        extra['policy_plan_rad'] = None
     saved = keep_correction(types.SimpleNamespace(data=DATA / 'data', corrections=args.work / 'made'), dict(name=label, recording=line['trajectory'], late=line['late'], weights=line['weights'], motion=str(folder / 'motion' / f'{attempt}.npz')), recording,
                             dict(decision=int(k), tick=tick, tries=tries, kind=last['kind']), going, np.clip(taken['plan_rad'][k].astype(float), limits[:, 0], limits[:, 1]), line['outcome']['late_start']['tick'], None if place else target, extra)
     return dict(row, result='works', kind=last['kind'], saved=saved)
@@ -474,6 +477,11 @@ def seconds_of(stamp):
     return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def from_rl(attempt):
+    """Whether this play is one of the RL trial's, of which only starts that failed in all tries come here."""
+    return bool(re.match(r'u\d+-', attempt or ''))
+
+
 class Desk:
     """Hands finished answers over and keeps the counts."""
 
@@ -519,7 +527,8 @@ class Desk:
         why = ', '.join(audit['named'])
         if not why and doc['pile_id'] in matt_plays.test_piles():
             why = "test pile of Matt's plays"
-        if not why and self.tasks[task] >= MOST_A_TASK:
+        most = MOST_A_TASK + (ALL_FAILED if from_rl(attempt) else 0)
+        if not why and self.tasks[task] >= most:
             why = 'enough for this task'
         if not why and source == 'mass' and (doc['pile_id'], doc['command']['target_index']) in self.unplayed():
             why = 'a task that is not played yet'
@@ -538,6 +547,8 @@ class Desk:
         line = dict(trajectory=name, command=doc['command']['phrase'], kind=kind, source=source, from_attempt=attempt, made_at=time.time(), task=task, target=doc['command']['target_index'], recording_id=doc['recording_id'], recording_sha256=doc['recording_sha256'], frames=audit['frames'], turn_deg=audit['turn_deg'], side_mm=audit['side_mm'], played_at=played, **row.get('more', {}))
         if entry.get('peeled'):  # From a pile from which pieces were laid aside; training counts these apart.
             line['peeled'] = True
+        if from_rl(attempt):
+            line.update(from_rl=True, beyond_the_usual=self.tasks[task] >= MOST_A_TASK)
         with (self.loop / 'answered.jsonl').open('a') as file:
             file.write(json.dumps(line) + '\n')
         self.tasks[task] += 1
