@@ -262,7 +262,6 @@ class Arm:
     """Kinematics and collision volumes of the robot file; holds no pile."""
     touch, slope, shover = TOUCH, MAX_SIDE_SLOPE, None  # Set ``shover`` to a ``shoving`` arm where continuations may shove neighbours aside.
     pitches, twists, width = None, None, None  # Of a shover: leans, radians between the jaws' closing way and a piece's sides, both in the order in which they are tried, and widest grasp. None: as usual, ``PITCHES``, ``grasp_continuation.TWISTS`` and ``MAX_GRASP_WIDTH``.
-    raised = ()  # Of a shover: instead of every grasp, the same with the hand leaning by so many radians less and so many metres across the jaws' way, one after the other.
     other_grasps = None  # Set to a function like ``all_grasps.exposed_first`` where continuations shall choose from its grasps instead of the usual ones.
     avoid = ()  # Grasps, as ``(site, wxyz)`` rows, that failed before.
     slanted = False  # Whether continuations may put a piece down with a slanted hand where an upright one does not get to.
@@ -418,7 +417,7 @@ class Arm:
     def shoving(self, by, **limits):
         """This arm with fingers that may press ``by`` metres into loose neighbours instead of ``TOUCH``: they shove them aside. They may also hold a piece less squarely.
 
-        ``limits``: other ``pitches``, ``twists``, ``width`` or ``raised``.
+        ``limits``: other ``pitches``, ``twists`` or ``width``.
         """
         other = copy.copy(self)
         other.slope = BOLD_SIDE_SLOPE

@@ -144,20 +144,6 @@ def facing(arm, centre, seed):
     return seed
 
 
-def raised_hands(arm, seed, options, raised):
-    """``options`` with the hand raised as ``Arm.raised`` says, the first way for all of them first.
-
-    A plate that lies on others is taken by its thickness with a hand nearly flat on the pile. Parallel to the plate its lower finger does not get under it;
-    tipped up a little, and a little higher, it does. ``grasp_sites`` offers only hands whose pads meet the sides squarely.
-    """
-    for less, aside in raised:
-        for cost, site, _, _, heading, pitch in options:
-            pitch = pitch - math.copysign(less, pitch)
-            lean = arm.lean(seed, pitch)
-            turn = lean @ rotation([math.cos(heading / 2), 0., 0., math.sin(heading / 2)])
-            yield cost, site + turn[:, 0] * aside, turn, lean, heading, pitch
-
-
 def nearest_grasps(arm, scene, target, toward, seed, finer=True):
     """Every place and attitude for a grasp as ``(cost, site, turn, lean, heading, pitch)``, nearest to ``toward`` first, then, for lessons, the ``finer_grasps`` unless told not to. Not yet tested."""
     cloud, piece, seed = scene.clouds[target], rotation(scene.poses[target][3:]), np.asarray(seed, float)
@@ -183,7 +169,6 @@ def nearest_grasps(arm, scene, target, toward, seed, finer=True):
                 cost = np.linalg.norm(site - toward[:3]) + turned + WIDE_COSTS * (width > planner.EASY_GRASP_WIDTH)
                 found.append((float(cost), site, turn, lean, heading, pitch))
     found = sorted(found, key=lambda row: row[0])
-    found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
     return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
@@ -237,7 +222,6 @@ def recorded_grasps(arm, scene, target, toward, finer=True):
                 site = lean @ local
                 found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     found = [option for _, option in sorted(found, key=lambda row: row[0])]
-    found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
     return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
