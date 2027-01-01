@@ -16,7 +16,7 @@ from play_groups import group_of
 from rl_grpo_lists import P, W, ask_only, barred, pile_of
 
 RUNS, AHEAD, REST = [Path(os.environ['LEGO_ROOT']) / 'outputs' / n / 'log.jsonl' for n in ('grpo-2', 'grpo-1')], 45, 15
-bare = lambda name: name.split('~', 1)[1] if name.startswith('again-') else name
+bare = lambda name: name.split('-of-', 1)[1] if name.startswith('again-') else name  # Only signs the play server takes in a file name: '~' ended the run after update 12.
 
 
 def pools():
@@ -76,16 +76,18 @@ def main():
         rest, kept = [turn[(5 * k + i) % 6] for i in range(5)], ['kept grasp', 'kept close', 'kept carry', 'kept grasp', ('kept close', 'kept carry')[k % 2]]
         for half, kinds in ((True, rest), (False, kept)):
             pool = [n for n in back[half] if update - last.get(n, -99) >= REST]
-            again = take(pool, lambda n: f'again-{update}~{n}')
+            again = take(pool, lambda n: f'again-{update}-of-{n}')
             if again:
                 back[half].remove(bare(again['name']))
                 rows.append(again)
                 kinds.pop(k % 5)
-            rows += [take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}~{n}') for kind in kinds]
+            rows += [take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}') for kind in kinds]
     rows = [r for r in rows if r]
     order = [i for low in range(0, len(rows), 10) for pair in zip(range(low, low + 5), range(low + 5, low + 10)) for i in pair if i < len(rows)]
     rows = [told(rows[i], recordings) for i in order]
     assert len({r['name'] for r in rows}) == len(rows) and not {pile_of(r) for r in rows} & barred()
+    from so101.episode_client import _name
+    assert all(_name(r['name']) for r in rows), 'a name the server refuses'
     Path(sys.argv[1] + '.part').write_text(json.dumps(rows))
     Path(sys.argv[1] + '.part').replace(sys.argv[1])
     print(len(rows), 'starts for updates', next_update, 'to', next_update + AHEAD - 1, '|', sum(r['name'].startswith('again-') for r in rows), 'again |', dict(Counter(('rest ' + group_of(r) if r['kind'] == 'whole' else 'kept ' + r['command']) for r in rows)))
