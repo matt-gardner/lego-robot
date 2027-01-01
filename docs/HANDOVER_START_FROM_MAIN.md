@@ -1,6 +1,6 @@
 # Handover: lesson runs start from main
 
-State of 1 January 2027, 19:15 UTC. Beside `HANDOVER_LOOP_CORRECTIONS.md` (05e6eddd, so far on `helper/tools-05e6eddd`), whose sentence "do not start the worker from main" no longer holds.
+State of 1 January 2027, 19:15 UTC. Beside `HANDOVER_LOOP_CORRECTIONS.md` (05e6eddd).
 
 Since 400a0719 main holds the planner of both loops and the helpers' tools (`helpers/21f1f7ff`, `helpers/05e6eddd`). **Every new lesson run starts from main at 400a0719 or later, not from a helper's branch.** Several tools name fixed checkouts (`checkouts.list`, `setup.sh`, `set_up_tools.sh`, `CODE=` in the shell scripts): point them to main first. A batch that is under way is finished with the code it began with.
 
