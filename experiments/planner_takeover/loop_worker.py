@@ -475,7 +475,7 @@ class Desk:
             return False
         there.parent.mkdir(exist_ok=True)
         os.rename(saved, there)
-        line = dict(trajectory=name, command=doc['command']['phrase'], kind=kind, source=source, from_attempt=attempt, made_at=time.time(), task=task, target=doc['command']['target_index'], recording_id=doc['recording_id'], recording_sha256=doc['recording_sha256'], frames=audit['frames'], turn_deg=audit['turn_deg'], side_mm=audit['side_mm'], played_at=played)
+        line = dict(trajectory=name, command=doc['command']['phrase'], kind=kind, source=source, from_attempt=attempt, made_at=time.time(), task=task, target=doc['command']['target_index'], recording_id=doc['recording_id'], recording_sha256=doc['recording_sha256'], frames=audit['frames'], turn_deg=audit['turn_deg'], side_mm=audit['side_mm'], played_at=played, **row.get('more', {}))
         if entry.get('peeled'):  # From a pile from which pieces were laid aside; training counts these apart.
             line['peeled'] = True
         with (self.loop / 'answered.jsonl').open('a') as file:
