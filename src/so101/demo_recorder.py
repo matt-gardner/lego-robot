@@ -516,8 +516,7 @@ class Demonstration:
             q = arm.ik(arm.site(self.world.joints())[:3] + [*(away * .004), rise], heading, recorder.request, self.lean)
             if q is not None:
                 recorder.move([np.r_[q, recorder.request[5]]], .6)
-        opening, here = recorder.request[5], arm.site(self.world.joints())[:3]
-        q = next((q for dz in (.05, .04, .03, .02) if (q := arm.ik(here + [0, 0, dz], heading, recorder.request, self.lean)) is not None), None)
+        opening, q = recorder.request[5], arm.up_from(self.world.joints(), heading, recorder.request, self.lean)
         if q is None:
             raise Failed('cannot lift away from the placed piece')
         self.phase('retract').move([np.r_[q, opening]], 1.2)
