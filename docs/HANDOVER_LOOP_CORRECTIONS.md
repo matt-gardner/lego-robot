@@ -61,3 +61,4 @@ The rule in use on the RL server since 1 January (Matt's yes): a lift counts fro
 5. The worker has no answer where a piece is in the way at the goal, or the goal is out of reach with the piece as held.
 6. Waiting for a decision: mid-stroke family (advised against), push pairs, block `attempts-21`, 250 lost/held pairs, held-out recordings planned again for evaluation only.
 7. `O/crowd-2` has no known owner and no reader.
+8. Loose code, kept but used by nothing: `helper/free-strokes-unfinished` (a further push stroke comes down 5 mm clear of other pieces; not tested), `helper/farther-unmerged`, `helper/nowaits-unmerged`.
