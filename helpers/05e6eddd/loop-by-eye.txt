@@ -1,0 +1,8 @@
+traj_5a3619d50bef735053b7 another piece is moved over 80 mm
+traj_a913ce5d1b2540e915b5 another piece is shoved along over 80 mm
+traj_fe859d40ce8c4feb5036 drops the lifted piece from 45 mm and grasps it anew
+traj_da0123306d3d9397be33 another piece travels along with the pushed plate
+traj_35e9ecd53819e7f66820 drops the lifted piece and grasps it anew
+traj_2e5b5e73f80589f5380f drops the lifted piece and grasps it anew
+traj_600be54fbc70ce01e73e sweeps a ring 71 mm off the pile while carrying
+traj_0dda9723e9f9d8ab6f15 goal at the edge of a raised plate, piece not seen at the end
