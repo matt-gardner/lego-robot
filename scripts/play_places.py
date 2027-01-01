@@ -418,6 +418,31 @@ def far_places(args, arm, name, rows):
             done += row['result'] == 'saved'
 
 
+def listed_places(args, arm, name, rows):
+    """Whole places from rest of the far pieces that ``--list`` names for this pile (work/far/far.jsonl): robot and pile stand as the line says, the goal is near."""
+    pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 19, zlib.crc32(name.encode())]), Slot()
+    taken = {int(line.split()[1]) for line in Path(os.environ['TAKEN']).read_text().splitlines() if line.split()[0] == name} if os.environ.get('TAKEN') else set()
+    for n, line in enumerate(line for line in map(json.loads, args.list.read_text().splitlines()) if line['pile'] == name and line['piece'] not in taken):
+        if line['pile_sha256'] != pile.sha256:
+            rows.append(dict(result='another version of the pile', piece=line['piece']))
+            continue
+        target, placement = line['piece'], {key: line[key] for key in ('target_azimuth_rad', 'target_radius_m', 'pile_turn_rad')}
+        scene = planner.place_scene(pile.part_bytes, pile.poses, [], line['aim'], *placement.values())
+        scene = planner.Scene(pile.part_bytes, np.asarray(Demonstration(arm, scene, 'place', line['aim'], dict(goal=np.zeros(2))).world.poses(), float), [])
+        piece_mm = round(float(np.hypot(*scene.centre(target)[:2])) * 1e3)
+        if abs(piece_mm - line['piece_mm']) > 3:
+            rows.append(dict(result='the piece lies elsewhere than the list says', piece=target, piece_mm=piece_mm, listed_mm=line['piece_mm']))
+            continue
+        whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
+        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=planner.REACH):  # A second goal where the first is not solved.
+            trial = FromRest(arm, scene, target, goal)
+            tick = len(trial.demo.recorder.requested)
+            row = answer(args, slot, Moment(trial), target, goal, 0, state_of(f'{name}-list{args.seed}-{n}-p{target}', tick, f'{name}/none', target, goal, 'far out: from rest', from_rest=True), whole, 'on the way')
+            rows.append(dict(row, piece=target, far='piece', goal_mm=round(math.hypot(*goal) * 1e3), piece_mm=piece_mm, pieces=len(scene.clouds), listed=True))
+            if row['result'] == 'saved':
+                break
+
+
 def one_job(job):
     yield_to_plays()
     args, name = job
@@ -431,6 +456,8 @@ def one_job(job):
             play_job(args, arm, name, rows)
         elif args.tests:
             test_places(args, arm, name.split(':')[0], rows)
+        elif args.far and args.list:
+            listed_places(args, arm, name, rows)
         elif args.far:
             far_places(args, arm, name, rows)
         elif args.wrong:
@@ -467,6 +494,7 @@ def main():
     parser.add_argument('--placements', type=int, default=2)
     parser.add_argument('--goals', type=int, default=None)
     parser.add_argument('--processes', type=int, default=4)
+    parser.add_argument('--list', type=Path, help='with --far: only the pieces and robot places of this file, of piles whose sha256 is even')
     parser.add_argument('--patience', type=float, default=3.)
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
@@ -487,6 +515,8 @@ def main():
     else:
         banned, jobs = set(names).union(*(planner_names(path) for path in args.not_piles)), []
         piles = sorted(path.parent.name for path in (args.data / 'piles').glob('pile_*/pile.json'))
+        if args.list:  # The other half of the list is for lessons.
+            piles = sorted({name for name in (json.loads(line)['pile'] for line in args.list.read_text().splitlines()) if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 2 == 0})
         for i in np.random.default_rng(args.seed).permutation(len(piles)):
             name = piles[i]
             if len(jobs) == args.piles:
