@@ -149,17 +149,19 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, 
     return None
 
 
+TURNED = 10., 40.  # Degrees.
 SHORT, SAME_GRASP, LEANS = (.035, .025, .015, .008, 0.), (.003, 8.), []  # Metres a hand stops short of the grasp along the line of sight; metres and degrees within which two grasps are the same one.
 LEANS_OF_PLAYS = Path('/mnt/data/lego-planner-takeover/work/leans-of-short-closings.json')  # Degrees the fingers lean toward the camera in the 34 first closings of rounds 1 to 7 that were short along the line of sight.
 
 
-def line_of_sight(arm, scene, target, obstacles, grasp, rng):
+def line_of_sight(arm, scene, target, obstacles, grasp, rng, turned=0.):
     """``(grasp, lean, hands)``: joints of five hands that see ``grasp`` at the same place of the wrist picture, between the fingers, each short of it by one of ``SHORT``; None for a hand that is not free. Or None.
 
-    The four short ones have the same attitude: turned as at the grasp, leaning as the policy's hands do. The grasp is the one that is nearest from 25 mm, so that the answers of all lead to it."""
+    The four short ones have the same attitude: turned as at the grasp, or in a share ``turned`` of the sets by ``TURNED`` degrees off it, leaning as the policy's hands do. The grasp is the one that is nearest from 25 mm, so that the answers of all lead to it."""
     if not LEANS:
         LEANS.extend(json.loads(LEANS_OF_PLAYS.read_text()))
     lean, hands = math.radians(float(rng.choice(LEANS))), []
+    turn = math.radians(rng.choice([-1., 1.]) * rng.uniform(*TURNED)) if rng.random() < turned else 0.
 
     def hand(grasp, short):
         seed = np.r_[grasp['at'], grasp['opened']]
@@ -167,15 +169,15 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng):
         def leans(q):
             down = attitude(q).T @ [0., 0., -1.]
             return math.atan2(down[1], -down[2])
-        pitch, q = grasp['pitch'], seed
+        pitch, q, heading = grasp['pitch'], seed, grasp['heading'] + turn
         for _ in range(3):  # Its sign and size follow from the arm's own plane.
-            at = arm.ik(grasp['site'], grasp['heading'], seed, pitch)
+            at = arm.ik(grasp['site'], heading, seed, pitch)
             if at is None:
                 return None
             q, off = np.r_[at, grasp['opened']], lean - leans(np.r_[at, 0.])
             if abs(off) < math.radians(1):
                 break
-            more = arm.ik(grasp['site'], grasp['heading'], seed, pitch + .05)
+            more = arm.ik(grasp['site'], heading, seed, pitch + .05)
             if more is None:
                 return None
             slope = (leans(np.r_[more, 0.]) - leans(np.r_[at, 0.])) / .05
@@ -185,7 +187,7 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng):
             if abs(pitch) > .5:
                 return None
         sight = grasp['site'] - arm.site(q, 'wrist_cam')[:3]
-        at = arm.ik(grasp['site'] - short * sight / np.linalg.norm(sight), grasp['heading'], q, pitch)
+        at = arm.ik(grasp['site'] - short * sight / np.linalg.norm(sight), heading, q, pitch)
         return None if at is None else np.r_[at, grasp['opened']]
     for _ in range(3):
         from_there = hand(grasp, SHORT[1])
@@ -201,7 +203,7 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng):
     for short in SHORT:
         q = hand(grasp, short) if short else np.r_[grasp['at'], grasp['opened']]
         hands.append(q if q is not None and side.free(arm, obstacles, q) and not arm.jams(q) else None)
-    return grasp, math.degrees(lean), hands
+    return grasp, dict(lean_deg=round(math.degrees(lean), 1), turned_deg=round(math.degrees(turn), 1)), hands
 
 
 def same_grasp(arm, one, other):
@@ -298,7 +300,7 @@ def one_pile(job):
             room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min()) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
             line = None
             if args.sight:
-                line = line_of_sight(arm, scene, target, obstacles, grasp, rng)
+                line = line_of_sight(arm, scene, target, obstacles, grasp, rng, args.turned)
                 since = spent('grasp', since)
                 if line is None or sum(q is not None for q in line[2]) < args.least_of_a_set or line[2][-1] is None:
                     rows.append(dict(piece=target, result='no line of sight' if line is None else 'too few hands of the line are free'))
@@ -320,7 +322,7 @@ def one_pile(job):
                 if line:
                     short, q = SHORT[number], line[2][number]
                     right, little, shut, coming = not short, bool(short), False, moving and short >= .015
-                    found = None if q is None else (q, dict(short_mm=round(short * 1e3), lean_deg=line[1]))
+                    found = None if q is None else (q, dict(line[1], short_mm=round(short * 1e3)))
                 else:
                     found = drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut, like, little, coming)
                 way = coming_down(arm, obstacles, found[0], rng) if coming and found else None
@@ -394,6 +396,7 @@ def main():
     parser.add_argument('--coming', type=float, default=0., help='share of the near misses whose hand is still coming down, as in the plays')
     parser.add_argument('--like', nargs='*', choices=LIKE, default=[], help='hands as in these failures of Matt\'s plays, half of them with shut jaws, instead of the usual draw')
     parser.add_argument('--sight', action='store_true', help='sets on one line of sight instead: five hands that see the piece at the same place of the picture, 35, 25, 15, 8 and 0 mm short of its grasp; --coming is then the share of sets whose farther hands still come down')
+    parser.add_argument('--turned', type=float, default=0., help='with --sight: share of the sets whose short hands are turned 10 to 40 degrees off the grasp, all alike')
     parser.add_argument('--least-of-a-set', type=int, default=4, help='answers below which a set is given up')
     parser.add_argument('--longest', type=float, nargs=2, help='only pieces whose longest side is between these, in mm')
     parser.add_argument('--farthest', type=float, help='metres from the robot up to which pieces are told, instead of the .26 of recordings; every second pile then lies farther out as a whole')
