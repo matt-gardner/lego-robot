@@ -155,7 +155,7 @@ SAME_GRASP, LEANS = (.003, 8.), []  # Metres and degrees within which two grasps
 LEANS_OF_PLAYS = Path('/mnt/data/lego-planner-takeover/work/leans-of-short-closings.json')  # Degrees the fingers lean toward the camera in the 34 first closings of rounds 1 to 7 that were short along the line of sight.
 
 
-GRASPS, LEANS_TRIED = 4, 12  # Grasps of a piece at which a hand can stand, and leans of the policy's hands, that are looked at for a set.
+GRASPS, LEANS_TRIED = 4, 3  # Grasps of a piece at which a hand can stand, and leans of the policy's hands, that are looked at for a set. With more leans tried, those for which there is room would prevail over those the policy has.
 
 
 def stands(arm, obstacles, q):
