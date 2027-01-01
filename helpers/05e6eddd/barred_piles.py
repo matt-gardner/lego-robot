@@ -11,6 +11,7 @@ ALWAYS = {'pile_0305'}  # Matt's test pile from 31 December, 20:06Z, whether or 
 
 def never():
     found = set(ALWAYS) | set(json.loads((O / 'dagger-7/barred-piles.json').read_text())['barred'])
+    found |= set(json.loads((B / 'work/held-sets.json').read_text())['piles'])  # Held back by the trainer to measure the distance learning (a2941810): a lesson there is never drawn.
     for path in LISTS:  # A list that is missing stops everything: to go on without it could teach a pile that only measures.
         found |= set(re.findall(r'pile_\d+', path.read_text()))
     return found
