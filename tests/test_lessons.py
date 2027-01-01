@@ -47,3 +47,16 @@ def test_only_lessons_turn_to_the_shorter_twin_and_start_gently():
     assert asked == [1.]
     grasping.gentle(make, np.zeros(6))
     assert len(asked) > 2
+
+
+@pytest.mark.parametrize('near', (True, False))
+def test_a_nearly_equal_twin_is_taken_only_where_that_is_wanted(near):
+    turn = lambda degrees: planner.rotation([np.cos(np.radians(degrees) / 2), 0., 0., np.sin(np.radians(degrees) / 2)])
+    going, site = object.__new__(grasping.Continuation), np.array([.2, 0., .02])
+    going.arm = SimpleNamespace(lessons=True, near_twins=near, avoid=())
+    going.recorder = SimpleNamespace(request=np.zeros(6))
+    going.trial = SimpleNamespace(limits=np.radians([[-180., 180.]] * 6))
+    plan = lambda option, wrist: dict(at=np.r_[np.zeros(4), np.radians(wrist)], pose=np.r_[option[1], grasping.quaternion(option[2])])
+    first, askew = (0., site, turn(0)), (0., site, turn(160))  # Twenty degrees from being the very twin.
+    found = going.shorter_twin(plan(first, 120.), [first, askew], (), lambda option: plan(option, -40.))
+    assert found['twin']['wrist_deg'] == (-40. if near else 120.)

@@ -456,6 +456,7 @@ def one_job(job):
         demo_recorder.engine(wheels=args.data / 'engine')
         arm = planner.Arm(str(args.data / 'robot' / ROBOT))
         arm.slanted = True  # Goals far out are beyond an upright hand.
+        arm.near_twins = arm.faces = False  # As in ``continue_commands.py``.
         if args.play:
             play_job(args, arm, name, rows)
         elif args.tests:
