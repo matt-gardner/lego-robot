@@ -9,7 +9,7 @@ CODE=$(bash commit_code.sh "Code of the GRPO run $NAME" 2>/dev/null | tail -1); 
 cycles() { [ -s "$O/log.jsonl" ] && tail -1 "$O/log.jsonl" | jq .update || echo 0; }
 measure() {  # FOLDER WEIGHTS
   [ -e "$P/$1/attempts/CLOSED" ] && return 0; mkdir -p "$P/$1"; [ -e "$P/$1/STARTS.json" ] || cp "$P/grpo-measure-1/STARTS.json" "$P/$1/STARTS.json"
-  ( unset SEED STARTS NAME AHEAD KEEP EACH WEIGHTS HEAD NOISE LISTED; export RECORDINGS="$P/rl-starts-1/data"; rm -f rollouts_over rollouts_finish; $PY -W ignore add_starts.py "$SERVER" "$P/$1/STARTS.json" training > "add-$1.log" 2>&1
+  ( unset SEED STARTS NAME AHEAD KEEP EACH WEIGHTS HEAD NOISE LISTED KEEP_STATES; export RECORDINGS="$P/rl-starts-1/data"; rm -f rollouts_over rollouts_finish; $PY -W ignore add_starts.py "$SERVER" "$P/$1/STARTS.json" training > "add-$1.log" 2>&1
     SLOTS=32 WORKERS=4 MOST=16 LIMIT=34 bash play_round.sh "$1" "$SERVER" "$2" 40 ) >> "$NAME-measures.log" 2>&1; [ -e "$P/$1/attempts/CLOSED" ] || { say "MEASUREMENT $1 FAILED"; exit 1; }
   $PY grpo_measure.py grpo-measure-1 $([ "$1" = grpo-measure-1 ] || echo "$1"); }
 learn() {  # UNTIL CYCLE
