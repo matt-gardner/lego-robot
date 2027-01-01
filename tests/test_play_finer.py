@@ -51,7 +51,7 @@ def steps_of(table, monkeypatch, works=None):  # noqa: F811
     def goings(command, begin, **_):
         trial = begin()
         arm = trial.demo.arm
-        seen.append(('shove' if arm.shover else 'finer' if arm.other_grasps else 'usual', len(arm.avoid)))
+        seen.append((('anywhere, shoving' if arm.other_grasps else 'shove') if arm.shover else 'finer' if arm.other_grasps else 'usual', len(arm.avoid)))
         yield dict(success=len(seen) - 1 == works, why='failed', grasp=[len(seen), 0, 0, 1, 0, 0, 0]), None
     monkeypatch.setattr(command_continuation, 'goings', goings)
     if not table.running:
@@ -62,10 +62,11 @@ def steps_of(table, monkeypatch, works=None):  # noqa: F811
 
 
 def test_finer_grips_come_between_the_usual_ones_and_shoving_and_cost_it_no_try(table, monkeypatch):  # noqa: F811
-    from so101.play.table import MOST_GRASPS
-    seen = steps_of(table, monkeypatch)
-    assert [kind for kind, _ in seen] == ['usual', 'finer', *['shove'] * (MOST_GRASPS - 1)]
-    assert [failed for _, failed in seen] == [0, 1, *range(1, MOST_GRASPS)]
+    from so101.play.table import ANYWHERE, MOST_GRASPS
+    seen, anywhere, listed = steps_of(table, monkeypatch), len(ANYWHERE), MOST_GRASPS - 1
+    assert [kind for kind, _ in seen] == ['usual', 'finer', 'finer', *['anywhere, shoving'] * (anywhere - 1), *['shove'] * listed, 'finer', *['anywhere, shoving'] * (anywhere - 1)]
+    assert [failed for kind, failed in seen if kind in ('usual', 'shove')] == list(range(MOST_GRASPS))  # What the others failed at does not count for the listed ones,
+    assert [failed for kind, failed in seen if kind not in ('usual', 'shove')] == [1, *range(2, 2 + anywhere), *range(MOST_GRASPS + 1 + anywhere, MOST_GRASPS + 1 + 2 * anywhere)]  # but they know of every failure.
     assert [kind for kind, _ in steps_of(table, monkeypatch, works=0)] == ['usual']
     assert [kind for kind, _ in steps_of(table, monkeypatch, works=1)] == ['usual', 'finer']
 

@@ -53,6 +53,35 @@ def test_hands_are_drawn_round_the_piece_and_the_same_every_time():
         assert np.allclose(turn, lean @ about_z(np.degrees(heading))) and np.isclose(lean[2, 2], np.cos(pitch))
 
 
+def listed(monkeypatch, hands, worth):
+    """What ``any_hand`` chooses from, without a pile."""
+    options = [(0., np.array([x, 0., 0.]), about_z(degrees), np.eye(3), np.radians(degrees), 0.) for x, degrees in hands]
+    monkeypatch.setattr(any_grasps, 'kept', lambda *_: (np.zeros(6), options, np.array(worth)))
+    def first(avoid=()):
+        rows = any_grasps.any_hand(SimpleNamespace(avoid=avoid), None, 0, np.r_[0., 0., 0., 1., 0., 0., 0.])[1]
+        return [(float(row[1][0]), round(float(np.degrees(row[4])), 6)) for row in rows]
+    return first
+
+
+def test_after_a_failure_a_different_hand_is_next_not_its_neighbour(monkeypatch):
+    first = listed(monkeypatch, [(0., 0.), (.005, 0.), (.08, 0.)], [1.8, 1.79, 1.5])
+    assert first()[0] == (0., 0.)
+    assert first(avoid=[np.r_[0., 0., 0., 1., 0., 0., 0.]])[0] == (.08, 0.)
+
+
+def test_of_hands_as_good_the_nearer_one_is_first(monkeypatch):
+    assert listed(monkeypatch, [(.2, 0.), (.02, 0.), (.02, 90.)], [1.5, 1.5, 1.5])() == [(.02, 0.), (.02, 90.), (.2, 0.)]
+
+
+def test_hands_round_the_present_one_stay_near_it_and_are_none_if_it_stands_elsewhere():
+    arm = SimpleNamespace(home=np.zeros(6), bend=lambda q: np.array([-np.sin(q[0]), np.cos(q[0]), 0.]))
+    lean = rotation([np.cos(.2), 0., -np.sin(.2), 0.])  # In the plane of an arm that points straight ahead.
+    here = np.r_[.2, 0., .03, grasping.quaternion(lean @ about_z(40))]
+    for _, site, turn, *_ in any_grasps.drawn_near(arm, here, np.random.default_rng(0), 50):
+        assert np.linalg.norm(site - here[:3]) < .033 and grasping.turn_between(grasping.quaternion(turn), here[3:]) < np.radians(18)
+    assert any_grasps.near_hand(arm, SimpleNamespace(clouds=[np.zeros((4, 3))]), 0, here)[1] == []
+
+
 @pytest.mark.parametrize('rests, links, steps', [([0.], {4, 5}, 0), ([.9, .5, 0.], {4, 5}, 2), ([.9] * 9, {4, 5}, grasping.FREE_STEPS), ([.9] * 9, {4}, 0)])
 def test_a_lift_goes_on_until_the_jaws_alone_carry_the_piece(monkeypatch, rests, links, steps):
     """A long plate held at one end: its other end leaves the pile late. A piece that one finger has lost is not pulled any higher."""
