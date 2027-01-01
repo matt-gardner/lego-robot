@@ -63,8 +63,9 @@ if task == 'find':
         Path(sys.argv[4]).write_text(json.dumps({name: [[round(float(t), 4), what] for t, what in moments]}))
     print(json.dumps(dict(moments=[what for _, what in moments], note=note)))
 else:
-    sys.path.insert(0, '/workspace/lego-loader/src')  # The trainer's rule for what a correction's entry must name.
     import os
+    if not os.environ.get('CHECKOUT'):  # Else the checkout has it itself.
+        sys.path.insert(0, '/workspace/lego-loader/src')  # The trainer's rule for what a correction's entry must name.
     from so101.corrections import refusal
     from so101.sft_view import SftView, current, upcoming_piles
     from so101.trajectory_data import load_trajectory
