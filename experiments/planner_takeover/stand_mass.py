@@ -151,7 +151,8 @@ def drawn(arm, scene, target, obstacles, grasp, right, rng, limits, shut=False, 
 
 
 TURNED = 10., 40.  # Degrees.
-LADDER, FARTHEST, HARD, FAR_ONES, LEAST_SHORT = 1.12, .130, .095, 4, .006  # Picture sizes of pieces on a line of sight are powers of the first, or half way between two, so that pieces of different real size are met at the same picture size; metres from the camera to the grasp: the farthest, and from where the policy reads the distance wrong (1 January: 37% of its plans end over 10 mm short there, 13% at 80 to 95 mm); hands of a set that stand so far off; metres short at least. The camera is 69 mm from the grasp point between the fingers.
+NEAREST, NEAR_ONES = .080, 2  # Metres from the camera beyond which the nearer hands of a set stand where they can, and how many: after sets with one such hand and up to four farther ones, plans from 80 to 95 mm went over 10 mm too far in 14% instead of 2%.
+LADDER, FARTHEST, HARD, FAR_ONES, LEAST_SHORT = 1.12, .130, .095, 2, .006  # Picture sizes of pieces on a line of sight are powers of the first, or half way between two, so that pieces of different real size are met at the same picture size; metres from the camera to the grasp: the farthest, and from where the policy reads the distance wrong (1 January: 37% of its plans end over 10 mm short there, 13% at 80 to 95 mm); hands of a set that stand so far off; metres short at least. The camera is 69 mm from the grasp point between the fingers.
 SAME_GRASP, LEANS = (.003, 8.), []  # Metres and degrees within which two grasps are the same one.
 LEANS_OF_PLAYS = Path('/mnt/data/lego-planner-takeover/work/leans-of-short-closings.json')  # Degrees the fingers lean toward the camera in the 34 first closings of rounds 1 to 7 that were short along the line of sight.
 
@@ -186,6 +187,11 @@ def sight_set(arm, scene, target, obstacles, options, seed, rng, turned, least):
         if len(grasps) == GRASPS:
             break
     return why
+
+
+def drawn_hands(rng, rows, most):
+    """At most ``most`` of ``rows``, drawn at random and in their order."""
+    return [rows[i] for i in sorted(rng.permutation(len(rows))[:most])]
 
 
 def line_of_sight(arm, scene, target, obstacles, grasp, rng, lean, turn, least):
@@ -234,8 +240,7 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng, lean, turn, least):
         steps = range(math.ceil(2 * math.log(extent / FARTHEST, LADDER)), math.floor(2 * math.log(extent / (away + LEAST_SHORT), LADDER)) + 1)  # Half steps, from far to near.
         short = [(extent / LADDER ** (step / 2) - away, step / 2) for step in steps]
         near, far = ([row for row in short if (row[0] + away >= HARD) == hard] for hard in (False, True))
-        far = [far[i] for i in sorted(rng.permutation(len(far))[:FAR_ONES])]
-        some = far + ([near[int(rng.integers(len(near)))]] if near else [])
+        some = drawn_hands(rng, far, FAR_ONES) + drawn_hands(rng, [row for row in near if row[0] + away >= NEAREST] or near, NEAR_ONES)
         hands, missing = [(0., None, right)], 0
         for short, step in some:
             q = hand(grasp, short)

@@ -36,6 +36,13 @@ def test_all_leans_of_a_grasp_come_before_the_next_and_none_twice(monkeypatch):
     assert found == 'line' and asked == [(1, lean) for lean in range(stand_mass.LEANS_TRIED)] + [(2, 0)]
 
 
+def test_hands_are_drawn_in_order_and_all_if_few():
+    rows = [(.05, 1.), (.04, 2.), (.03, 3.)]
+    some = stand_mass.drawn_hands(np.random.default_rng(1), rows, 2)
+    assert len(some) == 2 and some == [row for row in rows if row in some]
+    assert stand_mass.drawn_hands(np.random.default_rng(1), rows[:1], 2) == rows[:1] and stand_mass.drawn_hands(np.random.default_rng(1), [], 2) == []
+
+
 def test_it_ends_after_so_many_grasps(monkeypatch):
     found, asked = sought(monkeypatch, range(1, 9), set())
     assert found.startswith('no line') and {grasp for grasp, _ in asked} == set(range(1, stand_mass.GRASPS + 1))
