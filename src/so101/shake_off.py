@@ -25,7 +25,7 @@ OUT, UP = (-.03, -.015, 0., .015, .03, .045), (0., .015, .03, .045, .06, .08)  #
 ENDS, WAYS, AGAIN = 16, 4, 20  # Ends looked at, ways given back, and how often one is laid anew round what is in its way.
 MARGIN, LEFT = .003, 1.3  # Metres that must be left of what riders may come along; and times that which a way may ask for. They fall earlier than is reckoned, and the engine has the last word.
 STAYS_S, LOOK_S = .2, .03  # Seconds that the piece is watched in the hand after all; and between two looks at the riders.
-TRAILS, SLIPS = math.radians(17), .003  # Radians that a joint may trail its order; and metres that the piece may slip in the hand during ``STAYS_S``. Until then it may turn in the jaws: it is carried on as it is held in the end.
+TRAILS, SLIPS = math.radians(17), .003  # Radians that a joint may trail its order; and metres that the piece may slip in the hand during ``STAYS_S``. Before that it may turn in the jaws: it is carried on as it is held in the end.
 
 
 def riding(clouds, poses, start, target):

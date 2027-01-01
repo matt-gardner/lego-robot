@@ -306,7 +306,7 @@ def shortest(plans, make, act):
 class Place(Going):
     not_steered, steered = 'it does not carry the piece down', False  # Until ``carry`` has decided.
     watching, along = False, None  # ``along``: metres that each piece has come along in the hand so far.
-    onward, asked, tips, shaken, swings = None, (), None, '', 2  # Where a lift ends that riders interrupt; at which of ``shake_off.RIDES`` it was tried to tip them off; and what came of that.
+    onward, asked, tips, shaken = None, (), None, ''  # Where a lift ends that riders interrupt; at which of ``shake_off.RIDES`` it was tried to tip them off; the orders for that; and what came of it.
 
     def __init__(self, trial, toward=None, pressed=False):
         super().__init__(trial, toward, pressed)
@@ -352,7 +352,7 @@ class Place(Going):
 
     def laden(self):
         """Whether the lift has to stop because the piece can be freed from what rides on it right now. Asked at every tick, it looks when the riders have come some way, and only while the jaws alone carry the piece."""
-        if self.along is None or self.onward is None:
+        if self.along is None or self.onward is None or self.tips is not None:
             return False
         far = np.delete(self.along, self.demo.target).max(initial=0.)
         due = next((way for way in shake_off.RIDES if far > way and way not in self.asked), None)
@@ -552,9 +552,6 @@ class Place(Going):
             recorder.hold(.1 if self.arm.lessons else .3)
             self.speed = np.zeros(6)
         if np.linalg.norm(demo.in_hand() - before) > .01:
-            if self.tips is not None and self.swings and self.hangs_free():  # A piece that was tipped may swing in the jaws once the hand leans otherwise. It is carried on as it hangs then.
-                self.swings -= 1
-                return self.carry()
             raise demo_recorder.Failed('piece was dropped')
 
         def lower(stop):
