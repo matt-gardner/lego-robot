@@ -66,6 +66,7 @@ HELD_OFF = .006, math.radians(6)  # The same for a hand that another piece keeps
 MEETS_STEP = .085  # Radians. ``Arm.contact`` looks at jaw angles this far apart, so jaws that touch may seem to be past the piece by so much.
 CLOSING = .05  # Radians a second. Jaws ordered to close faster than this, in a hand that stands, are closing on the piece.
 CLOSE_S, LIFT_S = 1., 1.5  # As in recordings.
+FREE_STEP, FREE_STEPS, FREE_STEP_S, RESTS = .02, 5, .6, .1  # Metres a step and steps that a lift goes on while the pile still carries more than this share of the piece's weight, which the verdict would not count as held; seconds a step.
 HOLD_S = .3  # Seconds that recordings hold the piece with the order to close all the way, before they lift.
 STUCK, TRAILS_S, LET_UP_S, LET_UP_QUICK_S = .008, .2, .3, .2  # Metres and seconds that a free hand may be behind its order; and seconds to take an order back, before the way begins and during it.
 FINE_LEANS, FINE_TURNS = np.radians([0., -5., 5., -10., 10., -20., 20., -25., 25., -35., 35.]), np.radians([0., -6., 6., -12., 12.])  # Leans, and turns of the jaws against the piece's sides, that are tried once all usual ones fail.
@@ -827,8 +828,23 @@ class Continuation:
         elif np.abs(end - self.recorder.request).max() > .01:
             self.go_on(end, np.r_[speed[:5], 0.], LIFT_S)
         self.recorder.hold(.3)
+        if not self.arm.lessons:
+            self.rise_free()
         if demo.pose[2] - demo.start[2] < .01:
             raise demo_recorder.Failed('piece was not picked up')
+
+    def rise_free(self):
+        """Go on straight up until the jaws alone carry the piece. Of a long one that is held at one end the other end still lies on the pile when the hand is as high as a small piece needs."""
+        recorder = self.recorder
+        for _ in range(FREE_STEPS):
+            links, rests = recorder.carriers()
+            if rests <= RESTS or not set(FINGERS) <= links:  # Free; or no longer held.
+                return
+            rows = straight_rise(self.arm, recorder.request, FREE_STEP)
+            if not rows:
+                return
+            recorder.move([np.r_[row, CLOSED] for row in rows], FREE_STEP_S)
+            recorder.hold(.1)
 
     def carry_on(self):
         """In place of ``Demonstration.pick`` when the piece is already between the jaws."""
