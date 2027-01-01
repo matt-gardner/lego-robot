@@ -143,7 +143,12 @@ def run(arm, name=None):
         sets.setdefault(r[0], []).append(r[1])
     rng, log, step, seen = np.random.default_rng(0), (out / 'log.jsonl').open('a'), 0, 0
     say(f'FORK {arm} from step {STEP}: rate {rate:g}, {len(sets)} sets, {sum(map(len, sets.values()))} answers, {len(rows)} states to ask')
-    ask('0')
+    if arm == 'S':  # The same start, seeds and states as F: its look 0 is F's (the loop waits, 12:45Z).
+        import shutil
+        for name in ('asked-0.json', 'foretold-0.pkl'):
+            shutil.copy(b.ROOT / f'outputs/fork-{STEP}-F' / name, out / name)
+    else:
+        ask('0')
     for look in range(1, LOOKS + 1):
         order, batches = [sorted(sets)[i] for i in rng.permutation(len(sets))], [[]]
         for line in order:
@@ -178,7 +183,7 @@ def run(arm, name=None):
         if look in (3, 6, 10, 20, 30, 45, 60) and (WINDOWS < 100 or look in (10, 30, 60)):
             torch.mps.empty_cache()
             ask(str(look))
-        if look == 10 or look == LOOKS:
+        if (look == 10 or look == LOOKS) and arm != 'S':
             with_mean(lambda: ask(f'{look}-mean'))
     mix, learning = Mix(norm, 0, 0), Timed(loaded, sizes=(8, 12, 16, 24, 32))
     found = dict(raw=mix.panel(learning.decide), mean=with_mean(lambda: mix.panel(learning.decide)))
