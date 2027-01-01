@@ -628,6 +628,7 @@ def main(out, server, listed):
             held.update(panel=graphics())
             row['graphics_held_gb'], row['footprint_gb'] = held, round(sft.loader.pool.watch.data['peak_with_parent_bytes'] / 1e9, 1)
             row['made_way_for_matt_s'], waited['s'] = round(waited['s'], 1), 0.
+            row.update(noise=NOISE, mix=os.environ.get('MIX'))
             if coming:
                 coming['alone'] = time.time()
             before_saving = time.time()

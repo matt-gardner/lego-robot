@@ -1,6 +1,6 @@
 """The starts of grpo-2 (262ce8a1, Jan 1 21:36Z): all training starts there are, so that no update repeats one while new ones last. Made anew at every start of the trainer (grpo2-options.sh).
-Ten an update: five from rest (in turn ordinary / piece far / goal far, a third each; ordinary in turn place and grasp), five from a kept state 1.4-3.6 s before (two grasps, two or one before the closing, one or two in the carry).
-Two of the ten, one of each half, are starts that came back mixed before (1-7 of 8), those nearest to 4 of 8 first, each at most once in 15 updates; they get a name of their own (again-UPDATE-...), since the trainer plays what was played least first.
+Ten an update: eight places from rest, one place before the grip, one grasp (see below; until update 19: five from rest, five from a kept state).
+Two of the ten are starts that came back mixed before (1-7 of 8), those nearest to 4 of 8 first, each at most once in 15 updates; they get a name of their own (again-UPDATE-...), since the trainer plays what was played least first.
 Training piles only, by the rules of rl_grpo_lists.py; no pile of the 40 fixed tasks; no pile twice in one update.
 usage: rl_grpo2_lists.py LIST.json NEXT-UPDATE [count]      count: only says what there is"""
 from collections import Counter, defaultdict
@@ -52,7 +52,7 @@ def main():
     every = {name: row for own in of.values() for name, row in own.items()}
     fresh = {key: [n for n in own if n not in won] for key, own in of.items()}
     print('distinct starts', len(every), {k: len(v) for k, v in sorted(of.items())}, '| never played by GRPO', {k: len(v) for k, v in sorted(fresh.items())})
-    a = {'rest place': 5 / 6 * .8, 'rest grasp': 5 / 6 * .8, 'rest piece': 5 / 3 * .8, 'rest far': 5 / 3 * .8, 'kept grasp': 2 * .8, 'kept close': 1.5 * .8, 'kept carry': 1.5 * .8}
+    a = {'rest place': 2, 'rest piece': 2, 'rest far': 2, 'rest grasp': .5, 'kept grasp': .5, 'kept close': 1}  # New ones an update.
     print('updates until a kind has no new one left (two of ten are repeats on purpose):', {k: round(len(fresh[k]) / v) for k, v in a.items()})
     if sys.argv[3:] == ['count']:
         return
@@ -72,19 +72,22 @@ def main():
                     used.add(pile_of(every[name]))
                     return dict(every[name], name=name_of(name))
 
-        turn = ('rest piece', 'rest far', 'rest place', 'rest piece', 'rest far', 'rest grasp')
-        rest, kept = [turn[(5 * k + i) % 6] for i in range(5)], ['kept grasp', 'kept close', 'kept carry', 'kept grasp', ('kept close', 'kept carry')[k % 2]]
-        for half, kinds in ((True, rest), (False, kept)):
-            pool = [n for n in back[half] if update - last.get(n, -99) >= REST]
+        # From 262ce8a1, Jan 1 23:4xZ: starts that always work teach nothing (updates 6-17, mixed of all: place from rest 42 of 54, place before the grip 14 of 17; grasp 9 of 35, piece in the hand 2 of 14).
+        # Eight places from rest, a third each ordinary / piece far / goal far; one place 1.4-3.6 s before the grip; one grasp, from rest and near the grip in turn. None with the piece in the hand.
+        # Two of the eight are repeats of mixed ones, of the kind whose turn it is.
+        turn = ('rest piece', 'rest far', 'rest place')
+        kinds, chosen = [turn[(8 * k + i) % 3] for i in range(8)], []
+        for i, kind in enumerate(kinds):
+            pool = [n for n in back[True] if n in of[kind] and update - last.get(n, -99) >= REST] if i in (k % 8, (k + 4) % 8) else []
             again = take(pool, lambda n: f'again-{update}-of-{n}')
             if again:
-                back[half].remove(bare(again['name']))
-                rows.append(again)
-                kinds.pop(k % 5)
-            rows += [take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}') for kind in kinds]
-    rows = [r for r in rows if r]
-    order = [i for low in range(0, len(rows), 10) for pair in zip(range(low, low + 5), range(low + 5, low + 10)) for i in pair if i < len(rows)]
-    rows = [told(rows[i], recordings) for i in order]
+                back[True].remove(bare(again['name']))
+            chosen.append(again or take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}'))
+        for kind in ('kept close', ('rest grasp', 'kept grasp')[update % 2]):
+            chosen.insert(3 if kind == 'kept close' else 7, take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}'))
+        rows += chosen
+    assert all(rows) and len(rows) == 10 * AHEAD, 'an update without ten starts'
+    rows = [told(r, recordings) for r in rows]
     assert len({r['name'] for r in rows}) == len(rows) and not {pile_of(r) for r in rows} & barred()
     from so101.episode_client import _name
     assert all(_name(r['name']) for r in rows), 'a name the server refuses'
