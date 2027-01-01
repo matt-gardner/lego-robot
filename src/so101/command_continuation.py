@@ -381,11 +381,24 @@ class Place(Going):
                         return found
         if not found and why == NO_ROOM:  # There may be room for the piece and the open hand another way round: with the least turn that does it.
             for extra in (sign * size for size in TURNS_AT_GOAL for sign in (1, -1)):
-                if found := self.ways_over(extra)[0]:
+                if self.room_at_goal(extra) and (found := self.ways_over(extra)[0]):
                     return found
         if not found:
             raise planner.NoPlan(why)
         return found
+
+    def room_at_goal(self, extra):
+        """Whether the hand, turned by ``extra`` radians more, can open over the put-down piece. Asked before ``ways_over``, which takes much longer."""
+        arm, demo = self.arm, self.demo
+        real = np.asarray(demo.world.joints(), float)
+        site, (heading, pitch, _) = arm.site(real), attitude(arm, real)
+        path = planner.carry_path(arm, site, heading, pitch, demo.pose, demo.cloud, np.asarray(self.trial.goal, float), self.recorder.request.copy(), extra)
+        if path is None or not path[1]:
+            return True  # Not known: ``ways_over`` asks at other heights too.
+        end = path[1][-1]
+        there = arm.site(end)
+        piece = (demo.points() - site[:3]) @ rotation(site[3:]) @ rotation(there[3:]).T + there[:3]
+        return not (arm.hits(np.r_[end[:5], arm.opened], self.others, touch=True) or planner.any_within(self.others, piece, PIECE_ROOM))
 
     def ways_over(self, extra=0., slanted=False, sinks=0.):
         """``carries`` with the hand turned by ``extra`` radians more, ``slanted`` to the end, or ``sinks`` metres lower over the goal; and why there are none."""
