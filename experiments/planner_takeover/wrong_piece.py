@@ -45,6 +45,7 @@ SMALL, NEAR, DEEP, LIFTS, OVER, TRIES = .040, .11, (.004, .020), (.005, .040), (
 turning = side.turning
 POOL = 6, 15.  # Hands of one family that are enough for a pile; processor's seconds after which no more are looked for.
 BETWEEN = {}
+BESIDE = {'round its neighbour, shut': .35, 'round its neighbour, lifted': .3, 'round both, shut': .35}  # With --states: the told piece lies flush beside a like one.
 
 
 def walls(cloud, rng):
@@ -112,6 +113,41 @@ def shut_and_lift(arm, trial, lift):
     return True
 
 
+def beside_hands(arm, scene, everything, beside, both, rng):
+    """``[(W, joints)]`` of free hands, jaws open, round the like piece ``W`` beside the told one, or round the two together."""
+    told, wrong = beside['piece'], beside['other']
+    if not both:
+        found, obstacles = [], grasping.Obstacles(scene, wrong)
+        at, options = grasping.recorded_grasps(arm, scene, wrong, np.r_[scene.centre(wrong), arm.site(arm.home)[3:]])
+        for option in options[:80]:
+            grasp = grasping.fit(arm, obstacles, option, at)
+            if grasp is not None and not arm.hits(q := np.r_[grasp['at'], grasp['opened']], everything) and not arm.jams(q):
+                found.append((wrong, q))
+                if len(found) == POOL[0]:
+                    break
+        return found
+    clouds, found = [scene.clouds[i] for i in (told, wrong)], []
+    top, across = max(cloud[:, 2].max() for cloud in clouds), clouds[1][:, :2].mean(0) - clouds[0][:, :2].mean(0)
+    near = np.vstack([cloud[:, :2] for cloud in clouds])
+    values, vectors = np.linalg.eigh(np.cov((clouds[0][:, :2] - clouds[0][:, :2].mean(0)).T))
+    normal = vectors[:, 0] * math.copysign(1., vectors[:, 0] @ across)  # Across the long side of the told piece, toward the other.
+    along = vectors[:, 1]
+    reach = [np.sort(cloud[:, :2] @ along)[[0, -1]] for cloud in clouds]
+    low, high = max(r[0] for r in reach), min(r[1] for r in reach)
+    middle = (near @ normal).min() / 2 + (near @ normal).max() / 2
+    for _ in range(12):
+        place = along * rng.uniform(low + .1 * (high - low), high - .1 * (high - low)) + normal * middle
+        below = float(rng.uniform(*DEEP))
+        if top - below < planner.TABLE_Z + .006:
+            continue
+        q = hand_on(arm, everything, np.r_[place, top], normal, below, arm.opened, rng)
+        if q is not None:
+            found.append((wrong, q))
+            if len(found) == POOL[0]:
+                break
+    return found
+
+
 def graspable(arm, scene, target):
     """Whether some step of the ladder has a grasp for the piece."""
     seed = np.r_[arm.home[:5], 0.]
@@ -128,18 +164,26 @@ def graspable(arm, scene, target):
 
 def one_pile(job):
     args, name = job
+    state, name = name, name.split('-')[0]
     began, rows = time.process_time(), []
-    rng = np.random.default_rng([args.seed, 7, zlib.crc32(name.encode())])
+    rng = np.random.default_rng([args.seed, 7, zlib.crc32(state.encode())])
     try:
         arm = new_starts.begin(args.data)
         pile = load_pile(args.data / 'piles' / name)
-        for _ in range(60):
+        known_state = None
+        if args.states:
+            with np.load(args.states / f'{state}.npz') as file:
+                given, known_state = file['poses'].astype(float), json.loads(str(file['info']))
+            assert known_state['pile_sha256'] == pile.sha256
+            placement, scene = known_state['placement'], planner.Scene(pile.part_bytes, given, [])
+        for _ in () if known_state else range(60):
             placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
             scene = planner.place_scene(pile.part_bytes, pile.poses, [(centre, half) for centre, half, *_ in pile.static_boxes] if rng.random() < .5 else [], int(rng.integers(len(pile.poses))), *placement.values())
             if planner.base_is_clear(arm, scene):
                 break
         else:
-            raise planner.NoPlan('the pile overlaps the robot base')
+            if not known_state:
+                raise planner.NoPlan('the pile overlaps the robot base')
         settled = np.asarray(Demonstration(arm, scene, 'grasp', 0, {}).world.poses(), float)
         scene = planner.Scene(pile.part_bytes, settled, scene.walls)
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=scene.walls, placement=dict(placement, pieces_above=None))
@@ -148,10 +192,16 @@ def one_pile(job):
         sizes = [float(max(np.ptp(cloud, axis=0))) for cloud in scene.clouds]
         told = sorted((i for i in range(len(scene.clouds)) if in_reach(scene.centre(i)) and not planner.covered(scene, i)), key=lambda i: (sizes[i] > SMALL, rng.random()))
         known, tried, taken, pools = {}, 0, Counter(), {}
+        kinds = BESIDE if known_state else KINDS
+        if known_state:
+            told = [int(known_state['beside']['piece'])]
+            taken[told[0]] = -10 ** 6  # Every hand here is for this piece.
 
         def pool(family):
             """Free hands of this family anywhere in the pile, ``[(W, joints)]``, at most two a piece: found once, as most pieces have none."""
             hands, since = [], time.process_time()
+            if known_state:
+                return beside_hands(arm, scene, everything, known_state['beside'], both=family == 'both', rng=rng)
             for wrong in sorted((i for i in range(len(scene.clouds)) if in_reach(scene.centre(i))), key=lambda i: (family != 'round' and sizes[i] < .03, rng.random())):
                 if len(hands) >= POOL[0] or time.process_time() - since > POOL[1]:
                     break
@@ -177,8 +227,8 @@ def one_pile(job):
         for _ in range(3 * TRIES):
             if sum('saved' in row for row in rows) == args.each or tried == TRIES or time.process_time() - began > 400:
                 break
-            kind = str(rng.choice(list(KINDS), p=list(KINDS.values())))
-            family = kind.split()[0]
+            kind = str(rng.choice(list(kinds), p=list(kinds.values())))
+            family = 'both' if 'both' in kind else kind.split()[0]
             if family not in pools:
                 pools[family] = pool(family)
             if not pools[family]:
@@ -210,7 +260,7 @@ def one_pile(job):
                     continue
                 held = {int(body) - 1 for _, body, *_ in trial.demo.world.current_arm_contacts()}
                 rise = float(trial.demo.world.poses()[wrong][2] - scene.poses[wrong][2])
-                if wrong not in held or lift and rise < .4 * lift or target in held:
+                if wrong not in held or lift and rise < .4 * lift or (target not in held if 'both' in kind else target in held):
                     rows.append(dict(about, result='does not hold it'))
                     continue
             start, poses = np.asarray(trial.demo.recorder.q[-1], float), np.asarray(trial.demo.world.poses(), float)
@@ -225,10 +275,11 @@ def one_pile(job):
             fits, chosen = right_at(arm, now, target, hand, start, going.level), np.asarray(last['grasp'], float)
             off = hand[:3] - chosen[:3]
             row = dict(about, result='works', pixels=pixels, rose_mm=last.get('rose_mm'), off=dict(beside_mm=round(float(np.linalg.norm(off[:2])) * 1e3, 1), high_mm=round(float(off[2]) * 1e3, 1), roll_deg=round(math.degrees(last['grasp_joints'][4] - start[4]), 1)))
-            label = f'{name}-wrong{args.seed}-{len(rows)}'
+            label = f'{state}-wrong{args.seed}-{len(rows)}'
             extra = dict(state_repeats=True, policy_plan_rad=None, attempt=label, source_state='wrong piece', made='wrong piece: ' + kind, moment='other piece', same_state=dict(id=label), flow='arrived', side=dict(id=label, place=kind, way='out' if out else 'stand', off=row['off'], wrong=int(wrong), lift_mm=about['lift_mm'],
                          rose_mm=row['rose_mm'], piece=int(target), source=f'{name}/none', own=None), hemmed=dict(limits=going.level, firm=False, shift_mm=last['shift_mm'], held=None),
-                         right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits])
+                         right_grasps=[[*np.round(np.r_[site, quat], 5).tolist(), round(math.degrees(way), 1)] for site, quat, way in fits],
+                         **(dict(peeled=dict(round=known_state['round'], moved=known_state['moved'], place=known_state['place']), beside=known_state['beside']) if known_state else {}))
             row['saved'] = keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=elsewhere.MADE_BY),
                                            types.SimpleNamespace(doc=dict(whole, command=dict(phrase='grasp', target_index=target, goal_xy=None))), dict(decision=0, tick=tick, tries=tries, kind=last['kind']), going,
                                            at_frames(going.recorder.requested, tick - 1, 50), tick, target, extra)
@@ -236,8 +287,8 @@ def one_pile(job):
     except Exception as error:
         rows.append(dict(result=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc()))
     seconds = round(time.process_time() - began, 1)
-    (args.out / 'states' / f'{name}-{args.seed}.json').write_text(json.dumps(dict(pile=name, rows=rows, seconds=seconds), default=float, indent=1))
-    return name, sum('saved' in row for row in rows), 'of', len(rows), dict(Counter(f"{row.get('place', '')}: {row['result'][:44]}" for row in rows)), round(seconds)
+    (args.out / 'states' / f'{state}-{args.seed}.json').write_text(json.dumps(dict(pile=name, state=state, rows=rows, seconds=seconds), default=float, indent=1))
+    return state, sum('saved' in row for row in rows), 'of', len(rows), dict(Counter(f"{row.get('place', '')}: {row['result'][:44]}" for row in rows)), round(seconds)
 
 
 def main():
@@ -249,6 +300,7 @@ def main():
     parser.add_argument('--each', type=int, default=4)
     parser.add_argument('--processes', type=int, default=8)
     parser.add_argument('--seed', type=int, default=1)
+    parser.add_argument('--states', type=Path, help='folder of scenes by lay_beside.py: the hand has shut on the like piece beside the told one, or on both')
     args = parser.parse_args()
     for name in ('states', 'all/trajectories'):
         (args.out / name).mkdir(parents=True, exist_ok=True)
@@ -258,6 +310,8 @@ def main():
     piles = [path.parent for path in sorted((args.data / 'piles').glob('pile_*/pile.json')) if path.parent.name not in banned]
     piles = [folder.name for folder in piles if 40 <= len(json.loads((folder / 'pile.json').read_text())['plan']) <= 170 and planner_sha(folder / 'pile.json') not in hashes]
     order = np.random.default_rng([args.seed, 7])
+    if args.states:
+        piles = [path.stem for path in sorted(args.states.glob('*.npz')) if path.stem.split('-')[0] not in banned]
     todo = [name for name in (piles[i] for i in order.permutation(len(piles))) if not (args.out / 'states' / f'{name}-{args.seed}.json').exists()][:args.piles]
     print(len(piles), 'piles;', len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=2) as pool:

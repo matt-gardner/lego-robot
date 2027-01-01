@@ -49,6 +49,7 @@ PLACES, POSES, TRIES, STAYS, FIT_S = 30, 60, 4, .003, 30.  # Places of the pile 
 LOOKS_FROM = .045, .055, .065, .075, .085
 MORE_ROLL, SEARCH_S, WHOLE_S = math.radians(5), 150., 250.  # Processor's seconds after which no further place is begun, and after which a number is given up: 84 large piles that worked took 127 s at the median, 81% of them under 250.
 FEWEST_BIG = 40
+FROM_REST = 'from rest'  # With --states: every second start stands as recordings begin.
 
 
 def posed(arm, q):
@@ -229,7 +230,15 @@ def one_number(job):
         arm = new_starts.begin(args.data)
         names = args.big if big else args.small
         name = names[(number if big and number >= args.more_big_from else number // 2) % len(names)]  # No pile twice.
+        given = None
+        if args.states:  # A scene at rest, as unpile.py and lay_beside.py write them, and its told piece.
+            with np.load(args.states[number]) as file:
+                given, known = file['poses'].astype(float), json.loads(str(file['info']))
+            name = known['pile_id']
         pile, kind = load_pile(args.data / 'piles' / name), str(rng.choice(list(STARTS), p=list(STARTS.values())))
+        if given is not None:
+            assert known['pile_sha256'] == pile.sha256
+            kind = FROM_REST if number % 2 else kind
         radius = drawn_radius(rng, args.far)
         if args.command == 'place':
             arm.slanted = True
@@ -239,7 +248,7 @@ def one_number(job):
         for _ in range(PLACES):
             if time.process_time() - began > SEARCH_S:
                 break
-            resting = planner.Scene(pile.part_bytes, pile.poses, [])
+            resting = planner.Scene(pile.part_bytes, pile.poses if given is None else given, [])
             targets = [i for i in planner.target_order(resting.clouds, 'grasp', rng) if not planner.covered(resting, i)]
             if not targets:
                 break
@@ -247,7 +256,12 @@ def one_number(job):
                 targets = [i for i in targets if i in upright] or targets
                 row['thin'] = targets[0] in upright
             target, azimuth, turn = int(targets[0]), float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), float(rng.uniform(-math.pi, math.pi))
-            scene = planner.place_scene(pile.part_bytes, pile.poses, [], target, azimuth, radius, turn)
+            if given is None:
+                scene = planner.place_scene(pile.part_bytes, pile.poses, [], target, azimuth, radius, turn)
+            else:
+                target, scene = int(known['beside']['piece']), resting
+                row['radius_m'] = radius = float(np.hypot(*scene.centre(target)[:2]))
+                azimuth, turn = math.atan2(*scene.centre(target)[1::-1]), known['placement']['pile_turn_rad']
             if any(under_foot(cloud) for cloud in scene.clouds):
                 row['refused'].append('pieces under the foot')
                 continue
@@ -258,7 +272,7 @@ def one_number(job):
                     row['refused'].append('no room for a goal')
                     continue
                 goal = goals[0]
-            q = start_pose(arm, scene, kind, args.ends, target, rng)
+            q = np.r_[arm.home[:5], 0.] if kind == FROM_REST else start_pose(arm, scene, kind, args.ends, target, rng)
             if q is None:
                 row['refused'].append('no free start')
                 continue
@@ -334,7 +348,7 @@ def one_number(job):
             row['saved'] = str(keep_correction(types.SimpleNamespace(data=args.data, corrections=args.out / 'all'), dict(name=label, recording=f'{name}/none', late=None, weights=MADE_BY), types.SimpleNamespace(doc=doc),
                                                dict(decision=0, tick=tick, tries=[kept], kind=kept['kind']), going, orders, tick, None if goal else target,
                                                dict(state_repeats=True, policy_plan_rad=None, attempt=label, source_state='free start', made=f'elsewhere, {kind}', same_state=dict(id=label),
-                                                    hemmed=dict(limits=going.level, firm=False, shift_mm=kept['shift_mm'], held=kept['held']), elsewhere=dict(start=kind, joints=q.tolist(), radius_m=radius, walls=len(pile.static_boxes)))))
+                                                    hemmed=dict(limits=going.level, firm=False, shift_mm=kept['shift_mm'], held=kept['held']), elsewhere=dict(start=kind, joints=q.tolist(), radius_m=radius, walls=len(pile.static_boxes)), **({} if given is None else dict(peeled=dict(round=known['round'], moved=known['moved'], place=known['place']), beside=known['beside'])))))
     except Exception as error:
         row.update(result=f'{type(error).__name__}: {error}'[:300], trace=traceback.format_exc())
     path.write_text(json.dumps(dict(row, seconds=round(time.process_time() - began, 1)), default=float, indent=1))
@@ -352,6 +366,7 @@ def main():
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--count', type=int, default=1200)
     parser.add_argument('--numbers', type=int, nargs='*', help='only these')
+    parser.add_argument('--states', type=Path, help='folder of scenes at rest with one told piece each, by lay_beside.py; their numbers are those of their sorted names')
     parser.add_argument('--far', action='store_true', help='nearly half of the pieces and goals 30 to 36 cm away, and more thin pieces that stand upright')
     parser.add_argument('--only', type=Path, help='with --far: only piles named in this file, and always a thin standing piece if one is free')
     parser.add_argument('--more-big-from', type=int, default=10 ** 6, help='from this number on three of four piles have 40 pieces or more')
@@ -368,7 +383,8 @@ def main():
                 (big if FEWEST_BIG <= count <= 170 else small).append(path.parent.name)
     order = np.random.default_rng(args.seed)
     args.small, args.big, args.ends = [small[i] for i in order.permutation(len(small))], [big[i] for i in order.permutation(len(big))], json.loads(args.ends.read_text())
-    todo = [number for number in (args.numbers or range(args.count)) if not (args.out / 'states' / f'{number:05d}.json').exists()]
+    args.states = sorted(path for path in args.states.glob('*.npz') if path.stem.split('-')[0] not in banned) if args.states else None
+    todo = [number for number in (args.numbers or range(min(args.count, len(args.states) if args.states else args.count))) if not (args.out / 'states' / f'{number:05d}.json').exists()]
     print(len(small), 'small piles,', len(big), 'of 40 and more;', len(todo), 'to do', flush=True)
     with multiprocessing.get_context('spawn').Pool(args.processes, maxtasksperchild=3) as pool:
         for row in pool.imap_unordered(study, [(args, number) for number in todo], chunksize=1):
