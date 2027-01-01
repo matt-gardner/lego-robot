@@ -155,14 +155,42 @@ SAME_GRASP, LEANS = (.003, 8.), []  # Metres and degrees within which two grasps
 LEANS_OF_PLAYS = Path('/mnt/data/lego-planner-takeover/work/leans-of-short-closings.json')  # Degrees the fingers lean toward the camera in the 34 first closings of rounds 1 to 7 that were short along the line of sight.
 
 
-def line_of_sight(arm, scene, target, obstacles, grasp, rng, turned=0.):
-    """``(grasp, what was drawn, hands)``: a list of ``(metres short, step of the ladder of picture sizes, joints or None if not free)``, first the hand that stands right, then the others from far to near. All see ``grasp`` at the same place of the wrist picture, between the fingers. Or None.
+GRASPS, LEANS_TRIED = 4, 12  # Grasps of a piece at which a hand can stand, and leans of the policy's hands, that are looked at for a set.
 
-    The short ones have the same attitude: turned as at the grasp, or in a share ``turned`` of the sets by ``TURNED`` degrees off it, leaning as the policy's hands do. The grasp is the one that is nearest from 25 mm, so that the answers of all lead to it."""
+
+def stands(arm, obstacles, q):
+    return q is not None and side.free(arm, obstacles, q) and not arm.jams(q)
+
+
+def sight_set(arm, scene, target, obstacles, options, seed, rng, turned, least):
+    """The first ``line_of_sight`` with the hand that stands right and at least ``least`` hands in all, over the grasps among ``options`` at which a hand can stand, and for each the policy's leans in a drawn order. Or why there is none. Mostly the first grasp and lean will do, so others are looked for only when they are needed."""
     if not LEANS:
         LEANS.extend(json.loads(LEANS_OF_PLAYS.read_text()))
-    lean, hands = math.radians(float(rng.choice(LEANS))), []
-    turn = math.radians(rng.choice([-1., 1.]) * rng.uniform(*TURNED)) if rng.random() < turned else 0.
+    turn, grasps, why = math.radians(rng.choice([-1., 1.]) * rng.uniform(*TURNED)) if rng.random() < turned else 0., [], 'no grasp fits'
+    leans = np.radians(rng.permutation(LEANS)[:LEANS_TRIED].astype(float))
+    for option in options:
+        grasp = grasping.fit(arm, obstacles, option, seed)
+        if grasp is None:
+            continue
+        if not stands(arm, obstacles, np.r_[grasp['at'], grasp['opened']]):
+            why = why if grasps else 'no hand can stand at a grasp'
+            continue
+        if any(same_grasp(arm, grasp, other) for other in grasps):
+            continue
+        grasps.append(grasp)
+        why = 'no line of sight with enough free hands'
+        for lean in leans:
+            if (line := line_of_sight(arm, scene, target, obstacles, grasp, rng, float(lean), turn, least)) is not None:
+                return line
+        if len(grasps) == GRASPS:
+            break
+    return why
+
+
+def line_of_sight(arm, scene, target, obstacles, grasp, rng, lean, turn, least):
+    """``(grasp, what was drawn, hands)``: a list of ``(metres short, step of the ladder of picture sizes, joints or None if not free)``, first the hand that stands right, then the others from far to near. All see ``grasp`` at the same place of the wrist picture, between the fingers. None if the first or too many of the others are not free for ``least`` in all.
+
+    The short ones have the same attitude: turned by ``turn`` off the grasp, and leaning by ``lean``. The grasp is the one that is nearest from 30 mm, so that the answers of all lead to it; that is asked last, as it costs most."""
 
     def hand(grasp, short):
         seed = np.r_[grasp['at'], grasp['opened']]
@@ -190,32 +218,44 @@ def line_of_sight(arm, scene, target, obstacles, grasp, rng, turned=0.):
         sight = grasp['site'] - arm.site(q, 'wrist_cam')[:3]
         at = arm.ik(grasp['site'] - short * sight / np.linalg.norm(sight), heading, q, pitch)
         return None if at is None else np.r_[at, grasp['opened']]
+
+    def ladder(grasp):
+        """``(hands, metres across, metres from the camera)``, or None as above."""
+        right, at_grasp = np.r_[grasp['at'], grasp['opened']], hand(grasp, 0.)
+        if at_grasp is None or not stands(arm, obstacles, right):
+            return None
+        camera = arm.site(at_grasp, 'wrist_cam')
+        seen = (scene.clouds[target] - camera[:3]) @ planner.rotation(camera[3:])
+        flat = seen[:, :2] / np.abs(seen[:, 2:])
+        angles = np.arange(0, math.pi, math.pi / 12)
+        away = float(np.linalg.norm(grasp['site'] - camera[:3]))
+        extent = float(np.ptp(flat @ np.array([np.cos(angles), np.sin(angles)]), axis=0).max()) * away  # Metres across, as it is seen from here.
+        steps = range(math.ceil(math.log(extent / FARTHEST, LADDER)), math.floor(math.log(extent / (away + LEAST_SHORT), LADDER)) + 1)  # From far to near.
+        short = [(extent / LADDER ** step - away, step) for step in steps]
+        near = [row for row in short if row[0] + away < HARD]
+        some = [row for row in short if row[0] + away >= HARD] + ([near[int(rng.integers(len(near)))]] if near else [])
+        hands, missing = [(0., None, right)], 0
+        for short, step in some:
+            q = hand(grasp, short)
+            hands.append((short, step, q if stands(arm, obstacles, q) else None))
+            missing += hands[-1][2] is None
+            if 1 + len(some) - missing < least:
+                return None
+        return (hands, extent, away) if 1 + len(some) >= least else None
     for _ in range(3):
-        from_there = hand(grasp, .030)
-        nearest = None if from_there is None else side.right_grasp(arm, scene, target, from_there)[0]
+        if ladder(grasp) is None or (from_there := hand(grasp, .030)) is None:
+            return None
+        nearest = side.right_grasp(arm, scene, target, from_there)[0]
         if nearest is None:
             return None
-        same = same_grasp(arm, nearest, grasp)
-        grasp = nearest
+        same, grasp = same_grasp(arm, nearest, grasp), nearest
         if same:
             break
     else:
         return None
-    at_grasp = hand(grasp, 0.)
-    if at_grasp is None:
+    if (found := ladder(grasp)) is None:
         return None
-    camera = arm.site(at_grasp, 'wrist_cam')
-    seen = (scene.clouds[target] - camera[:3]) @ planner.rotation(camera[3:])
-    flat = seen[:, :2] / np.abs(seen[:, 2:])
-    angles = np.arange(0, math.pi, math.pi / 12)
-    away = float(np.linalg.norm(grasp['site'] - camera[:3]))
-    extent = float(np.ptp(flat @ np.array([np.cos(angles), np.sin(angles)]), axis=0).max()) * away  # Metres across, as it is seen from here.
-    steps = range(math.ceil(math.log(extent / FARTHEST, LADDER)), math.floor(math.log(extent / (away + LEAST_SHORT), LADDER)) + 1)  # From far to near.
-    short = [(extent / LADDER ** step - away, step) for step in steps]
-    near = [row for row in short if row[0] + away < HARD]
-    some = [row for row in short if row[0] + away >= HARD] + ([near[int(rng.integers(len(near)))]] if near else [])
-    for short, step, q in ((0., None, np.r_[grasp['at'], grasp['opened']]), *((short, step, hand(grasp, short)) for short, step in some)):
-        hands.append((short, step, q if q is not None and side.free(arm, obstacles, q) and not arm.jams(q) else None))
+    hands, extent, away = found
     return grasp, dict(lean_deg=round(math.degrees(lean), 1), turned_deg=round(math.degrees(turn), 1), across_mm=round(extent * 1e3, 1), camera_mm=round(away * 1e3, 1)), hands
 
 
@@ -304,25 +344,28 @@ def one_pile(job):
                 continue
             obstacles = grasping.Obstacles(scene, target)
             seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
-            grasp = next((found for option in options[:args.options] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)
+            if args.sight:
+                line = sight_set(arm, scene, target, obstacles, options[:args.options], seed, rng, args.turned, args.least_of_a_set)
+                grasp = None if line == 'no grasp fits' else line
+            else:
+                grasp = next((found for option in options[:args.options] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)
             since = spent('grasp', since)
             if grasp is None:
                 rows.append(dict(piece=target, result='no grasp fits'))
                 continue
             pieces += 1
             room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min()) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
-            line = None
-            if args.sight:
-                line = line_of_sight(arm, scene, target, obstacles, grasp, rng, args.turned)
-                since = spent('grasp', since)
-                if line is None or sum(q is not None for *_, q in line[2]) < args.least_of_a_set or line[2][0][2] is None:
-                    rows.append(dict(piece=target, result='no line of sight' if line is None else 'too few hands of the line are free'))
+            if not args.sight:
+                line = None
+            else:
+                if isinstance(line, str):
+                    rows.append(dict(piece=target, result=line))
                     continue
                 moving = bool(rng.random() < args.coming)
             for number in range(len(line[2]) if line else args.tries or args.each):
                 if line:
                     done = ['saved' in row for row in rows if row['piece'] == target and 'line' in row]
-                    if done and not done[0] or sum(done) + len(line[2]) - number < args.least_of_a_set:
+                    if done and not done[0] or sum(done) + sum(q is not None for *_, q in line[2][number:]) < args.least_of_a_set:
                         break  # No set any more.
                 elif sum(row['piece'] == target and 'saved' in row for row in rows) == args.each or args.until and time.time() > args.until:
                     break
