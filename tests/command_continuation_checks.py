@@ -90,7 +90,7 @@ def grip(arm, lift):
         going = grasping.Continuation(episode, arm.site(hand(arm, .2, 0., .005)))
         going.look()
         episode.demo.plan = going.choose()
-        going.lift = lambda joints: lift and episode.demo.recorder.move([np.r_[grasping.move_hand(arm, episode.demo.recorder.request, (0, 0, lift)), CLOSED]], 1.)
+        going.lift = lambda joints, rows: lift and episode.demo.recorder.move([np.r_[grasping.move_hand(arm, episode.demo.recorder.request, (0, 0, lift)), CLOSED]], 1.)
         going.pick()
         episode.demo.recorder.phase = 'move'
     return act
