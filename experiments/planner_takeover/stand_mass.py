@@ -359,7 +359,7 @@ def one_pile(job):
                 rows.append(dict(piece=target, result='no grasp fits'))
                 continue
             pieces += 1
-            room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min()) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
+            room = float(obstacles.others.query(scene.clouds[target][scene.clouds[target][:, 2] > scene.clouds[target][:, 2].min() + .003])[0].min(initial=1.)) if len(scene.others(target)) else 1.  # To the nearest other piece, beside it rather than below.
             if not args.sight:
                 line = None
             else:
