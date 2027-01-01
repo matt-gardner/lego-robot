@@ -51,6 +51,7 @@ EARLY = .3, .35  # The same two for hands that are still moving: gentler, as the
 GENTLE, MOST_LONGER = 4.5, 2.  # Of the spreads in ``correction_selection``, whose limit is 6: the rest is for an order that is ahead of the hand.
 TURNS = .1  # Radians a second of an arm joint's order, from which a hand is under way even if it stays in place.
 SOFT = .03  # Within this of either end of the way the fingers may brush loose pieces, as they may in recordings.
+BEGINS = .0005  # Metres that no part of the arm moves in the first tick of a way, apart from the speed the hand had: six joints at up to .5 m, 1e-4 radians each, and some more.
 SHUT = -.1  # Radians. Only jaws that mean to close go below this; the least opening for any grasp lies above.
 LET_GO, LIFTS, BACK_UP = .2, (.05, .04, .03, .02), (.01, .02, .03, .05)  # Radians to open; metres to lift a piece, highest first; metres to back up, lowest first.
 LOW, BESIDE = .025, .04  # Metres above the piece's highest point and sideways from its middle. A hand within both is already down beside it.
@@ -373,9 +374,21 @@ def leg_seconds(turn, move, last=True):
     return max(LEAST_S, APPROACH[0] * max(turn / APPROACH[1], move / APPROACH[2]), DESCENT[0] * min(1., move / DESCENT[2]) if last else 0.)
 
 
+def begins_blocked(arm, obstacles, joints, speed, limits):
+    """Whether every way of ``way_to`` from ``joints`` is surely blocked at its first point, whatever the grasp. False says nothing.
+
+    That point is one tick away. Apart from the speed the hand had, a way moves a joint by less than 1e-4 radians in it, and so no part of the arm by more than ``BEGINS`` metres."""
+    if np.abs(speed).max() > 2.:
+        return False
+    q, fingers = np.clip(np.asarray(joints, float) + np.asarray(speed, float) * DT, limits[:, 0], limits[:, 1]), arm.shover or arm
+    return bool(fingers.hits(q, obstacles.others, touch=True) and fingers.surely_hits(q, obstacles.others, True, BEGINS) or arm.hits(q, obstacles.own, touch=True) and arm.surely_hits(q, obstacles.own, True, BEGINS))
+
+
 def way_to(arm, obstacles, grasp, joints, speed, limits, quick=False, heights=HEIGHTS):
     """The smoothest free way from ``joints`` at ``speed`` to the grasp: straight, or else bending down to it from ever higher. None if all are blocked. ``quick`` for a hand that stands."""
     end, start = np.r_[grasp['at'], grasp['opened']], arm.site(joints)[:3]
+    if arm.jams(end):  # ``passes_itself`` would refuse every way that ends there.
+        return None
     for height in heights:
         points = [joints, end]
         if height:
@@ -623,6 +636,8 @@ class Continuation:
             plan = make(option)
             if not isinstance(plan, str):
                 return self.shorter_twin(plan, options, skip, make)
+            if plan.startswith('no free') and not why.startswith('no free') and begins_blocked(arm, obstacles, joints, self.speed, self.trial.limits):
+                raise planner.NoPlan(plan)  # No other grasp has a way either.
             why = plan if why.startswith('no g') or plan.startswith('no free') else why
         raise planner.NoPlan(why)
 

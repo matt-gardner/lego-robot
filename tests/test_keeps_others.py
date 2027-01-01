@@ -1,4 +1,4 @@
-"""flowing.KeepsOthers: a grasp is given up before the jaws move if another piece was moved, and only then."""
+"""flowing.KeepsOthers: a grasp is given up before the jaws move if any piece was pushed away, and only then."""
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -21,12 +21,12 @@ def going(moved_mm, body):
     return some
 
 
-@pytest.mark.parametrize('moved_mm, body', [(2.9, 0), (2.9, 2), (20., 1)])  # Body 1 is the told piece.
-def test_goes_on(moved_mm, body):
-    going(moved_mm, body).before_closing()
+@pytest.mark.parametrize('body', [0, 1, 2])  # Body 1 is the told piece.
+def test_goes_on(body):
+    going(2.9, body).before_closing()
 
 
-@pytest.mark.parametrize('body', [0, 2])
-def test_gives_up(body):
-    with pytest.raises(Failed, match='moves another'):
+@pytest.mark.parametrize('body, why', [(0, 'moves another'), (1, 'pushes the piece'), (2, 'moves another')])
+def test_gives_up(body, why):
+    with pytest.raises(Failed, match=why):
         going(3.1, body).before_closing()

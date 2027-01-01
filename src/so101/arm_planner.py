@@ -404,8 +404,19 @@ class Arm:
         few = thinned(tree)
         return few is not None and self._hits_all(links, moving, few, touch) or self._hits_all(links, moving, tree, touch)
 
-    def _hits_all(self, links, moving, tree, touch):
-        for link, kind, position, turn, shapes, radius in self.shapes:
+    def surely_hits(self, q, tree, touch, slack):
+        """Whether one of the points in ``tree`` lies inside one arm shape at joints ``q`` and stays there wherever that shape is moved by up to ``slack`` metres. False says nothing."""
+        links, corners = self.world.arm_fk(list(map(float, q))), slack * math.sqrt(3) * np.vstack([np.eye(3), -np.eye(3)])  # An octahedron round the ball; every shape is convex.
+        for shape in self.shapes:
+            link, _, position, _, _, radius = shape
+            centre = np.asarray(links[link][:3]) + rotation(links[link][3:]) @ position
+            for point in tree.data[tree.query_ball_point(centre, radius)]:
+                if all(self._hits_all(links, (link,), cKDTree([point + corner]), touch, (shape,)) for corner in corners):
+                    return True
+        return False
+
+    def _hits_all(self, links, moving, tree, touch, only=None):
+        for link, kind, position, turn, shapes, radius in only or self.shapes:
             if link not in moving:
                 continue
             frame = links[link]

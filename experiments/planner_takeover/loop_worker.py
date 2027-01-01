@@ -7,6 +7,7 @@ usage: loop_worker.py run LOOP WORK --not-piles FILE ... [--processes 4] [--seed
 
 plays    LOOP/plays/attempts.jsonl, newest first; only failed grasps and places, of allowed piles, at most OLD_S old. What is older is skipped and counted.
          Moments of loop_answers.py: stands wrong, closes empty, aims wrong, after an empty closing; at most two a play. Where there are more, every second play (by a hash of its name) has one of its closings replaced by the moment after it.
+         First of all the decision at which the ordered piece comes into view, before any touch.
          A play whose moments give no lesson is asked at others, at most TRIES in all: any at the piece with nothing touched, those just before first; then any on the way there
          Every moment is a job of its own, the first ones of all plays before second ones; a good answer is handed over at once. While plays wait, all processes work on them and the generators beside this worker pause
 mass     while no play waits: stand_mass.py, one pile a job, three pieces; then the next seed. Piles that come in later are found by themselves
@@ -258,6 +259,31 @@ def before_push(line, motion, taken):
     return [k for k in loop_answers.look.free if first < float(taken['time_s'][k]) < begins - .02][::-1]
 
 
+def first_seen(arm, line, recording, motion, taken):
+    """The first decision at which the camera sees the ordered piece, before the hand touches anything or closes its jaws, or None: where the first aim is decided.
+
+    In 37 of 50 failed plays there was one; asked for were only 10 of them (31 Dec)."""
+    joints, poses, times = (motion[key].astype(float) for key in ('tick_joint_positions_rad', 'body_poses_xyz_wxyz', 'time_s'))
+    told = motion['requested_joint_targets_rad'][:, 5]
+    ticks = [round(float(s) / demo_recorder.DT) for s in taken['time_s']]
+    touched = next((tick for tick, touches in line['outcome']['touches']['rows'] if touches), len(joints))
+    closes = np.flatnonzero((told[1:] < grasping.SHUT) & (told[:-1] >= grasping.SHUT)) + 1
+    until = min([touched, *closes[closes > ticks[0]][:1]])
+    for k in loop_answers.look.free:
+        if ticks[k] >= until:
+            return None
+        body = poses[min(len(poses) - 1, int(np.searchsorted(times, ticks[k] * demo_recorder.DT - 1e-6)))]
+        scene = planner.Scene(recording.pile.part_bytes, body, recording.static_boxes)
+        if side.turning.in_view(arm, scene, line['target'], joints[ticks[k]], scene.poses)[0] >= loop_answers.PIXELS:
+            return k
+    return None
+
+
+def begun_with(first, k, name, apart):
+    """The moments to ask about at once with decision ``k`` before all others, and without those nearer to it than ``SPACED``. ``apart``: seconds between two decisions."""
+    return [(k, name, None, False), *(row for row in first if apart(row[0], k) >= SPACED)]
+
+
 def looked_at(args, line):
     """``dict(first, more, seen)`` of a play: the moments to ask about at once, and those for a play that gets no lesson from them, in this order."""
     arm, recording, motion, taken = loop_answers.opened(args.loop / 'plays', line)
@@ -267,12 +293,14 @@ def looked_at(args, line):
     first = chosen
     if wrong is not None:  # After the others: it takes longest and seldom gives a lesson (3 of 19 plays, later none of 7).
         first = [*chosen, (wrong, WRONG, None, False)]
-    early = before_push(line, motion, taken)[:2]
+    early, apart = before_push(line, motion, taken)[:2], lambda k, other: abs(time_of(k) - time_of(other))
     if early:
-        first = [(early[0], PUSHES, None, False), *(row for row in first if abs(time_of(row[0]) - time_of(early[0])) >= SPACED)]
-    tried, more = [k for k, *_ in first], []
-    more = [(k, PUSHES, None, False) for k in early[1:]]
-    tried += early[1:]
+        first = begun_with(first, early[0], PUSHES, apart)
+    if (k := first_seen(arm, line, recording, motion, taken)) is not None:
+        first = begun_with(first, k, 'at the piece' if k in near else 'on the way', apart)
+    early = [k for k in early[1:] if all(k != row[0] for row in first)]
+    tried, more = [k for k, *_ in first], [(k, PUSHES, None, False) for k in early]
+    tried += early
     for some, name in ((near, 'at the piece'), (free, 'on the way')):  # First those just before the ones that got no answer, then the last ones.
         middle = time_of(tried[0]) if tried else time_of(some[-1]) if some else 0.
         for k in sorted(some, key=lambda k: (time_of(k) > middle, abs(time_of(k) - middle))):
