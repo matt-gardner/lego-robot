@@ -11,6 +11,7 @@ import sys
 import time
 
 E = Path('/mnt/data/lego-planner-takeover')
+PLAYS = Path('/mnt/dockyard/lego-robot-data/play/plays')
 paths, why = [line.strip() for line in Path(sys.argv[1]).read_text().splitlines() if line.strip()], sys.argv[2]
 for path in paths:
     assert re.fullmatch(r'(corrections|work)/[\w.-]+|other-commands/[\w.-]+/before-lift', path) and '..' not in path and 'EVALUATION' not in path, path
@@ -28,9 +29,14 @@ for line in set(found.splitlines()):
 print(len(there), 'of', len(paths), 'are there; result folders that name them:', len(named))
 total = 0
 for path in there:
-    size = int(subprocess.run(['du', '-sm', str(E / path)], capture_output=True, text=True).stdout.split()[0])
+    if not (E / path).is_dir():
+        print(path, 'has gone meanwhile, not by this script')
+        continue
+    size = int((subprocess.run(['du', '-sm', str(E / path)], capture_output=True, text=True).stdout.split() or [0])[0])
     total += size
     if '--do' in sys.argv:
+        while time.time() - max((p.stat().st_mtime for p in PLAYS.iterdir()), default=0) < 300:  # Matt plays.
+            time.sleep(20)
         shutil.rmtree(E / path)
         with (E / 'results/clean-up-done.txt').open('a') as file:
             file.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())} {E / path}: {why}; {size} MB (21f1f7ff; yes of Matt 1 Jan 18:02Z)\n")
