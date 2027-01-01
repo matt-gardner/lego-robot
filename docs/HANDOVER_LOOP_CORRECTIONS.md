@@ -35,7 +35,8 @@ One command, in a container set up as above, with the checkout of main at `/work
 
 **Tested on 1 January in this helper's container** (Linux arm64, `/workspace`), from main aae061c6, with `--dry`:
 
-- 7 failed places, two of them GRPO's, 12 moments: 11 with the same verdict as the worker's own code; one ran over 120 seconds (own code: no plan). All 6 answers it made give the arm exactly the same orders (`from_main_same.py`).
+- 7 failed places, two of them GRPO's, 12 moments: all with the same verdict as the worker's own code (one only in the repeat on a quieter machine; beside other work it had run over 120 seconds). All 6 answers it made give the arm exactly the same orders (`from_main_same.py`).
+- After `set_up_tools.sh` from a fresh clone into nothing, 5 of these 7 places again: the same verdicts, the same orders.
 - Pushes: **not proven.** No failed push played in rc6 still has its motion. With four pushes of an older engine it found the wrong moments in three, but these plays do not repeat in rc6, so it made no answer. Look at the first push corrections from main before they are taught.
 
 **Which plays were tried already:** one line a play in `O/loop-held-work/log.jsonl` (the second try in `ladder.jsonl` beside it). A play that stands there is skipped, also with `--only`; to try it again, for example with newer code, take its line out. Of GRPO's plays these stand there, all without a correction: `u1-7-0`, `u1-7-1`, `u2-16-0`, `u2-16-1`, `u3-0-0`, `u3-0-1` (each `-1798826789`). Count again with `grep '"attempt": "u' log.jsonl`.
