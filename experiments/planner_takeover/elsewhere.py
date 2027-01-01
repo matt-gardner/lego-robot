@@ -230,7 +230,7 @@ def one_number(job):
         names = args.big if big else args.small
         name = names[(number if big and number >= args.more_big_from else number // 2) % len(names)]  # No pile twice.
         pile, kind = load_pile(args.data / 'piles' / name), str(rng.choice(list(STARTS), p=list(STARTS.values())))
-        radius = drawn_radius(rng, args.far)
+        radius = float(rng.uniform(*args.radius)) if args.radius else drawn_radius(rng, args.far)
         if args.command == 'place':
             arm.slanted = True
             row['goal_radius_m'] = goal_radius = drawn_radius(rng, args.far)
@@ -353,6 +353,7 @@ def main():
     parser.add_argument('--count', type=int, default=1200)
     parser.add_argument('--numbers', type=int, nargs='*', help='only these')
     parser.add_argument('--far', action='store_true', help='nearly half of the pieces and goals 30 to 36 cm away, and more thin pieces that stand upright')
+    parser.add_argument('--radius', type=float, nargs=2, help='metres from the robot between which every told piece lies')
     parser.add_argument('--only', type=Path, help='with --far: only piles named in this file, and always a thin standing piece if one is free')
     parser.add_argument('--more-big-from', type=int, default=10 ** 6, help='from this number on three of four piles have 40 pieces or more')
     args = parser.parse_args()
