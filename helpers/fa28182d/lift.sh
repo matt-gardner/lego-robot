@@ -1,6 +1,6 @@
 #!/bin/bash
-# lift.sh PART: lift_trial.py in /workspace/lego-lift, every rule on the same numbers, in batches so that what is done so far is always paired.
-# PART place | plates | stand
+# lift.sh PART: lift_trial.py in /workspace/lego-lift with both lifts on the same numbers, in batches so that what is done so far is always paired.
+# PART place | stand
 D=/mnt/data/lego-planner-takeover/data
 W=/mnt/data/lego-planner-takeover/work
 P=/home/claude/.dockyard-venvs/lego-together/bin/python
@@ -12,19 +12,15 @@ run() {
   O=/tmp/together/lift/$1; environment=$2; module=$3; shift 3
   mkdir -p "$O"
   for name in piles robot .rust-pile-flat-index.json; do [ -e "$O/$name" ] || ln -s "$D/$name" "$O/$name"; done
-  env $environment nice -n 19 $P helpers/fa28182d/lift_trial.py $module $D "$O" --not-piles $W/banned-any-size.txt $W/barred-never.txt --processes 1 "$@" >> "$O.log" 2>&1 < /dev/null
+  env $environment nice -n 19 $P helpers/fa28182d/lift_trial.py $module $D "$O" --not-piles /tmp/together/lift/banned.txt $W/barred-never.txt --processes 1 "$@" >> "$O.log" 2>&1 < /dev/null
 }
+mkdir -p /tmp/together/lift
+[ -e /tmp/together/lift/banned.txt ] || cp $W/banned-any-size.txt /tmp/together/lift/banned.txt  # Both lifts must choose from the same piles.
 case $1 in
 place)
   for first in $(seq 1 6 60); do
     for rule in today straight; do
       run place-$rule "UNDER=1 STRAIGHT=$([ $rule = straight ] && echo 1 || echo 0)" elsewhere --ends $W/elsewhere-1/ends.json --seed 971 --command place --numbers $(seq $first $((first + 5)))
-    done
-  done ;;
-plates)
-  for first in $(seq 1 6 60); do
-    for rule in today flat straight flat-straight; do
-      run plates-$rule "PLATES=1 STRAIGHT=$([[ $rule = *straight ]] && echo 1 || echo 0) FLAT=$([[ $rule = flat* ]] && echo 1 || echo 0)" elsewhere --ends $W/elsewhere-1/ends.json --seed 972 --numbers $(seq $first $((first + 5)))
     done
   done ;;
 stand)

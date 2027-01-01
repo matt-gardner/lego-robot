@@ -66,7 +66,7 @@ def firmest_first(arm, scene, target, toward, usual=grasping.recorded_grasps):
 
 
 @contextlib.contextmanager
-def loosened(going, by, camera=False, soft=None, pitches=None, twists=None, openings=None, slope=None, width=None, contact=None, firm=False, raised=()):
+def loosened(going, by, camera=False, soft=None, pitches=None, twists=None, openings=None, slope=None, width=None, contact=None, firm=False):
     """The planner with these limits for as long as the block lasts. ``firm``: the firmest grasp first instead of the one nearest the piece's middle."""
     arm = going.arm
     changes = [(grasping, 'SOFT', soft), (planner, 'PITCHES', pitches), (grasping, 'TWISTS', twists), (planner, 'OPENINGS', None if openings is None else np.array(openings)), (planner, 'MAX_GRASP_WIDTH', width),
@@ -75,7 +75,7 @@ def loosened(going, by, camera=False, soft=None, pitches=None, twists=None, open
     for where, name, value in changes:
         if value is not None:
             setattr(where, name, value)
-    arm.shover = arm.shoving(by, raised=raised) if by > planner.TOUCH or raised else None
+    arm.shover = arm.shoving(by) if by > planner.TOUCH else None
     if slope is not None:
         arm.shover.slope = slope
     if camera:

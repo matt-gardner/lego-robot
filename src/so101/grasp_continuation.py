@@ -182,7 +182,7 @@ def nearest_grasps(arm, scene, target, toward, seed, finer=True):
                 found.append((float(cost), site, turn, lean, heading, pitch))
     found = sorted(found, key=lambda row: row[0])
     found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
-    return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer and not limits.raised else [])) if arm.lessons else found
+    return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
 def finer_grasps(arm, scene, target, toward, seed):
@@ -236,7 +236,7 @@ def recorded_grasps(arm, scene, target, toward, finer=True):
                 found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     found = [option for _, option in sorted(found, key=lambda row: row[0])]
     found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
-    return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer and not limits.raised else [])) if arm.lessons else found
+    return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
 
 
 def low_beside(hand, points, low=LOW):
