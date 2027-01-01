@@ -436,7 +436,9 @@ def listed_places(args, arm, name, rows):
             continue
         whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
         near = piece_mm <= planner.REACH[1] * 1e3 + 3  # One end of the move is far out: the goal of a near piece.
-        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=FAR if near else planner.REACH):  # A second goal where the first is not solved.
+        lean = line['grasps'][0][2] if isinstance(line['grasps'][0], list) else line['grasps'][0]['pitch']
+        far = (FAR[0], line.get('goes_to_m') or (.33 if lean <= -.24 else .29))  # An upright hand puts nothing down beyond 29 cm (fa28182d): how far the grasp that lifted the piece gets.
+        for goal in continuation.places_free(scene, target, 'place', rng, 2, radii=far if near else planner.REACH):  # A second goal where the first is not solved.
             trial = FromRest(arm, scene, target, goal)
             tick = len(trial.demo.recorder.requested)
             row = answer(args, slot, Moment(trial), target, goal, 0, state_of(f'{name}-list{args.seed}-{n}-p{target}', tick, f'{name}/none', target, goal, 'far out: from rest', from_rest=True), whole, 'on the way')
@@ -519,7 +521,13 @@ def main():
         piles = sorted(path.parent.name for path in (args.data / 'piles').glob('pile_*/pile.json'))
         if args.list:  # The other half of the list is for lessons.
             piles = sorted({name for name in (json.loads(line)['pile'] for line in args.list.read_text().splitlines()) if int(hashlib.sha256(name.encode()).hexdigest(), 16) % 2 == 0})
-        for i in np.random.default_rng(args.seed).permutation(len(piles)):
+        order = list(np.random.default_rng(args.seed).permutation(len(piles)))
+        if args.list:  # Piles with pieces that can be put down far out come first.
+            best = {}
+            for line in map(json.loads, args.list.read_text().splitlines()):
+                best[line['pile']] = max(best.get(line['pile'], 0.), line.get('goes_to_m') or 0.)
+            order.sort(key=lambda i: -best[piles[i]])
+        for i in order:
             name = piles[i]
             if len(jobs) == args.piles:
                 break
