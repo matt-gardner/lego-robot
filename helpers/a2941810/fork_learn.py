@@ -25,8 +25,9 @@ import rl_sft
 
 W, F = Path(__file__).parent, b.ROOT / 'outputs/loop-1-fork-390'
 SAMPLES, STEP = W / 'fork-samples.pkl', int(os.environ.get('FORK_STEP', 920))
-RATES = dict(A=4e-5, B=1.2e-4)
-LOOKS, WINDOWS = int(os.environ.get('LOOKS', 10)), 24
+RATES = dict(A=4e-5, B=1.2e-4, D=4e-5)  # D (262ce8a1, 11:00Z): WINDOWS=155, all answers in every step, as calm as a step of the loop (119); noisy small steps or looks?
+RATES['A30'] = RATES['A']
+LOOKS, WINDOWS = int(os.environ.get('LOOKS', 10)), int(os.environ.get('WINDOWS', 24))
 
 
 def prepare():
@@ -170,7 +171,7 @@ def run(arm, name=None):
             row = dict(step=step, look=look, windows=len(windows), seconds=round(time.time() - began, 1), gradient=sizes, **{k: round(float(v), 4) for k, v in losses.items() if k.endswith('loss')})
             log.write(json.dumps(row) + '\n'), log.flush()
         say(f"{arm} look {look}, step {step}, {seen} windows, action loss {row['action_loss']}, {row['seconds']} s a step, graphics {torch.mps.driver_allocated_memory() / 1e9:.1f} GB")
-        if look in (3, 6, 10, 20, 30):
+        if look in (3, 6, 10, 20, 30, 45, 60) and (WINDOWS < 100 or look in (10, 30, 60)):
             torch.mps.empty_cache()
             ask(str(look))
         if look == 10 or look == LOOKS:
@@ -194,7 +195,7 @@ def show():
         if not (out / 'asked-0.json').exists():
             continue
         base = [r for r in json.loads((out / 'asked-0.json').read_text()) if r['row'] < 48]
-        for title in ('0', '3', '6', '10', '10-mean', '20', '30', '30-mean'):
+        for title in ('0', '3', '6', '10', '10-mean', '20', '30', '30-mean', '60', '60-mean'):
             file = out / f'asked-{title}.json'
             if not file.exists():
                 continue
