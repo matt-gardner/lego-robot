@@ -28,6 +28,7 @@ VIEW_EFFORT = np.array([1., 1., 1., .7, .5])  # Of turning each joint: the wrist
 RISES = (0., .01, .02, .035, .05, .07)  # Metres above the higher end of a way.
 SINKS_BY = tuple(np.arange(.005, .0901, .005))  # Metres that a carried piece sinks on its way across where the goal is out of reach of a hand as high as it is.
 OUT_OF_REACH = 'goal is out of reach with the piece as held'
+NO_ROOM, TURNS_AT_GOAL = 'no room at the goal', tuple(math.radians(d) for d in (15, 30, 45, 60, 75, 90))  # The second: by how much more the hand is turned there.
 FREE_AFTER = .25  # Share of a way after which nothing may be touched any more that was touched at its start.
 SOFT_START, SOFT_END = .03, .055  # Metres from the ends of a way to a stroke within which fingers may brush loose pieces.
 CRUISE, SMALL_RISE = .006, .003  # Least height of a carried piece above the table, and metres that it rises while it goes across, not before.
@@ -378,6 +379,10 @@ class Place(Going):
                     if found:
                         self.demo.lean = attitude(self.arm, np.asarray(self.demo.world.joints(), float))[1] if slanted else 0.
                         return found
+        if not found and why == NO_ROOM:  # There may be room for the piece and the open hand another way round: with the least turn that does it.
+            for extra in (sign * size for size in TURNS_AT_GOAL for sign in (1, -1)):
+                if found := self.ways_over(extra)[0]:
+                    return found
         if not found:
             raise planner.NoPlan(why)
         return found
@@ -429,7 +434,7 @@ class Place(Going):
             elif not arm.camera_clear([*shown, *down[-1:]], self.others):
                 why = 'camera would pass through a piece'
             elif down and (arm.hits(np.r_[down[-1][:5], arm.opened], self.others, touch=True) or planner.any_within(self.others, held(down[-1]), PIECE_ROOM)):
-                why = 'no room at the goal'
+                why = NO_ROOM
             else:
                 found.append((rise, way, down, turned))
         return found, why
