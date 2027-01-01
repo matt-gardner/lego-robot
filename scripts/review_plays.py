@@ -73,7 +73,10 @@ class Reviewer:
 
 
 def tests(queue, pile):
-    """Whether attempts on this pile stay a test: every third pile that comes up, so that some of what the person really does is never taught."""
+    """Whether attempts on this pile stay a test: every pile of ``measuring-piles.txt`` and every third other one that comes up, so that some of what the person really does is never taught."""
+    measuring = queue / 'measuring-piles.txt'
+    if measuring.exists() and pile in measuring.read_text().split():
+        return True
     names = (queue / 'test-piles.txt', queue / 'training-piles.txt')
     held, taught = (path.read_text().split() if path.exists() else [] for path in names)
     if pile not in held + taught:
