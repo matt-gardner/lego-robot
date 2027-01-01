@@ -32,6 +32,24 @@ def carried(motion, tick, target, place=False):
     return start, last, [int(k) for k in np.flatnonzero(up > ALONG) if k != target]
 
 
+def set_down_too(motion, tick, target):
+    """Pieces that come down at the goal together with the told one in a place: from its highest moment on they go the same way within 30 mm and end over 15 mm lower. One that falls off on the way is not among them."""
+    ways = motion['body_poses_xyz_wxyz'][int(np.searchsorted(motion['time_s'], tick * DT - 1e-6)):, :, :3].astype(float)
+    ways = ways[int(ways[:, target, 2].argmax()):]
+    ways = ways - ways[0]
+    down, apart = -ways[-1][:, 2], np.linalg.norm(ways - ways[:, [target]], axis=2).max(0)
+    return [int(k) for k in np.flatnonzero((apart < .030) & (down > .015)) if k != target and down[target] > .015]
+
+
+def brings_another(folder):
+    """Whether a place sets another piece down at the goal too: refused even if that piece only rides (coordinator, 1 January)."""
+    doc = json.loads((Path(folder) / 'trajectory.json').read_text())
+    if doc['command']['phrase'] != 'place':
+        return False
+    with np.load(Path(folder) / 'motion.npz') as motion:
+        return bool(set_down_too(motion, doc['correction']['decision_tick'], doc['command']['target_index']))
+
+
 def study(arm, folder, piles):
     """``dict(along, clamped, told)``: pieces that come up too; those of them that the arm touches; share of looks at which it touches the told piece, which tells whether the looks can be trusted."""
     folder = Path(folder)
