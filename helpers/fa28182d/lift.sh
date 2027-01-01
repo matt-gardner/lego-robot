@@ -20,7 +20,7 @@ case $1 in
 place)
   for first in $(seq 1 6 60); do
     for rule in today straight; do
-      run place-$rule "UNDER=1 STRAIGHT=$([ $rule = straight ] && echo 1 || echo 0)" elsewhere --ends $W/elsewhere-1/ends.json --seed 971 --command place --numbers $(seq $first $((first + 5)))
+      run place-$rule "UNDER=1 ALONG=/tmp/together/lift/along-$rule.jsonl STRAIGHT=$([ $rule = straight ] && echo 1 || echo 0)" elsewhere --ends $W/elsewhere-1/ends.json --seed 971 --command place --numbers $(seq $first $((first + 5)))
     done
   done ;;
 stand)
