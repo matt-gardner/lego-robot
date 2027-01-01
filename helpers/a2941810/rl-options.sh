@@ -43,3 +43,4 @@ export LESSON_CACHE=10e9 LESSON_PIECES=4 RENDERER_BYTES=4.5e9  # Jan 1 00:56Z: a
 # Jan 1 00:25Z: with 14e9 and 5e9 the whole grew to 62 GB (limit 55).
 # Before, Dec 31 23:59Z: pieces of 6 instead of 4, same gradients, faster; 8 is 26% faster but takes 10 GB more.  Dec 31 22:3xZ, the parallel loop: Matt allows a lot more than 35 GB; 50 for training and plays together. Were 8e9 and 4e9 only for memory.
 export UNTAUGHT="$UNTAUGHT:$W/untaught-test-piles.txt"  # Dec 31 21:3xZ: pile_0305 is Matt's test pile now; its ordinary recordings teach no action (its corrections are not drawn at all, draws.py).
+export FRESH_RETRY=2,2  # Coordinator, Jan 1 08:20Z: windows a step just after an empty closing: too high, at the right height but beside or turned (loop_fresh.py, retry_kinds.py).

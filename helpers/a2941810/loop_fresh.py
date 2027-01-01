@@ -52,6 +52,7 @@ class Fresh:
         self.about, self.sets, self.keys, self.gone, self.lock = state.get('about', {}), {}, {}, set(), threading.Lock()
         self.most, self.quick, self.gap, self.every = number('FRESH_MOST', 24), number('FRESH_QUICK', 5), number('FRESH_GAP', 8), number('FRESH_EVERY', 100)
         self.lines, self.line_drawn = number('FRESH_LINES', 0), Counter(state.get('line_drawn', {}))  # At least so many windows a step from whole distance sets (coordinator, Jan 1 04:20Z): one direction, several distances, all in the same step.
+        self.retries = [int(x) for x in os.environ.get('FRESH_RETRY', '0,0').split(',')]  # So many windows a step just after an empty closing: too high, at the right height.
         held = W / 'held-sets.json'  # Piles whose answers are never drawn: the distance is measured on their sets.
         self.held = set(json.loads(held.read_text())['piles']) if held.exists() else set()
         self.rng, self.over, self.error = np.random.default_rng([len(self.names), 83]), threading.Event(), None
@@ -128,6 +129,14 @@ class Fresh:
 
     # --- drawing, in the filler thread --------------------------------------------------------
 
+    def retry_kinds(self):
+        """``{trajectory: [kind, mm from the robot]}`` of retry_kinds.py, read anew when it was written anew."""
+        file = W / 'retry-kinds.json'
+        stamp = file.stat().st_mtime if file.exists() else None
+        if stamp != getattr(self, 'kinds_of', 0):
+            self.kinds, self.kinds_of = {key: value for key, value in json.loads(file.read_text()).items() if value} if stamp else {}, stamp
+        return self.kinds
+
     def choose(self):
         """``[(set, window)]``: the new ones first, the least drawn and newest of them; the others now and then."""
         with self.lock:
@@ -166,6 +175,18 @@ class Fresh:
                     self.sets_of.append(line)
                 self.sft.mix.tally['whole distance sets'] += 1
             self.sft.mix.tally['windows of distance sets'] += len(found)
+        for kind, count in zip(('high', 'right height'), self.retries):  # Hands just after an empty closing (coordinator, Jan 1 08:20Z): the model mostly repeats its error there, and these lessons had nearly dropped out of the draw. Half of them beyond 28 cm from the robot, where there are any.
+            own = [rid for rid in able if (self.retry_kinds().get(self.about[rid]['trajectory']) or [None])[0] == kind and self.step - self.last.get(rid, -10 ** 9) >= 40]
+            own = [own[i] for i in self.rng.permutation(len(own))]
+            own.sort(key=lambda rid: self.last.get(rid, -1))  # Longest not seen first, by chance among equals.
+            far = [rid for rid in own if self.kinds[self.about[rid]['trajectory']][1] > 280][:count // 2]
+            for rid in far + [rid for rid in own if rid not in far][:count - len(far)]:
+                name, keys = self.keys[rid]
+                self.drawn[rid] += 1
+                self.last[rid] = self.step
+                self.about[rid].setdefault('first_drawn_at', int(time.time()))
+                found.append((name, keys[int(self.rng.integers(min(3, len(keys))))]))  # The state itself: the jaws are still shut there.
+                self.sft.mix.tally[f'after an empty closing, {kind}' + (', far' if rid in far else '')] += 1
         most = self.most - len(found)
         new = [rid for rid in able if self.drawn[rid] < self.quick and self.step - self.last.get(rid, -10 ** 9) >= self.gap]
         new.sort(key=lambda rid: (self.about[rid].get('source') == 'mass', self.drawn[rid], -self.about[rid]['taken_at']))  # Its own failures before made states: of those there are many more.
