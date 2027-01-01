@@ -61,15 +61,20 @@ def _times(path):
 
 
 def newest_cycles(root, now):
-    """(alive, last sign of life, name, folder) of the run seen last, or None."""
+    """(alive, last sign of life, name, folder) of the run that wrote last, or None.
+
+    Runs can share a play server, so its files say that the newest run is alive, but not which run is the newest."""
     found = []
     for run in (*root.glob('rl-*'), *root.glob('grpo-*')):
         if run.is_symlink() or not (run / 'attempts').is_dir():
             continue
-        began = _began(run)
-        stamp = max([_times(run), *map(_times, (run / 'log.jsonl', run / 'attempts/attempts.jsonl', run / 'evaluations.jsonl')), *(_times(path) for folder in _servers(root, began) for path in (folder, *folder.glob('episodes-*.jsonl')))])
-        found.append((now - stamp <= SILENT_S, stamp, run.name, run))
-    return max(found, key=lambda row: row[:3], default=None)
+        written = max(map(_times, (run / 'log.jsonl', run / 'attempts/attempts.jsonl', run / 'evaluations.jsonl')))
+        found.append((written or _times(run / 'attempts'), run.name, run))
+    if not found:
+        return None
+    written, name, run = max(found, key=lambda row: row[:2])
+    stamp = max([written, _times(run), *(_times(path) for folder in _servers(root, _began(run)) for path in (folder, *folder.glob('episodes-*.jsonl')))])
+    return now - stamp <= SILENT_S, stamp, name, run
 
 
 def _began(run):

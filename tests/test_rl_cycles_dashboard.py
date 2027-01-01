@@ -1,9 +1,13 @@
+import itertools
 import json
+import os
+from pathlib import Path
 import time
 
 import pytest
 
-from so101.rl_cycles_dashboard import newest_rl, rl_page
+from so101 import rl_cycles_dashboard
+from so101.rl_cycles_dashboard import newest_cycles, newest_rl, rl_page
 
 LOG = dict(update=1, update_s=100., collect_s=60., play_s=dict(deciding=30., waiting_for_pictures_or_physics=20.), learn_s=20., burst={'took_s': 10., 'steps': 4, 'corrections mask': .9, 'ordinary action': .1},
            kinds={'mixed': 1, 'all failed': 1, 'all succeeded': 0}, success=dict(grasp='1 of 2', push='0 of 2', all='1 of 4'), groups=2, mixed=1, change_mean=float('inf'), ratio_outside_clip=.4, seconds_of_successes=5., gpu_busy_in_play=.2)
@@ -74,6 +78,25 @@ def test_a_grpo_run_on_any_play_server_is_found(tmp_path):
     page = rl_page(folder.parent)
     assert page['run'] == 'grpo-2' and page['test_every'] == 25 and page['state'] == 'practising' and len(page['now']['attempts']) == 1
     assert page['steps'][0]['lessons'] == 0
+
+
+def test_a_finished_run_on_the_same_server_is_never_shown(tmp_path, monkeypatch):
+    server = tmp_path / 'data/collection-logs/episode-tests/rl-24-rc6'
+    server.mkdir(parents=True)
+    now = int(time.time())
+    for name, began in (('grpo-1', now - 9000), ('grpo-2', now - 500)):
+        folder = tmp_path / 'outputs' / name
+        (folder / 'attempts').mkdir(parents=True)
+        add(folder / 'attempts/attempts.jsonl', kept(f'u1-0-0-{began}', True, 'grasp', 39))
+        os.utime(folder / 'attempts/attempts.jsonl', (began, began))
+    add(server / 'episodes-0.jsonl', played(f'u2-0-0-{now}', 'succeeded', 'grasp'))
+    # The server writes between any two looks at it, so whichever run is looked at last sees the newest time.
+    ticks, times = itertools.count(now), rl_cycles_dashboard._times
+    monkeypatch.setattr(rl_cycles_dashboard, '_times', lambda path: next(ticks) if path.name == 'episodes-0.jsonl' else times(path))
+    original = Path.glob
+    for newest_last in (False, True):
+        monkeypatch.setattr(Path, 'glob', lambda self, pattern: sorted(original(self, pattern), reverse=not newest_last))
+        assert newest_cycles(tmp_path / 'outputs', now)[2] == 'grpo-2'
 
 
 def test_without_any_run_the_older_page_answers(tmp_path):
