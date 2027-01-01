@@ -398,6 +398,7 @@ def outcome(**more):
     ('push', outcome(failure='pinched the piece instead of pushing it'), 'pinched'),
     ('view', outcome(failure='touched a piece'), 'must touch nothing'),
     ('grasp', outcome(failure='stopped'), 'You stopped it'),
+    ('place', outcome(failure='stopped'), 'before anything could be measured'),
     ('grasp', outcome(success=True, failure=None, measured=dict(rise_mm=31.)), '3.1 cm'),
 ])
 def test_verdicts_in_plain_words(command, result, words):

@@ -97,7 +97,7 @@ def moments(row):
 def told(row):
     """One attempt in a few lines."""
     seconds = lambda value: 'never' if value is None else f'{value} s'
-    lines = [f"{row['play']} {row['model']} ({row['weights']}) {row['pile']}, {row['pieces']} pieces: {row['command']} {row['target']} ({row['piece']}; {row['away_mm']} mm away, {row['neighbours']} neighbours within 30 mm)",
+    lines = [f"{row['play']} {row['model']} ({row['weights']}) {row['pile']}, {row['pieces']} pieces: {row['command']} {row['target']} ({row['piece']}; {row['away_mm']} mm from the robot, {row['neighbours']} neighbours within 30 mm)",
              f"  {'WORKED' if row['success'] else 'FAILED'}: {row['reason']}",
              f"  at the piece {seconds(row['arrived_s'])}, holds it {seconds(row['first_hold_s'])}, empty closings {len(row['empty_closings'])}" + (f", at the goal {seconds(row.get('at_goal_s'))}, down {seconds(row.get('down_s'))}" if row['command'] == 'place' else '')]
     lines += [f"  - {fault['kind']}{'' if fault['at'] is None else ' at %.1f s' % fault['at']}: {fault['note']}" for fault in row['faults']]

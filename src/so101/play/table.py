@@ -572,7 +572,7 @@ class Table:
 def explain(command, outcome):
     """The verdict in plain words. It only retells what the checks measured."""
     measured, progress = outcome['measured'], outcome['progress']
-    lifted, off = progress['most_lift_mm'], progress.get('final_goal_error_mm', 0.)
+    lifted, off = progress['most_lift_mm'], progress.get('final_goal_error_mm')
     if outcome['success']:
         if command == 'grasp':
             return f"Both fingers held the piece at least {measured['rise_mm'] / 10:.1f} cm up for 1.4 seconds."
@@ -598,6 +598,8 @@ def explain(command, outcome):
         if lifted >= 10:
             return begin + f'The piece came up {lifted / 10:.1f} cm, but both fingers did not hold it still for 1.4 seconds.'
         return begin + ('The fingers touched the piece but did not lift it.' if lifted < 1 else f'The piece came up only {lifted:.0f} mm; 10 mm are needed.')
+    if off is None:  # Stopped before the distance to the target was measured once.
+        return begin + 'It ended before anything could be measured.'
     ended = f'It ended {off / 10:.1f} cm from the target.'
     if command == 'place' and lifted < 10:
         return begin + 'The piece was never properly lifted. ' + ended
