@@ -18,6 +18,7 @@ function duration(seconds) {
 
 // "grasp 2.5 s before, 10 mm beside" is how the trainer names a kind of start.
 function startName(kind) {
+  if (/from rest$|half done$/.test(kind)) return kind;
   const name = kind.replace(/^\w+ /, "");
   return name === "whole" ? "whole grasp from the beginning" : name.replace(" before", " before gripping").replace(" beside", " off target");
 }
@@ -134,11 +135,11 @@ const sums = rows => rows.reduce(([a, b], [c, d]) => [a + c, b + d], [0, 0]);
 function cycleNumbers(data) {
   const {steps, tests} = data, step = steps.at(-1), pace = roundTime(steps), boxes = [];
   const [before, now] = [tests[0], tests.at(-1)].map(test => test ? total(test.counts) : null);
-  if (now) boxes.push(["Test grasps", `${now[0]} of ${now[1]}`, tests.length > 1 ? `${before[0]} of ${before[1]} before this run` : `before this run; tested about every ${data.test_every} rounds`]);
+  if (now) boxes.push(["Fixed test", `${now[0]} of ${now[1]}`, tests.length > 1 ? `${before[0]} of ${before[1]} before this run` : `before this run; tested about every ${data.test_every} rounds`]);
   if (!step) return boxes;
   const worked = sums(Object.values(step.successes)), tried = sums(steps.flatMap(row => Object.values(row.successes)))[1], lessons = steps.reduce((sum, row) => sum + row.lessons, 0);
   boxes.push(["Tries that worked, last round", percent(share(...worked)), `${worked[0]} of ${worked[1]}`]);
-  boxes.push(["Tries so far", tried.toLocaleString("en-US"), `and ${lessons.toLocaleString("en-US")} steps on planner examples`]);
+  boxes.push(["Tries so far", tried.toLocaleString("en-US"), lessons ? `and ${lessons.toLocaleString("en-US")} steps on planner examples` : `in ${steps.length} rounds`]);
   if (known(step.success_s)) boxes.push(["Time of a success", `${fixed(step.success_s)} s`, "from the start to the end of the task"]);
   if (known(pace)) boxes.push(["Time per round", duration(pace), `${fixed(step.attempts_an_hour, 0)} tries an hour while trying`]);
   return boxes;
@@ -186,7 +187,7 @@ function round(data) {
 function validation(data) {
   const tests = data.tests, kinds = [...new Set(tests.flatMap(test => Object.keys(test.counts)))];
   const all = tests.length ? total(tests[0].counts)[1] : 0;
-  byId("rl-test-note").textContent = `The real score: the same grasps on piles it never trains on, without random variation, ${data.test_every ? `every ${data.test_every} rounds` : "now and then"}.${all ? ` Each test has ${all} attempts, so a change in the total of less than about ${Math.round(all * .13)} can be luck.` : ""}`;
+  byId("rl-test-note").textContent = `The real score: the same ${data.style === "cycles" ? "tasks, which it never practises" : "grasps on piles it never trains on"}, without random variation, ${data.test_every ? `every ${data.test_every} rounds` : "now and then"}.${all ? ` Each test has ${all} attempts, so a change in the total of less than about ${Math.round(all * .13)} can be luck.` : ""}`;
   const rate = (test, kind) => test.counts[kind] ? share(test.counts[kind].successes, test.counts[kind].episodes) : null;
   chart("rl-tests", {wide: true, top: 1, rounds: data.rounds, empty: "The first test has not finished yet.",
     series: [{name: "all together", color: "#ffffff", strong: true, points: tests.map(test => [test.update, share(...total(test.counts))])},
@@ -194,7 +195,11 @@ function validation(data) {
     tips: tests.map(test => [test.update, [test.update ? `After round ${test.update}` : "Before RL", `all together: ${total(test.counts).join(" of ")}`, ...kinds.filter(kind => test.counts[kind]).map(kind => `${startName(kind)}: ${test.counts[kind].successes} of ${test.counts[kind].episodes}`)].join("\n")])});
   if (!tests.length) return;
   const shown = tests.length > 7 ? [tests[0], ...tests.slice(-6)] : tests;
-  const change = (now, before) => tests.length < 2 || !now || !before ? [] : [[`${now[0] > before[0] ? "+" : now[0] < before[0] ? "−" : "±"}${Math.abs(now[0] - before[0])}`, now[0] > before[0] ? "up" : now[0] < before[0] ? "down" : ""]];
+  const change = (now, before) => {
+    if (tests.length < 2 || !now || !before) return [];
+    const points = now[1] !== before[1], by = points ? Math.round(100 * (now[0] / now[1] - before[0] / before[1])) : now[0] - before[0];  // Tests of different size are compared in percent.
+    return [[`${by > 0 ? "+" : by < 0 ? "−" : "±"}${Math.abs(by)}${points ? " points" : ""}`, by > 0 ? "up" : by < 0 ? "down" : ""]];
+  };
   const pair = (test, kind) => test.counts[kind] && [test.counts[kind].successes, test.counts[kind].episodes];
   table("rl-test-table", ["Starting point", ...shown.map(test => test.update ? `Round ${test.update}` : "Before RL"), ...(tests.length > 1 ? ["Change"] : [])], [
     ...kinds.map(kind => ({cells: [startName(kind), ...shown.map(test => pair(test, kind)?.join(" / ") ?? "—"), ...change(pair(tests.at(-1), kind), pair(tests[0], kind))]})),
@@ -225,6 +230,9 @@ function cycles(data) {
   chart("rl-front", {title: "How long a successful try takes", about: "From the start to the end of the task. Lower is better, for the same kind of tasks.", ...valueLines(steps, [[step => step.success_s, "seconds", COLORS[0]]], seconds)});
   chart("rl-sizes", {title: "By the size of the pile", about: "Share of tries that work.", top: 1, ...shareLines(steps, "sizes", [["under 40", "under 40 pieces", COLORS[1]], ["40 to 79", "40 to 79 pieces", COLORS[2]], ["80 and more", "80 and more pieces", COLORS[3]]])});
   chart("rl-wobble", {title: "How much the hand wobbles", about: "Sudden changes between moments that follow each other. Lower is smoother.", ...valueLines(steps, [[step => step.wobble, "wobble", COLORS[4]]], value => `${fixed(value, 2)}°`)});
+  byId("rl-way").hidden = !steps.some(step => known(step.way?.all) && step.way.all < 1);  // Without the lengths of the tasks only tries from rest are known.
+  const lessons = byId("rl-loss-action").closest?.("section");
+  if (lessons) lessons.hidden = !steps.some(step => step.lessons);
   for (const [name, title, about] of [["action", "Movement", "How far its movements are from the planner's."], ["mask", "Mask of the told piece", "How well it finds the pixels of the piece it is told to take."], ["box", "Position of the pieces", "How well it knows where the pieces are."], ["depth", "Depth", "How well it judges distances."]]) {
     chart(`rl-loss-${name}`, {title, about, ...valueLines(steps, [[step => step.losses.ordinary[name], "ordinary recordings", COLORS[0]], [step => step.losses.corrections[name], "corrections", COLORS[3]]], plain)});
   }

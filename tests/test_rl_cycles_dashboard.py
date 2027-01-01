@@ -64,5 +64,17 @@ def test_how_far_back_the_tries_start(run):
     assert step['way'] == {'all': pytest.approx(1.75 / 3), 'under 40': .5, '40 to 79': .25, '80 and more': 1.} and step['by_start'] == dict(rest=[0, 1], later=[4, 4])
 
 
+def test_a_grpo_run_on_any_play_server_is_found(tmp_path):
+    folder, server = tmp_path / 'outputs/grpo-2', tmp_path / 'data/collection-logs/episode-tests/rl-24-rc6'
+    (folder / 'attempts').mkdir(parents=True), server.mkdir(parents=True)
+    began = int(time.time()) - 500
+    add(folder / 'attempts/attempts.jsonl', kept(f'u1-0-0-{began}', True, 'grasp', 39), kept(f'u1-1-0-{began}', False, 'place', 39))
+    add(folder / 'log.jsonl', dict(LOG, burst=None))
+    add(server / 'episodes-0.jsonl', played(f'u2-0-0-{began + 400}', 'succeeded', 'grasp'))
+    page = rl_page(folder.parent)
+    assert page['run'] == 'grpo-2' and page['test_every'] == 25 and page['state'] == 'practising' and len(page['now']['attempts']) == 1
+    assert page['steps'][0]['lessons'] == 0
+
+
 def test_without_any_run_the_older_page_answers(tmp_path):
     assert rl_page(tmp_path) == {'run': None} and newest_rl(tmp_path, time.time()) is None

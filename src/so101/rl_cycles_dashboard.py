@@ -63,7 +63,7 @@ def _times(path):
 def newest_cycles(root, now):
     """(alive, last sign of life, name, folder) of the run seen last, or None."""
     found = []
-    for run in root.glob('rl-*'):
+    for run in (*root.glob('rl-*'), *root.glob('grpo-*')):
         if run.is_symlink() or not (run / 'attempts').is_dir():
             continue
         began = _began(run)
@@ -80,7 +80,7 @@ def _began(run):
 
 def _servers(root, began):
     exchange = root.resolve().parent / 'data/collection-logs/episode-tests'
-    return [folder for folder in sorted(exchange.glob('rl-*-train')) if _times(folder) >= began]
+    return [folder for folder in sorted({*exchange.glob('rl-*-train'), *exchange.glob('rl-*-rc*')}) if max(map(_times, (folder, *folder.glob('episodes-*.jsonl')))) >= began]
 
 
 def _losses(row, source):
@@ -156,7 +156,7 @@ def cycles(root, newest, logs=LOGS):
     tasks = {row['start']: dict(command=row['command'], pieces=row['pieces']) for row in FINISHED.of(run / 'attempts/attempts.jsonl')}
     state = 'no sign of life' if not active else 'preparing' if not live else 'practising' if len(live) < groups * each else 'learning'
     return _finite(dict(
-        run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=10, most_change=.5, most_error=0,
+        run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=25 if run.name.startswith('grpo-') else 10, most_change=.5, most_error=0,
         first_before_s=0, steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
         now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
 
