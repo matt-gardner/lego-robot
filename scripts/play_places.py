@@ -50,6 +50,7 @@ FAR = .26, .33  # Metres from the robot, beyond what recordings ask for; half of
 OPENS, OUT, LEAVES = .6, (.05, .035, .02), .15  # Radians that jaws open to let go of a wrong piece; metres that the hand then rises, as many as it can; greatest speed of that in metres a second.
 LAST, LATE = 45, 14.6  # Camera frames before a late moment at which a play is taken up; seconds of it that can be repeated from its start.
 SAME = .05, .01  # Radians and metres by which a repeated play may differ from what the page showed.
+STANDS = .095, .2  # With --rested: metres between the wrist camera and the middle of the piece. Nearer the model's plans do not stop short.
 PIECE_S = 200.  # With --tests: seconds for a piece after which no further goal is tried.
 AWAY, GOALS_TRIED = (.10, .25), 5  # With --tests: metres from a piece to its goal, and goals tried for it.
 
@@ -419,6 +420,81 @@ def far_places(args, arm, name, rows):
             done += row['result'] == 'saved'
 
 
+def camera_off(arm, joints, centre):
+    """Metres from the wrist camera to ``centre``."""
+    hand = np.asarray(arm.world.arm_fk(list(map(float, joints)))[4], float)
+    return float(np.linalg.norm(arm.camera.centre(hand) - centre))
+
+
+def stands_over(arm, scene, target, rng):
+    """Joints of an open hand that stands over or beside ``target``, the camera ``STANDS`` metres from it, with a free straight way there from home. None if there is none."""
+    seed, options = grasping.recorded_grasps(arm, scene, target, np.r_[scene.centre(target), arm.site(arm.home)[3:]])
+    obstacles, tree = grasping.Obstacles(scene, target), cKDTree(np.vstack(scene.clouds))
+    grasp = next((found for option in options[:80] if (found := grasping.fit(arm, obstacles, option, seed)) is not None), None)
+    if grasp is None:
+        return None
+    for _ in range(40):
+        way, aside = rng.uniform(-math.pi, math.pi), rng.uniform(0., .07)
+        there = grasping.move_hand(arm, np.r_[grasp['grip'][:5], arm.home[5]], (aside * math.cos(way), aside * math.sin(way), rng.uniform(.04, .14)))
+        if there is None:
+            continue
+        there = np.r_[there[:5], arm.home[5]]
+        there[4] += math.radians(rng.uniform(-60., 60.))  # As a hand that has not turned to the piece yet.
+        inside = np.asarray(arm.world.arm_limits(), float)
+        if (there < inside[:, 0] + .02).any() or (there[:5] > inside[:5, 1] - .02).any() or not STANDS[0] + .003 < camera_off(arm, there, scene.centre(target)) < STANDS[1] - .003:
+            continue
+        home = np.asarray(arm.home, float)
+        if arm.clear([home, there], tree) and arm.passes_itself([home, (home + there) / 2, there]):
+            return there
+    return None
+
+
+def rested_places(args, arm, name, rows):
+    """Whole places from an arm at rest: at home (one in three), or standing open over or beside the told piece. Ordinary goals, an open table, the robot anywhere round the pile."""
+    pile, rng, slot = load_pile(args.data / 'piles' / name), np.random.default_rng([args.seed, 19, zlib.crc32(name.encode())]), Slot()
+    avoid = {int(piece) for other, piece in json.loads(args.not_pieces.read_text()) if other == name} if args.not_pieces else set()
+    at_home = zlib.crc32(name.encode()) % 3 == 0
+    for placed in range(args.placements):
+        for _ in range(PLACE_TURNS):
+            aim = int(rng.integers(len(pile.poses)))
+            placement = dict(target_azimuth_rad=float(rng.uniform(-planner.AZIMUTH, planner.AZIMUTH)), target_radius_m=float(rng.uniform(*planner.REACH)), pile_turn_rad=float(rng.uniform(-math.pi, math.pi)))
+            scene = planner.place_scene(pile.part_bytes, pile.poses, [], aim, *placement.values())
+            if planner.base_is_clear(arm, scene):
+                break
+        else:
+            rows.append(dict(result='the pile overlaps the robot base'))
+            continue
+        scene = planner.Scene(pile.part_bytes, np.asarray(Demonstration(arm, scene, 'place', aim, dict(goal=np.zeros(2))).world.poses(), float), [])
+        whole = dict(pile_id=name, pile_sha256=pile.sha256, robot_sha256=arm.robot.sha256, seed=int(name.split('_')[1]), static_boxes=[], placement=dict(placement, pieces_above=None))
+        usable = [int(i) for i in rng.permutation(len(scene.clouds)) if int(i) not in avoid and in_reach(scene.centre(i)) and not planner.covered(scene, i)]
+        for target in usable[:4]:
+            goals = continuation.places_free(scene, target, 'place', rng, 1)
+            there = None if at_home else stands_over(arm, scene, target, rng)
+            if not goals or there is None and not at_home:
+                rows.append(dict(piece=target, result='no free goal' if not goals else 'no free place for a standing hand'))
+                continue
+            trial = FromRest(arm, scene, target, goals[0])
+            recorder = trial.demo.recorder
+            if there is not None:
+                recorder.phase = 'move'
+                recorder.move([there], 2.5)
+                recorder.hold(rng.uniform(.4, 1.5))
+                while len(recorder.requested) != round(recorder.observations[-1][0] / DT):
+                    recorder.tick()
+                moved = np.linalg.norm(np.asarray(trial.demo.world.poses(), float)[:, :3] - scene.poses[:, :3], axis=1).max()
+                off = camera_off(arm, trial.demo.world.joints(), planner.box_centre(trial.demo.points()))
+                if moved > .001 or not STANDS[0] < off < STANDS[1]:
+                    rows.append(dict(piece=target, result='the hand on its way there moved a piece' if moved > .001 else 'the camera is not as far as meant'))
+                    continue
+                trial.begin(60.)
+            off = camera_off(arm, trial.demo.world.joints(), planner.box_centre(trial.demo.points()))
+            made = 'from rest: at home' if at_home else 'from rest: stands over the pile'
+            row = answer(args, slot, Moment(trial), target, goals[0], 0, state_of(f'{name}-rest{args.seed}-{placed}-p{target}', len(recorder.requested), f'{name}/none', target, goals[0], made, from_rest=True), whole, 'on the way')
+            rows.append(dict(row, piece=target, made=made, camera_mm=round(off * 1e3, 1), pieces=len(scene.clouds)))
+            if row['result'] == 'saved':
+                break
+
+
 def one_job(job):
     yield_to_plays()
     args, name = job
@@ -432,6 +508,8 @@ def one_job(job):
             play_job(args, arm, name, rows)
         elif args.tests:
             test_places(args, arm, name.split(':')[0], rows)
+        elif args.rested:
+            rested_places(args, arm, name, rows)
         elif args.far:
             far_places(args, arm, name, rows)
         elif args.wrong:
@@ -459,6 +537,8 @@ def main():
     parser.add_argument('--turned', type=int, default=4)
     parser.add_argument('--wrong', action='store_true', help='with --not-piles: another piece than the told one is in the jaws')
     parser.add_argument('--far', action='store_true', help='with --not-piles: goals or pieces 26 to 33 cm from the robot, on an open table')
+    parser.add_argument('--rested', action='store_true', help='with --not-piles: ordinary goals, the arm at home or standing open over the pile, the camera 95 to 200 mm from the piece; one answer a placement')
+    parser.add_argument('--not-pieces', type=Path, help='with --rested: a JSON list of [pile, piece] that must not be taught')
     parser.add_argument('--crowded', action='store_true')
     parser.add_argument('--hard', action='store_true', help='with --tests: only the pieces of these piles that could not be grasped')
     parser.add_argument('--evaluation', action='store_true', help='mark what is saved \"evaluation only\"')
@@ -472,7 +552,7 @@ def main():
     parser.add_argument('--patience', type=float, default=3.)
     parser.add_argument('--seed', type=int, default=1)
     args = parser.parse_args()
-    if bool(args.play) + args.crowded + args.wrong + args.far + bool(args.tests) != 1 or (args.crowded or args.wrong or args.far) and not args.not_piles:
+    if bool(args.play) + args.crowded + args.wrong + args.far + args.rested + bool(args.tests) != 1 or (args.crowded or args.wrong or args.far or args.rested) and not args.not_piles:
         parser.error('one of --play, --tests, or --crowded or --wrong with --not-piles')
     args.validation, args.goals = bool(args.tests) or args.evaluation, args.goals or (10 if args.play else 2)  # Test places are marked "evaluation only".
     for name in ('states', 'trajectories'):
