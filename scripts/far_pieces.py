@@ -8,6 +8,7 @@ was lifted without disturbing others is listed. OUT/NAME-f0.npz holds the state 
 OUT/far.jsonl a line for each piece, OUT/tried-PART.jsonl a line for everything that was asked, with what came of it.
 """
 import argparse
+from collections import Counter
 import fcntl
 import hashlib
 import json
@@ -29,6 +30,66 @@ NEAR = dict(FAR=(.15, .26), WANTED=(.15, .26), MOST=(.26, 0.), RADII=(.16, .18, 
 TURNS, RADII, ROOM = 24, (.26, .28, .30, .32, .34, .36), 1.1  # Places that are compared, and radians to either side within which pieces should lie.
 MOST_PIECES, MOST_LIFTS, MOST_GRASPS = 4, 8, 2  # Of a pile: entries, pieces carried out; grasps of a piece that are tried.
 OTHERS, MANY, BEFORE = 20., (5., 8), 3.  # Millimetres that another piece may move at most; that so many at most may exceed; and before the jaws close.
+
+
+OUTWARD, GOALS, WAYS = math.radians(-12), (.30, .32, .34), np.radians([0., -30., 30., -57., 57.])  # Of --near: a hand must lean outward at least so far, for an upright one puts nothing down beyond some 29 cm; goal distances that are asked, nearest first, and directions.
+
+
+def reaches_down(arm, hand, heading, pitch, piece, cloud, goal, seed):
+    """Whether the hand gets to where ``carry_path`` with a slanted hand lets go of the piece. Asked first: most goals that are too far fail here, and the whole way takes a hundred times as long."""
+    grip = planner.rotation(hand[3:])
+    held, hold = grip.T @ (piece[:3] - hand[:3]), grip.T @ planner.rotation(piece[3:])
+    first, angle = math.atan2(hand[1], hand[0]), math.atan2(goal[1], goal[0])
+    for _ in range(4):
+        by = angle - first
+        final = planner.rotation([math.cos(by / 2), 0., 0., math.sin(by / 2)]) @ grip
+        there = cloud @ (final @ hold).T + final @ held
+        end = goal - planner.box_centre(there)[:2]
+        angle = math.atan2(end[1], end[0])
+    return arm.ik([*end, planner.TABLE_Z - .0005 - there[:, 2].min()], heading + by, seed, pitch) is not None
+
+
+def goes_to(arm, scene, piece, fit):
+    """The farthest of ``GOALS`` at which this leaning grasp can put the piece down in three of five directions, as ``Place.fit`` asks it; None if none."""
+    cloud, pose, shut = planner.surface_points(scene.parts[piece]), scene.poses[piece], planner.CLOSED
+    before, lifted = arm.site(np.r_[fit['grip'], shut]), arm.site(np.r_[fit['lift'], shut])
+    held, seed = np.r_[pose[:3] + lifted[:3] - before[:3], pose[3:]], np.r_[fit['lift'], shut]
+    best = None
+    for far in GOALS:
+        works = 0
+        for number, way in enumerate(WAYS):
+            goal = far * np.array([math.cos(way), math.sin(way)])
+            works += reaches_down(arm, lifted, fit['heading'], fit['pitch'], held, cloud, goal, seed) and planner.carry_path(arm, lifted, fit['heading'], fit['pitch'], held, cloud, goal, seed, slanted=True) is not None
+            if works == 3 or number == 1 and not works or works + len(WAYS) - 1 - number < 3:  # Straight ahead and aside differ little; an unreachable spot takes the arm's solver longest.
+                break
+        if works < 3:
+            break
+        best = far
+    return best
+
+
+def outward_grasps(arm, pile, piece, most):
+    """Like ``grasps_of``, but only hands that lean outward and can put the piece down far away: ``(option, fit's answer, how far)``."""
+    scene, found, obstacles, short = pile.scene, [], None, Counter()
+    toward, points = np.r_[scene.centre(piece), arm.site(arm.home)[3:]], pile.beside(piece)
+    for seed, options in all_grasps.candidates(arm, scene, piece, toward):
+        options = sorted((option for option in options if option[5] <= OUTWARD), key=lambda option: abs(option[5]))
+        for i in np.flatnonzero(all_grasps.room(arm, options, scene.clouds[piece], points)) if options else ():
+            lean = round(math.degrees(options[i][5]))
+            if short[lean] == 2 or any(all_grasps.like(options[i], option) for option, *_ in found):  # How far a hand gets depends on its lean above all.
+                continue
+            obstacles = obstacles or grasping.Obstacles(scene, piece)
+            fit = grasping.fit(arm, obstacles, options[i], seed)
+            if fit is None:
+                continue
+            far = goes_to(arm, scene, piece, fit)
+            if far is None:
+                short[lean] += 1
+            else:
+                found.append((options[i], fit, far))
+                if len(found) == most:
+                    return found
+    return found
 
 
 def best_place(arm, parts, poses, rng):
@@ -98,10 +159,11 @@ def one_pile(arm, data, out, name, tried, taken=(), label='far'):
             break
         if where == 2 and rng.random() > 3 * MOST[1]:
             continue
-        usual, result, obstacles = all_grasps.grasps_of(arm, looked, i, fine=False, most=MOST_GRASPS), 'no grasp', None
-        for kind in ('usual', 'finer'):
-            for option, fit in usual if kind == 'usual' else all_grasps.grasps_of(arm, looked, i) if not usual else []:
-                obstacles = obstacles or grasping.Obstacles(scene, i)
+        near, more = label == 'near', {}
+        usual, result, obstacles = [] if near else all_grasps.grasps_of(arm, looked, i, fine=False, most=MOST_GRASPS), 'no grasp', None
+        for kind in ('outward',) if near else ('usual', 'finer'):
+            for option, fit, *far_goal in outward_grasps(arm, looked, i, MOST_GRASPS) if near else usual if kind == 'usual' else all_grasps.grasps_of(arm, looked, i) if not usual else []:
+                obstacles, more = obstacles or grasping.Obstacles(scene, i), dict(goes_to_m=far_goal[0]) if far_goal else {}
                 result, moved = lift(arm, shot, obstacles, i, option, fit)
                 lifts += moved is not None
                 if result == 'good':
@@ -110,12 +172,12 @@ def one_pile(arm, data, out, name, tried, taken=(), label='far'):
                 break
         x, y = scene.centre(i)[:2]
         row = dict(pile=name, piece=i, distance_m=round(float(math.hypot(x, y)), 4), above=above)
-        tried(**row, kind=kind if result == 'good' else 'usual' if usual else 'finer', result=result)
+        tried(**row, kind=kind if result == "good" or near else "usual" if usual else "finer", result=result)
         if result == 'good':
             grasps[i] = [told(option, fit)]
             size = np.sort(np.ptp(planner.surface_points(scene.parts[i]), axis=0) * 1e3).round(1).tolist()
             entries.append(dict(file=f'{name}-{label[0]}0.npz', pile=name, pile_sha256=pile.sha256, piece=i, distance_m=row['distance_m'], azimuth_rad=round(math.atan2(y, x), 4), above=above, size_mm=size,
-                                about=about, placement=placement, grasps=grasps[i], kind=kind, lifted=moved))
+                                about=about, placement=placement, grasps=grasps[i], kind=kind, lifted=moved, **more))
     tried(pile=name, result='pile done', entries=len(entries), lifts=lifts, asked=len(far), s=round(time.process_time() - began, 1))
     if entries:
         info = dict(pile_id=name, pile_sha256=pile.sha256, place=0, round=0, static_boxes=[], moved=[], about=about, placement=placement, engine_sha256=demo_recorder.engine.active[0], grasps=grasps)
@@ -135,7 +197,7 @@ def main():
     parser.add_argument('--piles', type=Path, required=True, help='names, one a line; none that may not be taught')
     parser.add_argument('--not-piles', type=Path, nargs='+', default=[], help='files with names of piles to leave out')
     parser.add_argument('--taken', type=Path, nargs='+', default=[], help='files with "pile piece" lines to leave out')
-    parser.add_argument('--near', action='store_true', help='pieces 15 to 26 cm away instead, in near.jsonl')
+    parser.add_argument('--near', action='store_true', help='pieces 15 to 26 cm away instead, in near.jsonl, held so that they can be put down 30 to 34 cm away: the farthest of these is goes_to_m')
     parser.add_argument('--even', action='store_true', help='only piles whose name has an even sha256: those that tasks are made of')
     parser.add_argument('--part', type=int, default=0)
     parser.add_argument('--of', type=int, default=1)
