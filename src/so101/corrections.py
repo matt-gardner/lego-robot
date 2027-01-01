@@ -46,7 +46,7 @@ def decision_frame(trajectory):
     return frame
 
 
-NAMED = {'hover': 'hovering', 'closing': 'late', 'missed': 'late', 'blocked': 'late', 'wandering': 'late', 'elsewhere': 'late', 'before touching': 'late', 'last free': 'late', 'right already': 'late'}  # How the corrections of own attempts call the moments before the piece is held; nothing of these is 'close and lift'.
+NAMED = {'hover': 'hovering', 'down beside': 'hovering', 'down turned': 'hovering', 'other piece': 'hovering', 'stands ready': 'hovering', 'under way': 'early', 'closing': 'late', 'missed': 'late', 'blocked': 'late', 'wandering': 'late', 'elsewhere': 'late', 'before touching': 'late', 'last free': 'late', 'right already': 'late'}  # How the corrections of own attempts call the moments before the piece is held; nothing of these is 'close and lift'.
 
 
 def moment(entry):

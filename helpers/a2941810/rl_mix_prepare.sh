@@ -1,0 +1,9 @@
+#!/bin/bash
+# The pool of rl_mix.py from the files of turn-mix-7 (block_mix7.sh). usage: rl_mix_prepare.sh
+cd "$(dirname "$0")"; . ./env.sh; NEAR=; for f in turning-turns-round10 early-turns-round10 turning-turns-round10b early-turns-round10b turning-turns-replace-3 early-turns-replace-3 turning-ordinary turning-turns-round9 early-turns-round9 turning-turns-replace-2 early-turns-replace-2 turning-round8 turning-round5 turning-round6 turning-new turning-old shut-turns-replace early-turns-replace shut-turns-round8 early-turns-round8 shut-round6 shut-round5 shut-new shut-old near-old near-new near-round5 near-round6 mid-round5 early-round6 early-round5 early-new early-old; do [ -e $f.pkl ] && NEAR="$NEAR $f.pkl" || say "MISSING $f"; done
+export NEAR MORE_TURNS="turns-new.pkl turns-round5.pkl turns-round6.pkl turns-replace.pkl turns-round8.pkl turns-round9.pkl turns-replace-2.pkl turns-round10.pkl turns-round10b.pkl turns-replace-3.pkl" MIDDLES=6
+export REPLACES="list-turns-replace.json list-turns-replace-2.json list-turns-replace-3.json" SMALL="round5-list.json round6-list.json list-turns-replace.json list-turns-round8.json list-turns-round9.json list-turns-replace-2.json list-turns-round10.json list-turns-round10b.json list-turns-replace-3.json"
+export PUSH="push-2.pt push-commands.pt push-new.pt push-old.pt push-3.pt push-4.pt" PUSH_GROUPS="$(cat push-groups-push-*.json | jq -cs 'add // []')"
+for r in $MORE_ROUNDS; do NEAR="$NEAR turning-turns-$r.pkl early-turns-$r.pkl"; MORE_TURNS="$MORE_TURNS turns-$r.pkl"; SMALL="$SMALL list-turns-$r.json"; done  # E.g. MORE_ROUNDS="round12 round13 round14", with MIX_POOL=mix-live-2 beside the pool in use.
+for f in $NEAR $MORE_TURNS $REPLACES $SMALL $PUSH; do [ -e "$f" ] || { say "MISSING $f"; exit 1; }; done
+nice -n 5 $PY -W ignore rl_mix.py prepare 2>&1 | grep -v -e objc -e jitc

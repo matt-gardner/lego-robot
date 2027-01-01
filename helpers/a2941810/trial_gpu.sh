@@ -1,0 +1,7 @@
+#!/bin/bash
+# The changed trainer for a few real steps on the GPU, on sets already rendered, BESIDE our own play (coordinator, 07:12Z). Small: two stored files, at most GB=16. usage: trial_gpu.sh      -> dry-gpu.log
+cd "$(dirname "$0")"; . ./env.sh; [ -e THERMAL-STOP ] && exit 1; pgrep -f "fast_mix2.py|turn_render.py" > /dev/null && { say "another one of mine runs"; exit 1; }
+rm -rf "$LEGO_ROOT/outputs/mix-dry"; rm -f mix-dry.jsonl mix_stop
+[ -e push-commands.pt ] || { say "renders the scenes with several commands"; $PY -W ignore fresh_render.py round-dagger-6 commands push-commands.pt 3 decision only=command-pairs/only.json 2>&1 | grep -v -e objc -e jitc | tail -3; }
+START="$LEGO_ROOT/outputs/turn-mix-5/state.pt" GB=16 STEPS=12 SCORED=10 NEAR="early-turns-round8.pkl near-round6.pkl shut-turns-round8.pkl" MORE_TURNS=turns-round8.pkl REPLACES=list-turns-replace.json SMALL="round6-list.json list-turns-round8.json" PUSH="push-new.pt push-commands.pt" PUSH_GROUPS="$(cat push-groups-push-new.json push-groups-push-commands.json | jq -cs add)" FRESH=fresh-dry.pt LEAVE_OUT=leave-out-stored.json SEED=17 HOLD=.5 SCENES=8 WITH_STAY=7 SMALLS=4 CLOSINGS=5 FASTS=4 NEARS=2 EARLYS=4 MIDDLES=6 PUSHES=2 MIXED=1 FRESHES=4 FRESH_WEIGHT=.3 PYTHONUNBUFFERED=1 timeout 420 $PY -W ignore fast_mix2.py train mix-dry mix-dry 2>&1 | grep --line-buffered -v -e objc -e jitc > dry-gpu.log
+say "GPU TRIAL OVER"; grep -v WARN dry-gpu.log | tail -n 25 | cut -c1-3000

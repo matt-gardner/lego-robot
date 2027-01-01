@@ -1,0 +1,9 @@
+#!/bin/bash
+# During the play of round 9: renders the heap hands (with the told piece's pixels), then the changed trainer on the GPU for a few real steps with the mask loss: the old head, the head alone 200 steps (does it find the piece on piles never taught?), 15 steps of everything. usage: trial8.sh LATEST(HH:MM UTC)     -> trial8.log
+cd "$(dirname "$0")"; . ./env.sh; at() { date -j -u -f "%Y-%m-%d %H:%M:%S" "$(date -u +%F) $1:00" +%s; }; LEFT=$(($(at $1) - $(date +%s))); [ -e THERMAL-STOP ] && exit 1
+pgrep -f "fast_mix2|turn_render.py|fresh_render.py" > /dev/null && { say "another one of mine runs"; exit 1; }
+[ -e fresh-heap.pt ] || { say "renders the heap hands"; $PY -W ignore fresh_render.py round-heap heap fresh-heap.pt 4 2>&1 | grep -v -e objc -e jitc | tail -3; }
+[ -e fresh-heap.pt ] || { say "NO PICTURES"; exit 1; }
+rm -rf "$LEGO_ROOT/outputs/mix-dry"; rm -f mix-dry.jsonl; S="$LEGO_ROOT/outputs/turn-mix-7/state.pt"; LEFT=$(($(at $1) - $(date +%s)))
+START="$S" GB=20 STEPS=${STEPS:-15} EVERY=1000 SCORED=10 NEAR="early-turns-round8.pkl near-round6.pkl shut-turns-round8.pkl" MORE_TURNS=turns-round8.pkl REPLACES=list-turns-replace.json SMALL="round6-list.json list-turns-round8.json" PUSH="push-new.pt push-commands.pt" PUSH_GROUPS="$(cat push-groups-push-new.json push-groups-push-commands.json | jq -cs add)" FRESH=fresh-dry.pt SIDE=fresh-heap.pt SIDES=4 MASKS=12 HEAD_ALONE=200 LEAVE_OUT=leave-out-stored.json SEED=17 HOLD=.5 SCENES=8 WITH_STAY=7 SMALLS=4 CLOSINGS=5 FASTS=4 NEARS=2 EARLYS=4 MIDDLES=6 PUSHES=3 MIXED=0 FRESHES=4 FRESH_WEIGHT=.3 DRY=${DRY:-1} PYTHONUNBUFFERED=1 timeout $LEFT $PY -W ignore fast_mix2.py train mix-dry mix-dry 2>&1 | grep --line-buffered -v -e objc -e jitc > trial8-gpu.log
+say "GPU TRIAL OVER"; grep "mask\|sideways\|DONE\|Error\|error" trial8-gpu.log | cut -c1-2500; tail -3 trial8-gpu.log | cut -c1-1500

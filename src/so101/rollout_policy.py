@@ -7,6 +7,7 @@ its pile loaded. ``BatchPolicy`` turns ready inputs into joint targets, with exp
 from collections import OrderedDict
 from dataclasses import dataclass, field
 import multiprocessing
+import os
 import queue
 import time
 import traceback
@@ -29,7 +30,10 @@ class World:
         from so101.control_model.seen_command import Errors
         from so101.trajectory_data import load_trajectory
 
-        self.view = LivePolicy((None, config, normalization), load_trajectory(folder), renderer=renderer, errors=errors or Errors())
+        shown = load_trajectory(folder)
+        if os.environ.get('OPEN_TABLE_PLAY') == '1':  # As on Matt's page: the walls sink under the table; all worlds of a run alike.
+            shown.doc = {**shown.doc, "static_boxes": [[[box[0][0], box[0][1], box[0][2] - 5.], *box[1:]] for box in shown.static_boxes]}
+        self.view = LivePolicy((None, config, normalization), shown, renderer=renderer, errors=errors or Errors())
         self.provider = self.view.dataset.wrist_rgb_provider
         self.provider.queue_uint8 = True
         self.pile = self.view.live.doc['pile_sha256']
@@ -284,13 +288,28 @@ def known_by_now(beliefs, episode, arrays, limits, errors=None):
     return copy(believe(belief, arrays['since_piece'], arrays['since_arm'][:, rig['link']], rig, jaw, np.where(np.isfinite(told), told, jaw)))
 
 
-def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900., more=lambda: True, fits=lambda client, episode: True):
+def play(*args, **kwargs):
+    """``play_steps`` to its end."""
+    steps = play_steps(*args, **kwargs)
+    while True:
+        try:
+            next(steps)
+        except StopIteration as end:
+            return end.value
+
+
+def play_steps(episodes, known, clients, policy, renders, noise_scale=0., keep=False, most=32, share=.6, hold=.3, patience=.004, silence=900., more=lambda: True, fits=lambda client, episode: True, most_busy=None, most_withdrawn=None, source=None):
     """Run ``episodes`` on the slots of ``clients``. Fills in each outcome and, with ``keep``, each decision. Returns timings.
 
     ``fits`` says whether a client's server has the start of an episode; the others wait for a slot of another one.
     A batch waits until ``share`` of the running episodes are ready for it, at most ``hold`` seconds.
     Once ``more()`` is false no further episode begins; the running ones end, the others keep no outcome.
     A decision's noise comes from the episode's seed and the decision's number, so slots and batches do not matter.
+    ``most_busy``: once no episode waits for a slot any more, one whose slot has worked longer than this many seconds on it is withdrawn at
+    its next decision. That counts as an error, not as a failure: its outcome says so, and the server keeps its states.
+    ``most_withdrawn``: at most so many; the others play to their end.
+    Yields after every round, whether it decided something, so that a caller can do other work in between.
+    ``source()``: the next episode, or None for now, when none of the list is left; so plays can go on without end.
     """
     import torch
 
@@ -302,6 +321,8 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
         """The episode this slot goes on with. It keeps its place until the running one ends."""
         if not more():
             return None
+        if source is not None and place not in reserved and not waiting and (fresh := source()) is not None:
+            waiting.append(fresh)
         if place not in reserved and (own := next((i for i in range(len(waiting) - 1, -1, -1) if fits(place[0], waiting[i])), None)) is not None:
             reserved[place] = waiting.pop(own)
         episode = reserved.get(place)
@@ -312,15 +333,20 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
             running[place] = reserved.pop(place)
             place[0].begin(place[1], *first)
     begun = last = time.perf_counter()
+    asked, busy, withdrawn = dict.fromkeys(running, begun), {}, 0
     while running:
         for client, _ in clients:
             for slot, info, arrays in client.answers():
                 place, last = (client, slot), time.perf_counter()
                 episode = running[place]
+                busy[episode.name] = busy.get(episode.name, 0.) + last - asked.get(place, last)
+                asked[place] = last
                 if 'refused' in info:
                     raise RuntimeError(f'{episode.name}, then {reserved.get(place)}: {info["refused"]}')
                 if 'ended' in info:
                     episode.outcome = info['ended']
+                    if episode.outcome.get('failure') == 'abandoned':
+                        episode.outcome['error'] = f'withdrawn after {busy[episode.name]:.0f} s'
                     beliefs.pop(episode.name, None)
                     if episode.decisions and 'final_time_s' in arrays:  # The last chunk may not have run to its end.
                         done = round((float(arrays['final_time_s'][-1]) - episode.decisions[-1]['time_s']) * 30) + 1
@@ -332,6 +358,9 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                             client.begin(slot, running[place].name, running[place].start, running[place].keep_motion)
                         continue
                     episode = running[place] = reserved.pop(place)
+                elif place in reserved and not waiting and (idle := next((other for other in slots if other not in running and fits(other[0], reserved[place])), None)) is not None:
+                    running[idle] = reserved.pop(place)  # Its slot is still busy, another has nothing left to do.
+                    idle[0].begin(idle[1], running[idle].name, running[idle].start, running[idle].keep_motion)
                 if info['episode'] != episode.name:
                     raise RuntimeError(f'slot {slot} runs {info["episode"]}, not {episode.name}')
                 frame, start = round(float(arrays['time_s'][-1]) * 30), known[episode.start]
@@ -341,6 +370,7 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
                 if getattr(renders, 'tells', False):
                     look.update(belief=known_by_now(beliefs, episode, arrays, start.limits, renders.errors), attempt=f'{episode.seed}:{episode.start}')  # Not the name: played again, an episode gets the same errors.
                 renders.ask(slots.index(place), start.folder, look)
+        decided = False
         began = time.perf_counter()
         fresh = [(slots[number], sample) for number, sample in renders.ready(patience)]  # Workers return copies, so keys are plain numbers.
         if fresh and not rendered:
@@ -356,12 +386,19 @@ def play(episodes, known, clients, policy, renders, noise_scale=0., keep=False, 
             for i, ((place, sample), row) in enumerate(zip(now, rows, strict=True)):
                 episode = running[place]
                 if keep:
-                    row.update(sample=sample, latents=None if path is None else path.latents[:, i].cpu())
+                    row.update(sample=sample, latents=None if path is None else path.latents[:, i].cpu(), **({} if path is None or path.probs is None else dict(probs=path.probs[:, i].cpu())))
                 row['targets'] = policy.targets(chunks[i], row['applied'], known[episode.start].limits)
-                place[0].act(place[1], episode.name, row['targets'], follower(place))
+                asked[place] = time.perf_counter()
+                if most_busy and not waiting and not reserved and busy.get(episode.name, 0.) > most_busy and (most_withdrawn is None or withdrawn < most_withdrawn):
+                    withdrawn += 1
+                    place[0].abandon(place[1], episode.name)
+                else:
+                    place[0].act(place[1], episode.name, row['targets'], follower(place))
             clock['decide'] += time.perf_counter() - began
             clock['decisions'] += len(now)
             clock['batches'] += 1
+            decided = True
         if time.perf_counter() - last > silence:
             raise TimeoutError(f'no answer for {silence:.0f} s; open: {[episode.name for episode in running.values()][:5]}')
+        yield decided
     return dict(clock, wall_s=time.perf_counter() - begun, render_busy=renders.busy)

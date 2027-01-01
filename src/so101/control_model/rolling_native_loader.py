@@ -5,6 +5,7 @@ from dataclasses import asdict
 import hashlib
 import itertools
 import json
+from pathlib import Path
 import sys
 import threading
 import time
@@ -15,6 +16,7 @@ from torch.utils.data import default_collate
 
 from so101.off_path import HISTORY, Shift
 from so101.sft_view import current
+from . import pauses
 from .blind_grasps import leave_out_the_roll
 from .dense_render_pool import DenseRenderPool
 from .rolling_resident import RollingResident, Snapshot, adopt, require, same_terms
@@ -24,6 +26,7 @@ VERSION = 'rolling-native-resident-v1'
 TASKS = ('view', 'grasp', 'place', 'push')
 LABELS = ('amodal_valid', 'amodal_features', 'amodal_sights', 'command_visibility', 'command_depth_m', 'command_depth_valid',
           'command_center_valid')
+BEFORE_LIFT = ('approach', 'descend', 'settle', 'close')  # Phases of a grasp that a place begins with in the same way.
 SEEN = 'seen_now', 'seen_future', 'seen_known'  # In a window's first row, where the policy is told what ``seen_command`` says.
 
 
@@ -110,6 +113,14 @@ class DatasetBridge:
                    roles=w[0]['command_roles'], catalog=self.catalog, off_path_seed=off_path_seed, **({'target_mask': True} if getattr(self.ds, 'target_mask', False) else {}))
         if (errors := getattr(self.ds, 'seen_command', None)) is not None:
             req['seen'] = dict(attempt=str(attempt or ep['recording_sha256']), errors=asdict(errors))
+        if (share := getattr(self.ds, 'open_table', 0.)):  # Windows of one state are shown the same.
+            name = str(attempt or ep['recording_sha256'])
+            req['open_table'] = int(hashlib.sha256(f'open:{name}'.encode()).hexdigest()[:8], 16) < share * 2 ** 32
+        if (goals := getattr(self.ds, 'told_places', None)) and ep['task'] == 'grasp' and off_path_seed is None and w[0].get('phase') in BEFORE_LIFT:
+            name = str(attempt or ep['recording_sha256'])  # Windows of one state are told the same.
+            if int(hashlib.sha256(f'told:{name}'.encode()).hexdigest()[:8], 16) < self.ds.told_place_share * 2 ** 32:
+                first = int(hashlib.sha256(f'goal:{name}'.encode()).hexdigest()[:8], 16)
+                req['told_place'] = [goals[(first + 7919 * k) % len(goals)] for k in range(40)]
         self.pool.submit(slot, ordinal, req)
         self.jobs[slot] = (ordinal, index, pile_id, seed, req)
 
@@ -129,12 +140,23 @@ class DatasetBridge:
         begin = f - HISTORY + 1
         original = rows[begin:f+51]
         rows[begin:f+51] = [r.copy() for r in original]
+        as_place = 'told_place' in req and len(data['labels'][0]['command_roles']) == 2
+        if as_place:
+            for r in rows[begin:f+51]:
+                r['command_roles'] = ['object', 'destination']
         off_path = data.get('off_path')
         try:
             if off_path and 'steps' in off_path:
                 shift_rows(rows[begin:f+51], off_path)
             sample = self.ds[index]
             assert payload.reads == 1
+            used = None
+            if getattr(self.ds, 'cut_pauses', False):
+                used = pauses.cut(sample, rows, f, self.ds.normalization())
+            if as_place:  # From the lift on a place goes another way: not taught.
+                sample['task'] = 'place'
+                phases = [rows[f + i].get('phase') for i in (range(len(sample['action_is_pad'])) if used is None else used)]
+                sample['action_is_pad'] |= torch.from_numpy(np.maximum.accumulate([p not in BEFORE_LIFT for p in phases]))
             if 'target_mask' in req:
                 sample['target_mask'] = torch.from_numpy(np.unpackbits(np.frombuffer(data['target_mask'], np.uint8)).reshape(240, 320).astype(bool))
                 if 'seen' in req:  # Every window has the same entries, or they would not form a batch.
@@ -143,6 +165,11 @@ class DatasetBridge:
                     sample['has_goal'] = torch.tensor(shown is not None)
             if (first := getattr(self.ds, 'blind_grasps', None)) is not None:
                 leave_out_the_roll(sample, req['frames'][0] < first.get(ep['recording_id'], 0), self.ds.normalization())
+            if (untaught := getattr(self.ds, 'untaught_moments', None)) and (spans := untaught.get('/'.join(Path(ep['dense_recording']).parts[-2:]))):
+                # Steps that begin inside one of these spans of seconds are not taught; the rest of the window is.
+                times = np.array([rows[f + i]['elapsed'] for i in (range(len(sample['action_is_pad'])) if used is None else used)])
+                for start, end in spans:
+                    sample['action_is_pad'] |= torch.from_numpy((times >= start - 1e-3) & (times <= end + 1e-3))
         finally:
             rows[begin:f+51] = original
             self.ds.wrist_rgb_provider = saved

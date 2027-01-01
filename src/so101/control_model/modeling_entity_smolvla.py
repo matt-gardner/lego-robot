@@ -32,6 +32,7 @@ from so101.control_model.flow_rl import (
 )
 from so101.control_model.mask_head import FILE as MASK_FILE, predicted_masks
 from so101.control_model.seen_command import SIZE as SEEN_SIZE
+from so101.control_model import told_distance
 
 
 @dataclass
@@ -218,8 +219,15 @@ class EntityModelConfig:
     seen_command: bool = False
     # Trained image parts, see ``image_parts``: None for none, 0 for the connector alone, N for the last N encoder layers as well.
     image_layers: int | None = None
+    # About how far the piece lies from the goal along the table, worked out from the told directions and the joints, see
+    # ``told_distance``: None for a model without it, else the constants of its arm and normalization.
+    told_distance: dict | None = None
 
     def __post_init__(self) -> None:
+        if self.told_distance is not None:
+            if not self.seen_command:
+                raise ValueError("The told distance is worked out from seen_command")
+            told_distance.check(self.told_distance)
         if self.motion_inputs is not None:
             expected = {"kind", *MOTION_STATISTICS}
             if set(self.motion_inputs) != expected or self.motion_inputs["kind"] not in MOTION_KINDS[1:]:
@@ -329,6 +337,22 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             self.hidden_past = nn.Embedding(1, text_hidden)
         if entity_config.seen_command:
             self.no_box = nn.Embedding(1, text_hidden)  # Last for the same reason. It stands where the box's numbers would.
+        if entity_config.told_distance is not None:
+            self._init_told_distance()
+
+    def _init_told_distance(self) -> None:
+        # Starts at zero, so that the model with it is the model without it until it is trained.
+        self.told_distance_proj = nn.Linear(told_distance.SIZE, self.entity_norm.weight.numel(), bias=False)
+        nn.init.zeros_(self.told_distance_proj.weight)
+
+    def open_told_distance(self, found: dict) -> EntityModelConfig:
+        """Give a model without the told distance this input; returns its new settings."""
+        if self.entity_config.told_distance is not None:
+            raise ValueError("This model has the told distance already")
+        self.entity_config = replace(self.entity_config, told_distance=found)
+        self._init_told_distance()
+        self.told_distance_proj.to(device=self.entity_norm.weight.device, dtype=self.entity_norm.weight.dtype)
+        return self.entity_config
 
     def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
         """Per history frame: last applied target minus measured joint, and joint change since the frame before.
@@ -379,6 +403,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         depth_known: Tensor,
         camera_position: Tensor,
         entity_mask: Tensor,
+        joints: Tensor | None = None,
     ) -> Tensor:
         roles = role_embeddings(self, role_tokens, role_attention_mask)
         if self.entity_config.seen_command:
@@ -389,6 +414,12 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             told = first(boxes[..., :-1].to(dtype=first.weight.dtype)) + (1 - there) * self.no_box.weight.to(dtype=first.weight.dtype)
             for layer in rest:
                 told = layer(told)
+            if self.entity_config.told_distance is not None:
+                found = self.entity_config.told_distance
+                goal = told_distance.goal_rows(found, role_tokens, role_attention_mask, entity_mask)
+                far = told_distance.shown(*told_distance.distance(found, boxes, joints, goal, entity_mask))
+                extra = self.told_distance_proj(far.to(dtype=told.dtype))
+                told = told + extra[:, None] * goal[..., None].to(dtype=told.dtype)
             embeddings = self.entity_norm(roles + told)
             return embeddings * entity_mask.unsqueeze(-1).to(dtype=embeddings.dtype)
         # Positive mean extent encodes a known 2-D box. Unknown geometry has
@@ -441,6 +472,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
+            history_state[:, -1],
         )
         history = torch.cat((history_state, history_action), dim=-1)
         first, *rest = self.history_motion_proj
@@ -921,6 +953,8 @@ def save_entity_checkpoint(
         config_data.pop("motion_inputs")
     if entity_config.image_layers is None:
         config_data.pop("image_layers")
+    if entity_config.told_distance is None:
+        config_data.pop("told_distance")
     for name in ("role_only_tracking", "hideable_past", "open_prefix", "seen_command"):  # Older code can read a checkpoint without them.
         if not config_data[name]:
             config_data.pop(name)
@@ -995,6 +1029,8 @@ def load_entity_checkpoint(
         policy.model.vlm_with_expert.lm_expert.to(dtype=dtypes[name])
     source_state = torch.load(path / "model.pt", map_location="cpu", weights_only=True)
     target_state = policy.state_dict()
+    if (entity_config.told_distance is not None) != ("model.told_distance_proj.weight" in source_state):
+        raise ValueError("Settings and weights disagree about the told distance")
     grasp_keys = {"model.current_grasp_head.weight", "model.current_grasp_head.bias"}
     if entity_config.current_grasp_prediction:
         if any(key not in source_state or source_state[key].shape != target_state[key].shape

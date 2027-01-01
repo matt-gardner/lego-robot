@@ -58,10 +58,13 @@ def length_advantages(groups, references, weight):
 def executed_log_prob(sample, mean, std, steps, final):
     """Log-probability per row of the first ``steps[row]`` action steps; in the ``final`` denoising step only of the joints."""
     counted = torch.arange(sample.shape[1], device=sample.device)[None] < steps[:, None]
+    return (step_log_prob(sample, mean, std, final) * counted).sum(1)
+
+
+def step_log_prob(sample, mean, std, final):
+    """Log-probability of every action step of every row, ``[rows, action steps]``."""
     parts = -.5 * ((sample - mean) / std).square() - math.log(std) - .5 * math.log(2 * math.pi)
-    if final:
-        parts = parts[..., :JOINTS]
-    return (parts * counted[..., None]).sum((1, 2))
+    return (parts[..., :JOINTS] if final else parts).sum(-1)
 
 
 @dataclass
@@ -69,6 +72,7 @@ class Path:
     """How a batch of action chunks was denoised. ``latents`` is [denoising steps + 1, rows, action steps, values]."""
     latents: torch.Tensor
     noise_scale: float
+    probs: torch.Tensor = None  # As it was drawn: the log-probability of each action step, [denoising steps, rows, action steps].
 
     def steps(self):
         count = len(self.latents) - 1
@@ -76,7 +80,7 @@ class Path:
             yield self.latents[i], self.latents[i + 1], 1. - i / count, 1. / count, i == count - 1
 
     def rows(self, which):
-        return Path(self.latents[:, which], self.noise_scale)
+        return Path(self.latents[:, which], self.noise_scale, None if self.probs is None else self.probs[:, which])
 
 
 @torch.no_grad()
@@ -86,12 +90,13 @@ def sample_path(velocity, shape, count, noise_scale, seeds, device):
         raise ValueError('exploration needs a positive noise scale')
     sources = [torch.Generator().manual_seed(int(seed)) for seed in seeds]
     noise = torch.stack([torch.randn((count + 1, *shape), generator=source) for source in sources], 1).to(device)
-    latents = [noise[0]]
+    latents, probs = [noise[0]], []
     for i in range(count):
         time = torch.full((len(seeds),), 1. - i / count, device=device)
         mean, std = transition_distribution(latents[-1], velocity(latents[-1], time), 1. - i / count, 1. / count, noise_scale)
         latents.append(mean + std * noise[i + 1])
-    return Path(torch.stack(latents), noise_scale)
+        probs.append(step_log_prob(latents[-1], mean, std, i == count - 1))
+    return Path(torch.stack(latents), noise_scale, torch.stack(probs))
 
 
 def log_probs(velocity, path, steps):
@@ -165,7 +170,10 @@ class Learner:
         self.velocity, self.sft_loss, self.clip, self.most_change = velocity, sft_loss, clip, most_change
         self.gradient_clip, self.batch, self.device, self.settle = gradient_clip, batch, device, settle
         self.optimizer = torch.optim.AdamW(self.parameters, lr=learning_rate, weight_decay=1e-10)
-        self.sft_weight, self.sizes, self.undone = None, [], 0
+        self.sft_weight, self.sizes, self.undone, self.last_rows = None, [], 0, []
+        self.between = lambda: None  # Other work, done between two batches of the gradient, while the weights stand still.
+        self.most_stale, self.most_outside = .05, 1.  # A step that puts more than this share of the probabilities outside the clip is taken back and repeated at half the rate.
+        self.use_stored, self.stored, self.apart = False, None, []  # Whether the probability a decision was drawn with is the old one; else what the present weights give it, right only if they acted.
         self.sft_share, self.most_decisions, self.rng = sft_share, most_decisions, np.random.default_rng(seed)
 
     def _decisions(self, episode, value):
@@ -196,13 +204,17 @@ class Learner:
         self.sft_weight, self.sizes, self.undone = state['sft_weight'], list(state['sizes']), state['undone']
         self.rng.bit_generator.state = state['rng']
 
-    def _batches(self, rows, noise_scale):
+    def _batches(self, rows, noise_scale, between=lambda: None):
         """Always ``self.batch`` rows: the last batch is filled up with a repeated row of advantage 0, which adds no gradient."""
         for at in range(0, len(rows), self.batch):
+            between()
             tidy()
             some = rows[at:at + self.batch]
             some = [*some, *[(some[-1][0], 0.)] * (self.batch - len(some))]
             latents = torch.stack([row['latents'] for row, _ in some], 1).to(self.device)
+            self.stored = None
+            if all('probs' in row for row, _ in some):  # What the weights that acted gave it; they may be older than these.
+                self.stored = torch.stack([row['probs'][:, :row['rows']].sum(1) for row, _ in some], 1).to(self.device)
             yield (self.velocity([row['sample'] for row, _ in some]), Path(latents, noise_scale), torch.tensor([row['rows'] for row, _ in some], device=self.device),
                    torch.tensor([value for _, value in some], dtype=torch.float32, device=self.device))
 
@@ -212,11 +224,123 @@ class Learner:
     def _gradient(self, rows, noise_scale, scale):
         """Add the gradient of ``rows``. Returns the loss, the log-probabilities of every batch and the most memory held."""
         loss, found, peak = 0., [], 0
-        for velocity, path, steps, advantage in self._batches(rows, noise_scale):
-            part, _, now = policy_backward(velocity, path, steps, None, advantage, self.clip, scale)
+        for velocity, path, steps, advantage in self._batches(rows, noise_scale, self.between):
+            stored = self.stored
+            part, _, now = policy_backward(velocity, path, steps, stored if self.use_stored else None, advantage, self.clip, scale)
+            if stored is not None:
+                self.apart.append((now - stored)[:, advantage != 0].flatten().cpu())
             peak = max(peak, _held())
             loss, found = loss + part, [*found, now]
         return loss, found, peak
+
+    def _apart_from_stored(self, rows, noise_scale):
+        """How far the present weights are from the probabilities the tries were drawn with: mean change and share outside the clip."""
+        moved = []
+        with torch.no_grad():
+            for i, (velocity, path, steps, _) in enumerate(self._batches(rows, noise_scale)):
+                if self.stored is None:
+                    raise ValueError('several steps need the probabilities the tries were drawn with')
+                moved.append((current_log_probs(velocity, path, steps) - self.stored)[:, :len(rows) - i * self.batch].flatten())
+        moved = torch.cat(moved)
+        return (float(moved.abs().mean()) if torch.isfinite(moved).all() else math.inf), float(((moved.exp() - 1).abs() > self.clip).float().mean())
+
+    @torch.no_grad()
+    def now_probs(self, noise_scale):
+        """What the present weights give the decisions last learned from, batch by batch."""
+        return [current_log_probs(velocity, path, steps) for velocity, path, steps, _ in self._batches(self.last_rows, noise_scale)]
+
+    @torch.no_grad()
+    def moved_since(self, before, noise_scale):
+        """How far the weights have gone from ``now_probs`` of earlier, on the same decisions: mean change and share outside the clip."""
+        moved = torch.cat([(now - then)[:, :len(self.last_rows) - i * self.batch].flatten() for i, (now, then) in enumerate(zip(self.now_probs(noise_scale), before, strict=True))])
+        return dict(change_mean=round(float(moved.abs().mean()), 6), ratio_outside_clip=round(float(((moved.exp() - 1).abs() > self.clip).float().mean()), 6))
+
+    def several(self, groups, noise_scale, passes=3, parts=4, enough=.15, too_far=.2):
+        """Several steps on the same tries. The old probability is always the one a decision was drawn with, so the clip holds for all steps together.
+
+        Every try counts the same, however long it is: its value is shared among its decisions. After each pass the
+        share of probabilities outside the clip is measured on all rows: from ``enough`` on it ends, and a pass that
+        ends above ``too_far`` is taken back. If that was the first, it is repeated at half the rate, up to three times,
+        or the tries would have been played for nothing. Each step has the SFT loss in it, as in ``update``.
+        """
+        values, mixed = advantages([[episode.success for episode in group] for group in groups])
+        chosen = [(episode, float(value)) for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value and len(episode.decisions)]
+        report = dict(groups=len(groups), mixed=mixed, tries=len(chosen), applied=False, passes=[], learning_rate=self.optimizer.param_groups[0]['lr'])
+        if not chosen:
+            return dict(report, decisions=0, why='no try has a value')
+        usual, rows = float(np.mean([len(episode.decisions) for episode, _ in chosen])), []
+        for episode, value in chosen:
+            here, most = episode.decisions, min(len(episode.decisions), self.most_decisions or len(episode.decisions))
+            rows += [(here[i], value * usual / most) for i in sorted(self.rng.choice(len(here), most, replace=False))]
+        report.update(decisions=len(rows))
+        self.last_rows = rows
+        self.phase('compare')
+        before = self._apart_from_stored(rows, noise_scale)
+        report.update(stored_apart_mean=before[0], stored_outside_clip=before[1])
+        if before[1] > self.most_stale:
+            return dict(report, why=f'not applied: {before[1]:.0%} of the probabilities the tries were drawn with are outside the clip')
+        parts = max(1, min(parts, len(rows) // self.batch or 1))
+        done = halved = 0
+        while True:
+            kept = [parameter.detach().clone() for parameter in self.parameters], copy.deepcopy(self.optimizer.state_dict())
+            order, losses, norms = self.rng.permutation(len(rows)) if parts > 1 else np.arange(len(rows)), [], []
+            for own in np.array_split(order, parts):
+                self.optimizer.zero_grad(set_to_none=True)
+                self.phase('gradient')
+                total = 0.
+                for velocity, path, steps, advantage in self._batches([rows[i] for i in own], noise_scale, self.between):
+                    total += policy_backward(velocity, path, steps, self.stored, advantage, self.clip, parts / len(chosen))[0]
+                policy_norm, gradients = self._norm(), [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
+                self.optimizer.zero_grad(set_to_none=True)
+                tidy(0)
+                self.phase('sft')
+                sft = self.sft_loss()
+                if sft.requires_grad:
+                    sft.backward()
+                sft_norm = self._norm()
+                if self.sft_weight is None:
+                    self.sizes.append(self.sft_share * policy_norm / max(sft_norm, 1e-12))
+                weight = self.sft_weight if self.sft_weight is not None else sum(self.sizes) / len(self.sizes)
+                if len(self.sizes) >= self.settle:
+                    self.sft_weight = weight
+                for parameter, gradient in zip(self.parameters, gradients, strict=True):
+                    if parameter.grad is not None:
+                        parameter.grad.mul_(weight)
+                    if gradient is not None:
+                        parameter.grad = gradient if parameter.grad is None else parameter.grad.add_(gradient)
+                del gradients
+                size = float(torch.nn.utils.clip_grad_norm_(self.parameters, self.gradient_clip))
+                if not (math.isfinite(size) and math.isfinite(total)):
+                    self._back(*kept)
+                    raise FloatingPointError('the gradient is not finite')
+                self.optimizer.step()
+                losses.append(total)
+                norms.append([policy_norm, sft_norm])
+            self.optimizer.zero_grad(set_to_none=True)
+            self.phase('compare')
+            change, outside = self._apart_from_stored(rows, noise_scale)
+            back = outside > too_far or not math.isfinite(change)
+            report['passes'].append(dict(change_mean=change, ratio_outside_clip=outside, policy_loss=float(np.mean(losses)), norms=np.mean(norms, 0).round(4).tolist(), taken_back=back))
+            if back:
+                self._back(*kept)
+                if report['applied'] or halved == 3:
+                    break
+                halved += 1  # Nothing learned yet: the first pass again, at half the rate, which stays.
+                for group in self.optimizer.param_groups:
+                    group['lr'] /= 2
+                report.update(learning_rate=self.optimizer.param_groups[0]['lr'])
+                continue
+            done += 1
+            report.update(applied=True, change_mean=change, ratio_outside_clip=outside, steps=done * parts, sft_weight=weight)
+            if outside >= enough or done == passes:
+                break
+        return report
+
+    def _back(self, values, memory):
+        with torch.no_grad():
+            for parameter, value in zip(self.parameters, values, strict=True):
+                parameter.copy_(value)
+        self.optimizer.load_state_dict(memory)
 
     def update(self, groups, noise_scale, references=None):
         """One update, tried again from the same state if the graphics memory runs out, as it may when other programs share it.
@@ -253,6 +377,7 @@ class Learner:
         """
         values, mixed = advantages([[episode.success for episode in group] for group in groups])
         rows = [pair for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value for pair in self._decisions(episode, float(value))]
+        self.apart = []
         report = dict(groups=len(groups), mixed=mixed, decisions=len(rows), applied=False, undone=False)
         episodes, length_rows = sum(int(bool(value)) for some in values for value in some), []
         if self.length_weight:
@@ -284,7 +409,13 @@ class Learner:
             del here
             self.optimizer.zero_grad(set_to_none=True)
         clock.append(time.perf_counter())
-        tidy()
+        if self.apart:  # Drawn against computed anew: rounding only if the same weights acted, else how far they have moved since.
+            apart = torch.cat(self.apart)
+            report.update(stored_apart_mean=float(apart.abs().mean()), stored_apart_most=float(apart.abs().max()), stored_outside_clip=float(((apart.exp() - 1).abs() > self.clip).float().mean()))
+            if report['stored_outside_clip'] > self.most_stale:  # Drawn by weights too far from these: a few extreme ratios would make the step.
+                self.optimizer.zero_grad(set_to_none=True)
+                return dict(report, policy_norm=policy_norm, why=f"not applied: {report['stored_outside_clip']:.0%} of the probabilities the tries were drawn with are outside the clip")
+        tidy(0)
         self.phase('sft')
         sft = self.sft_loss()
         if sft.requires_grad:  # Otherwise its gradient is there already.
@@ -355,11 +486,11 @@ class Learner:
             self.rates, tried = (), []
         for attempt in range(self.tries):  # The gradient costs minutes, another step with it half a minute.
             size = go(rate)
-            if size <= self.most_change:
+            kept = size <= self.most_change and tried[-1]['ratio_outside_clip'] <= self.most_outside
+            if kept:
                 break
             back()
             rate /= 2
-        kept = size <= self.most_change
         for group in self.optimizer.param_groups:
             group['lr'] = rate
         clock.append(time.perf_counter())

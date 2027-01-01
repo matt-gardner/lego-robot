@@ -16,6 +16,15 @@ from .seen_command import Errors
 from .seen_scene import jaws_of
 
 
+def free_goal(candidates, trajectory, frame):
+    """The first of these places on the table that lies clear of all pieces and away from the told one, or None."""
+    bodies, own = np.asarray(trajectory['body_poses_xyz_wxyz'][frame])[:, :2], trajectory.command['target_index']
+    for goal in candidates:
+        if np.linalg.norm(bodies - goal, axis=1).min() > .035 and .06 < np.linalg.norm(bodies[own] - goal) < .3:
+            return [float(v) for v in goal]
+    return None
+
+
 def off_path_window(scene, trajectory, frame, seed):
     """Move the arm in ``scene`` beside its recorded path around ``frame``, if this window allows it."""
     from so101.off_path import HISTORY, HORIZON, robot_of, shift_window, shifted
@@ -47,14 +56,14 @@ class Owner:
             raise RuntimeError('production renderer mismatch')
         return scene
 
-    def bind(self, trajectory, pile):
+    def bind(self, trajectory, pile, told_goal=None):
         """Point the scene at a recording. ``build`` means the pile's bodies were replaced, not that anything was compiled."""
         p = self.p
         root = Path(os.environ.get('SO101_LDRAW_SOURCE', DEFAULT_LDRAW))
         files = [root/'complete.zip', root/'ldraw/LDConfig.ldr', PROFILES/'dense_arm_visual_v1.npz', PROFILES/'pile_pathtrace_v1.json']
         resources = [file_digest(stamp(f)) for f in files]
         doc = trajectory.doc
-        identity = (pile, str(trajectory.folder), doc['motion_sha256'], digest(trajectory.command), resources)
+        identity = (pile, str(trajectory.folder), doc['motion_sha256'], digest(trajectory.command), resources, *([tuple(told_goal)] if told_goal else []))
         if identity == self.binding:
             return 'resident'
         static = (pile, topology(trajectory.parts, trajectory.static_boxes, resources))
@@ -62,6 +71,8 @@ class Owner:
             p.scene = self._open(trajectory)
         else:
             p.scene.bind_trajectory(trajectory)
+        if told_goal:  # The way to the piece is the same for a grasp and a place: this window is told as a place (coordinator, Dec 31). Any other window binds anew.
+            p.scene.phrase, p.scene.goal = 'place', np.asarray([*told_goal, -.003])
         operation = 'rebind' if static == self.static else 'build'
         self.generation += operation == 'build'
         p.amodal = LiveAmodal(p.scene)
@@ -73,11 +84,21 @@ class Owner:
         p = self.p
         p.guard()
         if 'catalog' in request and Path(request['catalog']) != self.admit.view.root:
-            self.admit = Admission(request['catalog'])
+            others = self.__dict__.setdefault('others', {})  # The continuous loop goes back and forth between the large set and small new ones (Dec 31).
+            others[self.admit.view.root] = self.admit
+            self.admit = others.pop(Path(request['catalog']), None) or Admission(request['catalog'])
         source, md, rows, trajectory = self.admit.check(request)
         begin_bind = time.monotonic()
         had_scene = self.static is not None
-        op = self.bind(trajectory, request['pile_sha256'])
+        goal = free_goal(request['told_place'], trajectory, rows[0]['source_frame']) if request.get('told_place') else None
+        if goal:
+            assert trajectory.command['phrase'] == 'grasp' and request.get('off_path_seed') is None and not request.get('reuse_label_window')
+            for row in rows:
+                row['command_roles'] = ['object', 'destination']
+        op = self.bind(trajectory, request['pile_sha256'], goal)
+        # Matt's table is open: this window without the walls. They only sink under the table, so the scene stays the same one and costs nothing.
+        p.scene.static_boxes = [[[box[0][0], box[0][1], box[0][2] - 5.], *box[1:]] for box in trajectory.static_boxes] if request.get('open_table') else trajectory.static_boxes
+        p.scene.renderer.shown = None
         bind_s = time.monotonic() - begin_bind
         p.current, p.images = source, []
         off_path = None
