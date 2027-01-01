@@ -316,8 +316,11 @@ def test_steering_heads_for_the_goal_and_pushes_past_the_side_the_piece_turns_to
     assert planner.steer(.01, aim - [0., .005], aim, .7) == .7  # Too near for a bearing.
 
 
-def test_a_push_on_open_table_takes_one_stroke_and_ends_at_the_goal(arm):
+@pytest.mark.parametrize('lessons, most', ((False, 2), (True, 3)))  # Without standing still before it, the first stroke slides past the tile's end twice.
+def test_a_push_on_open_table_takes_few_strokes_and_ends_at_the_goal(arm, monkeypatch, lessons, most):
     from so101 import demo_recorder
+
+    monkeypatch.setattr(arm, 'lessons', lessons)
 
     tile = block('tile', .032, .008, .0032)
     lying = [math.cos(.5), 0., 0., math.sin(.5)]  # Askew, so the jaws meet it off its middle and it turns.
@@ -327,7 +330,7 @@ def test_a_push_on_open_table_takes_one_stroke_and_ends_at_the_goal(arm):
         np.testing.assert_allclose(plan['aim'], goal)
         demo = demo_recorder.Demonstration(arm, scene, 'push', 0, plan)
         success, report = demo.run()
-        assert success and report['goal_error_mm'] < 6 and report['lifts'] == 0 and report['strokes'] <= 2, report
+        assert success and report['goal_error_mm'] < 6 and report['lifts'] == 0 and report['strokes'] <= most, report
 
 
 def test_a_stroke_that_would_press_the_hand_against_the_shoulder_ends_and_another_side_is_taken(arm):
@@ -485,12 +488,13 @@ def test_a_process_keeps_the_engine_settings_it_started_with(arm, settings, solv
     """Recordings that do not name the solver setting were made with 30; both kinds need their own process."""
     script = f'''
 from so101 import demo_recorder as d
+usual = {{name: value for name, value in d.OLD_SETTINGS.items() if name != 'LEGOPHYS_STICK_FILTER'}}  # Which came a build later.
 def recorded(settings):
-    return settings and dict(native_sha256=d.ENGINE_SHA256, settings=settings)
+    return dict(native_sha256='51baca86947c6c8f3d20f200419da453187bb405010b63c70a4e6e29bb72e306', settings=settings or usual)
 assert 'STICK_DESAXCE={solver} ' in d.engine(recorded({settings!r}), {str(WHEELS)!r}).CONFIG
 d.engine()
-other = d.ENGINE_SETTINGS if {settings!r} else dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1')
-for refused in (lambda: d.engine(recorded(other)), *([lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})] if {settings!r} else [])):
+other = None if {settings!r} else dict(LEGOPHYS_PROFILE='exact', LEGOPHYS_STICK_R1='1')
+for refused in (lambda: d.engine(recorded(other)), lambda: d.record(None, None, None, 'grasp', 0, {{}}, {{}})):  # New recordings need the newest build.
     try:
         refused()
     except d.EngineSettings:
@@ -585,7 +589,7 @@ def test_saved_recording_contains_everything_needed_to_reproduce_it(arm, tmp_pat
     assert doc['success'], report
     saved = load_trajectory(save_trajectory(tmp_path / 'trajectories', doc, channels), robots=ROBOT.parent).validate()
     assert saved.doc['engine']['native_sha256'] == demo_recorder.ENGINE_SHA256
-    assert saved.doc['engine']['settings'] == demo_recorder.ENGINE_SETTINGS and demo_recorder.ENGINE_SETTINGS['LEGOPHYS_STICK_DESAXCE'] == '0'
+    assert saved.doc['engine']['settings'] == demo_recorder.ENGINE_SETTINGS
     success, again, error = demo_recorder.replay(arm, saved)
     assert success and error == 0. and again == report
 

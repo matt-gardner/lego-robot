@@ -51,7 +51,7 @@ def same(one, other):
 
     assert (one['success'], one['failure'], one['furthest'], one['late_start']) == (other['success'], other['failure'], other['furthest'], other['late_start'])
     assert one['measured'].keys() == other['measured'].keys() and one['progress'].keys() == other['progress'].keys()
-    if tuple(map(int, legophys.__version__.split('.')[:3])) >= (0, 6, 21):
+    if tuple(map(int, legophys.__version__.split('-')[0].split('.')[:3])) >= (0, 6, 21):  # 0.7.0-rc6 is later too.
         assert one == other
 
 
