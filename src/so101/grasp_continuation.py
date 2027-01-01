@@ -182,7 +182,7 @@ def nearest_grasps(arm, scene, target, toward, seed, finer=True):
                 found.append((float(cost), site, turn, lean, heading, pitch))
     found = sorted(found, key=lambda row: row[0])
     found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
-    return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
+    return numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer and not limits.raised else [])) if arm.lessons else found
 
 
 def finer_grasps(arm, scene, target, toward, seed):
@@ -236,7 +236,7 @@ def recorded_grasps(arm, scene, target, toward, finer=True):
                 found.append(((wide, twisted, rank, turned, number), (float(np.linalg.norm(site - toward[:3]) + LEVER * turned), site, turn, lean, heading, pitch)))
     found = [option for _, option in sorted(found, key=lambda row: row[0])]
     found = list(raised_hands(arm, seed, found, limits.raised)) if limits.raised else found
-    return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer else [])) if arm.lessons else found
+    return seed, numbered(found + (finer_grasps(arm, scene, target, toward, seed) if finer and not limits.raised else [])) if arm.lessons else found
 
 
 def low_beside(hand, points, low=LOW):
@@ -812,9 +812,18 @@ class Continuation:
         near = min(plan['opened'], plan['meets'] + .05)
         demo.phase('close').move([np.r_[plan['at'] + lead, near], np.r_[plan['grip'] + lead, plan['meets']], np.r_[plan['grip'] + lead, CLOSED]], 1.)
         recorder.hold(.3)
+        self.lift_as_planned()
+
+    def lift_as_planned(self):
+        """Raise the piece as high as the plan says."""
+        plan = self.demo.plan
         height = self.arm.site(np.r_[plan['lift'], CLOSED])[2] - self.arm.site(np.r_[plan['grip'], CLOSED])[2]
-        rows = None if self.arm.lessons else straight_rise(self.arm, recorder.request, height)
+        rows = self.straight_up(self.recorder.request, (height,))
         self.lift(rows[-1] if rows else plan['lift'], rows=rows)
+
+    def straight_up(self, joints, heights):
+        """``straight_rise`` by the first of these heights that the arm can, empty if it can none or is not to lift so."""
+        return next((rows for height in heights if (rows := straight_rise(self.arm, joints, height))), []) if self.arm.straight_lift else []
 
     def lift(self, joints, speed=None, rows=()):
         """Raise the piece; with ``speed`` as the rest of a lift that has begun, with ``rows`` through these joints."""
@@ -844,7 +853,7 @@ class Continuation:
                 recorder.move([np.r_[joints[:5], CLOSED]], .5 if self.pressed else CLOSE_S)
         recorder.hold(0. if self.pressed and not shut_s else HOLD_S - shut_s)
         done = max(0., float(demo.pose[2] - demo.start[2])) if self.pressed and shut_s else 0.  # Of the lift.
-        rows = [] if self.arm.lessons or done > .001 else next((rows for d in lifts if (rows := straight_rise(self.arm, joints, d))), [])
+        rows = [] if done > .001 else self.straight_up(joints, lifts)
         raised = rows[-1] if rows else next((q for d in lifts if (q := move_hand(self.arm, joints, (0., 0., max(0., d - done)))) is not None), None)
         if raised is None:
             raise demo_recorder.Failed('cannot rise any further')

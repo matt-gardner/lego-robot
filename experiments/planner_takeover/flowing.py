@@ -80,7 +80,7 @@ class Flow:
         self.pushed = float(np.linalg.norm(demo.pose[:3] - before))
         opened, near = way[-1][5] if len(way) else plan['opened'], min(plan['opened'], plan['meets'] + .05)
         self.close_along(way[len(way) - early:], [np.r_[plan['at'], opened], np.r_[plan['at'], near], np.r_[plan['grip'], plan['meets']], np.r_[plan['grip'], CLOSED]])
-        self.lift(plan['lift'])
+        self.lift_as_planned()
 
     def carry_on(self):
         recorder = self.recorder
@@ -88,12 +88,13 @@ class Flow:
             return super().carry_on()
         joints = recorder.request.copy()
         self.close_along([], [joints, np.r_[joints[:5], CLOSED]])
-        raised = next((q for d in grasping.LIFTS if (q := grasping.move_hand(self.arm, joints, (0., 0., d))) is not None), None)
+        rows = self.straight_up(joints, grasping.LIFTS)
+        raised = rows[-1] if rows else next((q for d in grasping.LIFTS if (q := grasping.move_hand(self.arm, joints, (0., 0., d))) is not None), None)
         if raised is None:
             raise grasping.demo_recorder.Failed('cannot rise any further')
         turn = grasping.rotation(self.arm.site(joints)[3:])
         self.demo.plan = dict(heading=float(np.arctan2(turn[1, 0], turn[0, 0])), pitch=0.)
-        self.lift(raised)
+        self.lift(raised, rows=rows)
 
 
 class KeepsOthers(Flow):
