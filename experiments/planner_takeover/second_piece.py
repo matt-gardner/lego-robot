@@ -16,12 +16,20 @@ from so101.pile_state import load_pile
 ALONG, LIFTED, LOOKS, TICKS, TRUSTED = .020, .005, 12, 3, .7  # Metres that another piece ends higher than at the start of the answer; metres that the told one has risen where the looks begin; looks at the lift, and ticks of each; share of looks at which the arm must be seen to touch the told piece, which it holds throughout: with fewer a touch of another one could be missed too.
 
 
-def along(motion, tick, target):
-    """``(frame of the start, pieces that come up with the told one)``."""
+def carried(motion, tick, target, place=False):
+    """``(frame of the start, last frame with the told piece in the hand, pieces that come up with it)``.
+
+    A grasp ends with the piece in the hand. In a place the piece is carried from its first rise until it is down to 5 mm over where it ends, and a piece counts that comes up at any time of it."""
     poses = motion['body_poses_xyz_wxyz'][..., 2].astype(float)
-    start = int(np.searchsorted(motion['time_s'], tick * DT - 1e-6))
+    start, last = int(np.searchsorted(motion['time_s'], tick * DT - 1e-6)), len(poses) - 1
     up = poses[-1] - poses[start]
-    return start, [int(k) for k in np.flatnonzero(up > ALONG) if k != target]
+    if place:
+        high = np.flatnonzero(poses[start:, target] > max(poses[start, target], poses[-1, target]) + LIFTED)
+        if not len(high):
+            return start, last, []
+        last = start + int(high[-1])
+        up = poses[start + int(high[0]):last + 1].max(0) - poses[start]
+    return start, last, [int(k) for k in np.flatnonzero(up > ALONG) if k != target]
 
 
 def study(arm, folder, piles):
@@ -31,10 +39,10 @@ def study(arm, folder, piles):
     target = doc['command']['target_index']
     with np.load(folder / 'motion.npz') as file:
         motion = {key: file[key] for key in ('time_s', 'body_poses_xyz_wxyz', 'tick_joint_positions_rad', 'requested_joint_targets_rad')}
-    start, others = along(motion, doc['correction']['decision_tick'], target)
+    start, last, others = carried(motion, doc['correction']['decision_tick'], target, doc['command']['phrase'] == 'place')
     if not others:
         return dict(along=[], clamped=[], told=None)
-    pile, heights = load_pile(Path(piles) / doc['pile_id']), motion['body_poses_xyz_wxyz'][:, target, 2].astype(float)
+    pile, heights = load_pile(Path(piles) / doc['pile_id']), motion['body_poses_xyz_wxyz'][:last + 1, target, 2].astype(float)
     risen = np.flatnonzero(heights[start:] - heights[start] > LIFTED) + start
     if not len(risen):
         return dict(along=others, clamped=others, told=0., gap_mm=0.)
@@ -54,7 +62,7 @@ def study(arm, folder, piles):
             now |= set(grasping.arm_touches(world))
         touched |= now
         told += target in now
-    late = np.linspace(len(heights) * .8, len(heights) - 1, 3).astype(int)
+    late = np.linspace(len(heights) * .8, last, 3).astype(int) if doc['command']['phrase'] == 'grasp' else frames[::3]
     gap = finger_gap(arm, pile, motion['body_poses_xyz_wxyz'][late].astype(float), [motion['tick_joint_positions_rad'][min(len(motion['tick_joint_positions_rad']) - 1, round(float(motion['time_s'][frame]) / DT))].astype(float) for frame in late], others)
     return dict(along=others, clamped=[piece for piece in others if piece in touched], told=told / len(frames), gap_mm=round(gap * 1e3, 2))
 

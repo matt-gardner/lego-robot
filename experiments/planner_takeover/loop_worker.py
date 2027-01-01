@@ -111,7 +111,7 @@ def audited(folder):
         twin_rule.keep(folder, facts)
         if why:
             named.append(why)
-        if not named and json.loads((folder / 'trajectory.json').read_text())['command']['phrase'] == 'grasp' and second_piece.verdict(second_piece.study(place_error.ARM, folder, DATA / 'data/piles')) in ('clamped', 'unknown'):
+        if not named and json.loads((folder / 'trajectory.json').read_text())['command']['phrase'] in ('grasp', 'place') and second_piece.verdict(second_piece.study(place_error.ARM, folder, DATA / 'data/piles')) in ('clamped', 'unknown'):
             named.append('holds a second piece')  # One that only rides on the told piece is no fault (coordinator, 1 January).
         return dict(folder=str(folder), named=named, frames=dict(seen=sight.get('seen150'), start=sight['start'], closes=sight['closes']), turn_deg=round(row['start_turn'], 1), side_mm=round(row['start_side'], 1))
     except Exception as error:
