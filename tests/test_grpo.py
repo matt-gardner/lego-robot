@@ -156,7 +156,7 @@ def test_where_all_succeed_the_shorter_one_counts_and_where_none_does_nothing(no
     assert won[0] == pytest.approx(-won[1]) and won[0] == pytest.approx(.5 * .7 * .25) and not lost.any() and not none.any()
 
 
-NEEDED = dict(weights='w', server='s', starts_file='f', recordings='r', robots='o', panel='p', barred_piles='b')
+NEEDED = dict(weights='w', server='s', server_memory='m', starts_file='f', recordings='r', robots='o', panel='p', barred_piles='b')
 
 
 def write(folder, text=''):

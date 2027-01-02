@@ -4,6 +4,7 @@
 # Where
 weights = "/Volumes/App Storage/lego-robot/data/outputs/grpo-1/weights-5"
 server = "/Volumes/App Storage/lego-robot/data/data/collection-logs/episode-tests/rl-24-rc6"
+server_memory = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-390267873025/work/servers"
 engine_sha256 = "f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e"
 starts_file = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-390267873025/work/rl-starts-grpo2.json"
 recordings = "/Volumes/App Storage/lego-robot/planner/other-commands/rl-starts-1/data"

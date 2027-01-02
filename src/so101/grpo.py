@@ -30,6 +30,7 @@ class Settings:
     # Where
     weights: str  # A checkpoint folder: where a new run begins. One that goes on takes its own state.
     server: str  # The play server's exchange folder.
+    server_memory: str  # A folder that everything using this play server shares: the server counts requests, and says hello only once.
     starts_file: str  # Rows of training starts, in the order they are played. It may grow while the run goes on.
     recordings: str  # The data folder the rows' trajectories are in.
     robots: str  # The folder with robot-*.json.
@@ -222,7 +223,7 @@ class Trainer:
         from so101.trajectory_data import load_trajectory
 
         s, self.server = self.s, Path(self.s.server)
-        place = self.out / 'server' / self.server.name
+        place = Path(s.server_memory) / self.server.name
         place.mkdir(parents=True, exist_ok=True)
         self.client, hello = SlotClient(self.server, place / 'client.json'), place / 'server.json'
         known = json.loads(hello.read_text()) if hello.exists() else {}

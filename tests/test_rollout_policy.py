@@ -189,6 +189,7 @@ def test_piles_of_running_episodes_stay_open_however_many_and_others_only_up_to_
 def test_a_worker_is_told_which_of_its_piles_are_in_use():
     renders = object.__new__(RealRenders)
     renders.jobs, renders.home, renders.shows, renders.pending = [[], []], {}, {}, 0
+    renders.open, renders.asked, renders.last = {}, 0, [0., 0.]
     for queue in renders.jobs[:]:
         renders.jobs[renders.jobs.index(queue)] = SimpleNamespace(put=queue.append, got=queue)
     for slot, folder in enumerate('abcd'):

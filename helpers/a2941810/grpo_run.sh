@@ -1,0 +1,29 @@
+#!/bin/bash
+# An RL run with the one trainer (so101.grpo): trains, and every 25 updates plays the fixed tasks (39 count) x 4 with the raw weights, seeds of grpo-measure-1 and -2 in turn.
+# Ends after a measurement of 94 of 156 or less, when a guard holds it, by heat, or with STOP in the run folder (after the update). Goes on where it broke off. Everything about the training is in the settings file.
+# usage: grpo_run.sh RUN      settings: configs/RUN.toml of the checkout; run folder: $LEGO_ROOT/outputs/RUN
+cd "$(dirname "$0")"; unset DRY OPEN_TABLE_PLAY; . ./env.sh; R=$1; G="$CODES/code-closing"; F="$G/configs/$R.toml"; O="$LEGO_ROOT/outputs/$R"; P="$LEGO_PLANNER/other-commands"; LOG="$R.log"
+[ -e "$F" ] || { say "no settings $F"; exit 1; }; mkdir -p "$O"
+pgrep -f "^[^ ]*/venv/bin/python .*(rl_sft|train_grpo|fast_mix2)\.py " > /dev/null && { say "another trainer of mine runs"; exit 1; }
+CODE=$(bash commit_code.sh "Code of the RL run $R" 2>/dev/null | tail -1); [ ${#CODE} = 40 ] || { say "the code is not on origin: no start (Matt, Jan 1)"; exit 1; }; say "CODE helper/training-loop $CODE" | tee -a "$LOG"
+value() { $PY -c 'import sys,tomllib; print(tomllib.load(open(sys.argv[1],"rb"))[sys.argv[2]])' "$F" "$1"; }
+SERVER=$(basename "$(value server)"); STARTS=$(value starts_file)
+updates() { [ -s "$O/log.jsonl" ] && tail -1 "$O/log.jsonl" | jq .update || echo 0; }
+measure() {  # FOLDER WEIGHTS STARTS-OF
+  [ -e "$P/$1/attempts/CLOSED" ] && return 0; mkdir -p "$P/$1"; [ -e "$P/$1/STARTS.json" ] || cp "$P/$3/STARTS.json" "$P/$1/STARTS.json"
+  ( export RECORDINGS="$P/rl-starts-1/data" OPEN_TABLE_PLAY=1; rm -f rollouts_over rollouts_finish; $PY -W ignore add_starts.py "$SERVER" "$P/$1/STARTS.json" training > "add-$1.log" 2>&1
+    SLOTS=32 WORKERS=4 MOST=16 LIMIT=34 bash play_round.sh "$1" "$SERVER" "$2" 40 ) >> "$R-measures.log" 2>&1; [ -e "$P/$1/attempts/CLOSED" ] || { say "MEASUREMENT $1 FAILED"; exit 1; }
+  $PY grpo_measure.py "$3" "$1"; }
+tries=0
+while :; do N=$(updates); NEXT=$(( ((N - 5) / 25 + 1) * 25 + 5 ))
+  if [ "$N" -gt 5 ] && [ $(( (N - 5) % 25 )) = 0 ]; then K=$(( (N - 5) / 25 )); M="${R/-/}-measure-$N"
+    measure "$M" "$R/weights-$N" "grpo-measure-$(( (K - 1) % 2 + 1 ))"
+    WON=$(jq -s '[.[]|select(.success==true)]|length' "$P/$M/attempts/attempts.jsonl"); [ "$WON" -le 94 ] && { say "GRPO ENDS: $WON of 156 after update $N"; exit 0; }; fi
+  [ -e THERMAL-STOP ] && { say heat; exit 1; }
+  # All training starts there are, made anew from what was played so far.
+  PYTHONPATH="$G/src:$G/scripts:." $PY -W ignore rl_grpo2_lists.py "$STARTS" $((N + 1)) 2>&1 | grep -v objc >> "$R-lists.log" || say "the start list could not be made anew; the old one is used"
+  $PY cool.py heat-play.jsonl & H=$!
+  PYTHONPATH="$G/src" $PY -W ignore "$G/scripts/train_grpo.py" "$F" "$O" "$NEXT" "$PWD/THERMAL-STOP" 2>&1 | grep --line-buffered -v -e objc -e jitc >> "$LOG"; kill $H 2>/dev/null
+  [ -e "$O/STOP" ] && { say "GRPO HELD after update $(updates)"; exit 1; }
+  [ "$(updates)" -gt "$N" ] && tries=0 || { tries=$((tries + 1)); say "no finished update ($tries): $(grep -v render_worker "$LOG" | tail -3 | cut -c1-300)"; [ $tries -ge 3 ] && { say "GRPO GIVES UP"; exit 1; }; sleep 20; }
+done

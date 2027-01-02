@@ -18,6 +18,8 @@ from so101.trajectory_data import decode_actions, decode_joints, encode_joints
 
 ROWS = 16  # Rows of a chunk that are sent: the first for now, so 15 frames run, half a second.
 KEPT_WORLDS = 12  # In each render worker, or as many as running episodes need. New episodes nearly always bring new piles.
+HUNG_S, HUNG_FIRST_S, MOST_REPLACED = 90., 240., 3  # Seconds without an answer after which a render worker that owes one is replaced; the first takes longer, it loads everything.
+STILL_S = 180.  # Seconds without anything at all after which the log says who owes an answer.
 NEEDED = ('images', 'history_state', 'history_action', 'actions', 'entity_box', 'entity_visibility', 'entity_depth_m', 'entity_depth_valid',
           'entity_camera_position', 'entity_mask', 'task', 'roles')
 
@@ -106,14 +108,21 @@ class Renders:
         """``errors``: ``seen_command.Errors`` of what a policy with a seen command is told; none without it. ``open_table`` as in ``World``."""
         self.errors = errors if getattr(config, 'seen_command', False) else None
         self.tells = getattr(config, 'seen_command', False)
-        context = multiprocessing.get_context('spawn')
-        self.done, self.jobs, self.home = context.Queue(), [context.Queue() for _ in range(workers)], {}
+        self.context = multiprocessing.get_context('spawn')
+        self.done, self.jobs, self.home = self.context.Queue(), [None] * workers, {}
         self.busy, self.pending = 0., 0
         self.shows, self.counts, self.reported = {}, {}, (0, 0)  # What each slot shows now; what each worker said about its worlds.
-        self.processes = [context.Process(target=_render, args=(number, jobs, self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept, errors, open_table), daemon=True)
-                          for number, jobs in enumerate(self.jobs)]
-        for process in self.processes:
-            process.start()
+        self.open, self.asked, self.replaced = {}, 0, 0  # {key: (number of the request, worker, its job)} of what is not rendered yet.
+        self.last, self.answered, self.looked = [0.] * workers, set(), time.perf_counter()
+        self.about, self.processes = (self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept, errors, open_table), [None] * workers
+        for number in range(workers):
+            self._start(number)
+
+    def _start(self, number):
+        self.jobs[number], self.last[number] = self.context.Queue(), time.perf_counter()
+        self.answered.discard(number)
+        self.processes[number] = self.context.Process(target=_render, args=(number, self.jobs[number], *self.about), daemon=True)
+        self.processes[number].start()
 
     def ask(self, key, folder, look):
         folder = str(folder)
@@ -121,7 +130,38 @@ class Renders:
             self.home[folder] = int(np.bincount(list(self.home.values()), minlength=len(self.jobs)).argmin()) if self.home else 0
         self.pending += 1
         self.shows[key], home = folder, self.home[folder]
-        self.jobs[home].put((key, folder, look, {shown for shown in self.shows.values() if self.home[shown] == home}))
+        if not any(worker == home for _, worker, _ in self.open.values()):  # It had nothing to do until now.
+            self.last[home] = time.perf_counter()
+        self.asked += 1
+        job = folder, look, {shown for shown in self.shows.values() if self.home[shown] == home}
+        self.open[key] = self.asked, home, job
+        self.jobs[home].put(((key, self.asked), *job))
+
+    def owing(self):
+        """``{worker: how many pictures are still asked of it}``"""
+        workers = [worker for _, worker, _ in self.open.values()]
+        return {worker: workers.count(worker) for worker in sorted(set(workers))}
+
+    def _replace_hung(self):
+        """A worker can hang in the graphics driver for good (grpo-2, Jan 2 2027: every try of its piles stood still). Then a new one gets all it still owes, so nothing is lost."""
+        now = time.perf_counter()
+        if now - self.looked > 10:  # The caller was busy elsewhere; what the workers did meanwhile is only seen from now on.
+            self.last = [now] * len(self.last)
+        self.looked = now
+        for number in self.owing():
+            silent = now - self.last[number]
+            if silent < (HUNG_S if number in self.answered else HUNG_FIRST_S):
+                continue
+            self.replaced += 1
+            if self.replaced > MOST_REPLACED:
+                raise RuntimeError(f'render workers hang again and again: {self.replaced} times')
+            owed = {key: (asked, job) for key, (asked, worker, job) in self.open.items() if worker == number}
+            print(time.strftime('%T'), f'RENDER WORKER {number} HUNG: no answer for {silent:.0f} s, {len(owed)} pictures open. A new one makes them.', flush=True)
+            self.processes[number].kill()
+            self.processes[number].join(10)
+            self._start(number)
+            for key, (asked, job) in owed.items():
+                self.jobs[number].put(((key, asked), *job))
 
     def report(self):
         """For the log: the workers' memory now, the piles each has open, and how many were loaded since the last report, the first time or again."""
@@ -143,13 +183,20 @@ class Renders:
         except queue.Empty:
             if not all(process.is_alive() for process in self.processes):
                 raise RuntimeError('a render worker died') from None
-        for key, sample, spent, (number, *counts) in found:
-            self.counts[number] = counts
+        answers = []
+        for (key, asked), sample, spent, (number, *counts) in found:
+            self.counts[number], self.last[number] = counts, time.perf_counter()
+            self.answered.add(number)
             self.busy += spent
+            if self.open.get(key, (None,))[0] != asked:  # Made twice: by a worker that was replaced and by the new one.
+                continue
+            del self.open[key]
             self.pending -= 1
             if isinstance(sample, str):
                 raise RuntimeError(f'rendering failed for {key}:\n{sample}')
-        return [(key, sample) for key, sample, *_ in found]
+            answers.append((key, sample))
+        self._replace_hung()
+        return answers
 
     def close(self):
         for jobs in self.jobs:
@@ -334,7 +381,7 @@ def play_steps(episodes, known, clients, policy, renders, noise_scale=0., keep=F
             running[place] = reserved.pop(place)
             place[0].begin(place[1], *first)
     begun = last = time.perf_counter()
-    asked, busy, withdrawn = dict.fromkeys(running, begun), {}, 0
+    asked, busy, withdrawn, told = dict.fromkeys(running, begun), {}, 0, 0
     while running:
         for client, _ in clients:
             for slot, info, arrays in client.answers():
@@ -399,7 +446,15 @@ def play_steps(episodes, known, clients, policy, renders, noise_scale=0., keep=F
             clock['decisions'] += len(now)
             clock['batches'] += 1
             decided = True
-        if time.perf_counter() - last > silence:
+        quiet = time.perf_counter() - last
+        if quiet < STILL_S:
+            told = 0
+        elif quiet > (told + 1) * STILL_S:
+            told = int(quiet / STILL_S)
+            owed = {slots.index(place) for place in running} & set(getattr(renders, 'open', {}))
+            print(time.strftime('%T'), f'PLAY STANDS STILL for {quiet:.0f} s: {len(running)} tries run, {len(owed)} wait for pictures of workers {renders.owing() if owed else {}},',
+                  f'{sum(slot in client.waiting for client, slot in running)} for the play server. {[episode.name for episode in running.values()][:5]}', flush=True)
+        if quiet > silence:
             raise TimeoutError(f'no answer for {silence:.0f} s; open: {[episode.name for episode in running.values()][:5]}')
         yield decided
     return dict(clock, wall_s=time.perf_counter() - begun, render_busy=renders.busy)
