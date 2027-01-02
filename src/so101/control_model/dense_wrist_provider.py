@@ -37,7 +37,8 @@ class DenseProvider:
             self.scene=self.scene_type(trajectory,**self.renderer);self.key=key;assert self.scene.phrase==episode['task'] and self.scene.target_index==episode['target'] and mi.variant()==self.variant
             if self.simulated_command:
                 self.amodal=LiveAmodal(self.scene)
-            self.jaws=jaws_of(trajectory),float(trajectory.joint_limits[5,0])
+            if self.seen is not None:
+                self.jaws=jaws_of(trajectory),float(trajectory.joint_limits[5,0])
         scene_seconds=time.monotonic()-started if scene_changed else 0.
         self._prepare_labels(source,episode,rows,index,end,scene_changed,scene_switched,scene_seconds)
         if self.seen is not None:

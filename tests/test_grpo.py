@@ -45,7 +45,7 @@ def played(starts, won, kind='place ordinary', count=1, of=8):
 
 def test_begins_as_the_rule_says():
     starts, _ = filled()
-    assert [starts.words()[kind][0] for kind in ('place ordinary', 'place piece far', 'place goal far', 'grasp')] == ['rest', 'rest', 3.5, 'rest']
+    assert [starts.words()[kind][0] for kind in ('place ordinary', 'place piece far', 'place goal far', 'grasp', 'push', 'view')] == ['rest', 'rest', 3.5, 'rest', 'rest', 'rest']
 
 
 def test_moves_closer_and_back_only_after_enough_tries():
@@ -164,6 +164,23 @@ def test_the_dashboard_is_told_what_is_being_played(tmp_path):
         '0': dict(name='r0', kind='place ordinary', command='place', pieces=50, level='rest'), '1': dict(name='r1_2-5s', kind='place goal far', command='place', pieces=50, level=2.5)}
 
 
+def test_pushes_and_views_count_back_from_the_last_stroke_and_the_hold():
+    class Strokes(Recording):
+        def __init__(self, phases):
+            phase = np.concatenate([[name] * int(seconds / .002) for name, seconds in phases])
+            dict.__init__(self, tick_phase=phase)
+            self.observation_ticks = np.round(np.arange(0, len(phase) * .002, 1 / 30) / .002).astype(int)
+    made = dict(push=Strokes([('settle', .5), ('approach', 4.), ('push', 3.), ('retract', 1.), ('approach', 3.), ('push', 2.), ('rest', 1.)]), view=Strokes([('settle', .5), ('approach', 3.), ('view', 1.)]))
+    asked = []
+    starts = Starts(lambda r: made[r['command']], asked.append, StartRule(from_rest_of_ten=0, to_each_side=0.), dict(level=dict(push=1, view=2)))
+    starts.add(row(0, 'push'))
+    starts.add(row(1, 'view'))
+    starts.plan(np.random.default_rng(0))
+    assert asked[0]['late'] == dict(phase='push', offset_s=-2.5, occurrence=-1) and asked[0]['name'] == 'r0_2-5s'
+    assert asked[1]['kind'] == 'whole'  # A view has no 3.5 s before its hold.
+    assert [r['command'] for r in asked] == ['push', 'view'] and starts.words()['push'] == [2.5, 0, 0]
+
+
 def test_level_and_tries_survive_a_restart():
     starts, _ = filled()
     played(starts, 1, count=6)
@@ -215,9 +232,9 @@ def write(folder, text=''):
 
 
 def test_settings_are_read_and_what_is_unusual_is_named(tmp_path):
-    found = read_settings(write(tmp_path, 'noise = 0.15\ngive_way_to = "~/x"\n[start_rule]\nbegin = ["rest", "rest", "rest", "rest"]\n'))
+    found = read_settings(write(tmp_path, 'noise = 0.15\ngive_way_to = "~/x"\n[start_rule]\nbegin = ["rest", "rest", "rest", "rest", "rest", "rest"]\n'))
     assert found.noise == .15 and not found.give_way_to.startswith('~') and found.tries == Settings(**NEEDED).tries
-    assert unusual(found) == {'noise': [.15, .3], 'start_rule.begin': [('rest',) * 4, StartRule().begin]}
+    assert unusual(found) == {'noise': [.15, .3], 'start_rule.begin': [('rest',) * 6, StartRule().begin]}
     assert unusual(Settings(**NEEDED)) == {}
 
 

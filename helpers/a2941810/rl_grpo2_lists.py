@@ -35,13 +35,18 @@ def pools():
     never, skip = barred() | fixed, set((W / 'loop-skip.txt').read_text().split())
     fine = lambda r: r.get('use') == 'training' and pile_of(r) not in never and not ask_only(pile_of(r)) and r['name'] not in skip
     whole = lambda r: dict(r, name=f"rl-{r['name'].removesuffix('_rest')}_rest", kind='whole', test_kind='whole', late=dict(phase='approach', offset_s=.034, occurrence=0), before_s=r.get('before_s', 4.5) if r['kind'] == 'whole' else 4.5, limit_s=30.)
-    of = defaultdict(dict)
+    of, seen = defaultdict(dict), set()
     for file in sorted((P / 'loop/tasks').glob('*.json')):
         for r in json.loads(file.read_text()):
             if r['command'] in ('place', 'grasp') and fine(r):
                 key = f'rest {group_of(r)}'
                 of[key][whole(r)['name']] = whole(r)
     for r in json.loads((W / 'rl-starts-mixed.json').read_text()):
+        if r['command'] in ('push', 'view') and r.get('part') is None and fine(r):  # Each task once; with the recording's own time limit, as they have always been played.
+            row = {k: v for k, v in whole(r).items() if k != 'limit_s'}
+            if (r['trajectory'], r['target']) not in seen and (P / 'other-commands/rl-starts-1/data/trajectories' / r['trajectory'] / 'motion.npz').exists():
+                seen.add((r['trajectory'], r['target']))
+                of[f"rest {r['command']}"][row['name']] = row
         if r['command'] in ('grasp', 'place') and r.get('part') is None and fine(r):
             of[f"rest {r['command']}"].setdefault(whole(r)['name'], whole(r))
             if 1.4 <= r.get('before_s', 0) <= 3.6 and r['late']['phase'] in ('close', 'transport'):
@@ -63,7 +68,7 @@ def main():
     every = {name: row for own in of.values() for name, row in own.items()}
     fresh = {key: [n for n in own if n not in won] for key, own in of.items()}
     print('distinct starts', len(every), {k: len(v) for k, v in sorted(of.items())}, '| never played by GRPO', {k: len(v) for k, v in sorted(fresh.items())})
-    a = {'rest place': 2, 'rest piece': 2, 'rest far': 2, 'rest grasp': 2}  # New ones an update.
+    a = {'rest place': 1.5, 'rest piece': 1.5, 'rest far': 1.5, 'rest grasp': 1, 'rest push': 1.5, 'rest view': 1}  # New ones an update.
     print('updates until a kind has no new one left (two of ten are repeats on purpose):', {k: round(len(fresh[k]) / v) for k, v in a.items()})
     if sys.argv[3:] == ['count']:
         return
@@ -83,18 +88,17 @@ def main():
                     used.add(pile_of(every[name]))
                     return dict(every[name], name=name_of(name))
 
-        # From 262ce8a1, Jan 1: eight places, a third each ordinary / piece far / goal far, and two grasps. Each row is given as it begins from rest; from where it really begins the trainer decides (rl_levels.py).
-        # Two of the eight are repeats of mixed ones, of the kind whose turn it is.
-        turn = ('rest piece', 'rest far', 'rest place')
-        kinds, chosen = [turn[(8 * k + i) % 3] for i in range(8)], []
+        # Six places, two each ordinary / piece far / goal far, two pushes, a grasp and a view (262ce8a1, Jan 2 01:1xZ, from Matt's "Why is there no push in training?"). Each row is given as it begins from rest; from where it really begins the trainer decides (so101.grpo_starts).
+        # Two of the ten are repeats of mixed ones: one of the six places, of the kind whose turn it is, and a push in every other update, else a second place.
+        kinds, chosen = ['rest piece', 'rest far', 'rest push', 'rest place', 'rest grasp', 'rest piece', 'rest far', 'rest push', 'rest place', 'rest view'], []
+        places = [i for i, kind in enumerate(kinds) if kind in ('rest piece', 'rest far', 'rest place')]
+        repeats = {places[k % 6], kinds.index('rest push') if k % 2 else places[(k + 2) % 6]}
         for i, kind in enumerate(kinds):
-            pool = [n for n in back[True] if n in of[kind] and update - last.get(n, -99) >= REST] if i in (k % 8, (k + 4) % 8) else []
+            pool = [n for n in back[True] if n in of[kind] and update - last.get(n, -99) >= REST] if i in repeats else []
             again = take(pool, lambda n: f'again-{update}-of-{n}')
             if again:
                 back[True].remove(bare(again['name']))
             chosen.append(again or take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}'))
-        for at in (3, 7):
-            chosen.insert(at, take(fresh['rest grasp']) or take(oldest['rest grasp'], lambda n: f'again-{update}-of-{n}'))
         rows += chosen
     assert all(rows) and len(rows) == 10 * AHEAD, 'an update without ten starts'
     rows = [told(r, recordings) for r in rows]

@@ -17,7 +17,7 @@ def read(folder):
 
 first = read(sys.argv[1])
 from play_groups import group_of
-kind = lambda r: ('1 from rest, ' + {'place': 'ordinary place', 'grasp': 'ordinary grasp', 'piece': 'piece far', 'far': 'goal far'}[group_of(r)]) if r['test_kind'] == 'whole' else f"2 kept state, {r['command']}"
+kind = lambda r: ('1 from rest, ' + {'place': 'ordinary place', 'grasp': 'ordinary grasp', 'piece': 'piece far', 'far': 'goal far', 'push': 'push', 'view': 'view'}[group_of(r)]) if r['test_kind'] == 'whole' else f"2 kept state, {r['command']}"
 print(sys.argv[1], sum(bool(r['success']) for r in first.values()), 'of', len(first))
 for name in sys.argv[2:]:
     now = read(name)

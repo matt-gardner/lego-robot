@@ -1,9 +1,10 @@
 """Which tasks a GRPO update plays, and from where: the starting point follows success.
 
 Further back when a kind goes well, closer when it does not, for each kind by itself. Kinds: place ordinary / place piece far /
-place goal far / grasp. Levels: some seconds before the grip, and rest. Most starts are at their kind's level, some one step to
+place goal far / grasp / push / view. Levels: some seconds before the grip, and rest. Most starts are at their kind's level, some one step to
 either side. Of every ten in the order of the list a fixed number begins from rest, whatever the levels say, because that is what
-someone does who gives the robot an order. Also for a place closer means before the grip, never with the piece in the hand.
+someone does who gives the robot an order. Also for a place closer means before the grip, never with the piece in the hand; for a
+push before its last stroke, for a view before it is held.
 
 The list says which tasks and in which order; here it is decided from where. Level and tries of each kind are in the run's state."""
 from collections import Counter
@@ -12,15 +13,16 @@ import time
 
 import numpy as np
 
-KINDS = ('place ordinary', 'place piece far', 'place goal far', 'grasp')
+KINDS = ('place ordinary', 'place piece far', 'place goal far', 'grasp', 'push', 'view')
+COUNTS_FROM = dict(place=('close', 0), grasp=('close', 0), push=('push', -1), view=('view', 0))  # The phase of a recording, and which time it begins, that the seconds of a level are counted back from.
 GIVE_WAY_S = 180.
 
 
 @dataclass(frozen=True)
 class StartRule:
     on: bool = True  # Off: every row begins as the list says.
-    levels: tuple = (1.5, 2.5, 3.5, 'rest')  # Seconds before the grip. The recordings take some 4.5 s from rest to the grip.
-    begin: tuple = ('rest', 'rest', 3.5, 'rest')  # Of the four KINDS, where a new run begins.
+    levels: tuple = (1.5, 2.5, 3.5, 'rest')  # Seconds before what counts: the grip, the last stroke of a push, the hold of a view. The recordings take some 4.5 s from rest to the grip, 3 s to the hold of a view.
+    begin: tuple = ('rest', 'rest', 3.5, 'rest', 'rest', 'rest')  # Of the six KINDS, where a new run begins.
     further_over: float = .8
     closer_under: float = .35
     enough_tries: int = 48  # At the level since the last move. The eight tries of a start hang together, so this is six starts.
@@ -37,8 +39,8 @@ class StartRule:
 
 def group_of(row):
     """By the measured distances, not by a list's name: the told piece stands 28 cm or more from the robot; only the goal is 27 cm or more away; or the ordinary range."""
-    if row['command'] == 'grasp':
-        return 'grasp'
+    if row['command'] in ('grasp', 'push', 'view'):
+        return row['command']
     if row['command'] != 'place':
         raise ValueError(f"no kind for {row['command']}")
     if row.get('group') == 'far piece' or (row.get('piece_mm') or 0) >= 280:
@@ -75,7 +77,8 @@ class Starts:
         level = self.rule.levels[step]
         if level == 'rest':
             return dict(row, base=row['name'], kind='whole', test_kind='whole', late=dict(phase='approach', offset_s=.034, occurrence=0))
-        trajectory, late = self.load(row), dict(phase='close', offset_s=-level, occurrence=0)
+        phase, occurrence = COUNTS_FROM[row['command']]
+        trajectory, late = self.load(row), dict(phase=phase, offset_s=-level, occurrence=occurrence)
         try:
             first = next(str(phase) for phase in trajectory['tick_phase'] if phase != 'settle')
             if start_tick(trajectory, **late) <= start_tick(trajectory, first, .034):

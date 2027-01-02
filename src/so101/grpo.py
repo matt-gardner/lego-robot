@@ -386,7 +386,7 @@ class Trainer:
             if kind == 'all failed':
                 with (self.out / 'all-failed.jsonl').open('a') as file:
                     file.write(json.dumps(dict(start, update=self.update, attempts=[e.name for e in group])) + '\n')
-                if s.planner_plays:
+                if s.planner_plays and start['command'] != 'view':  # The planner's corrections know no views.
                     row.setdefault('to_the_planners', []).append([name, for_the_planner(folder, [e.name for e in group], s.engine_sha256, self.update, s.planner_plays)])
 
     def learn(self, played):
