@@ -182,6 +182,21 @@ def _step(row, attempts, lengths):
                 memory_errors=row.get('memory_errors'))
 
 
+def _tests(rows):
+    """The fixed tests by round. ``seconds``: each kind's mean time of a success. ``paired``: the times of the tries that worked both in the first test and in this one, by start and seed; harder tasks that newly work do not make these longer."""
+    found = {}
+    for row in rows:
+        if 'update' in row:
+            counts = row.get('counts') or {}
+            found[row['update']] = dict(update=row['update'], counts=counts, regular_error=row.get('sft_error'), seconds={kind: count['success_s'] for kind, count in counts.items() if count.get('success_s') is not None}, tries=row.get('tries') or {})
+    found = [found[update] for update in sorted(found)]
+    first = found[0]['tries'] if found else {}
+    for test in found:
+        both = [(before, now) for start, mine in test['tries'].items() if start in first for won, before, now in zip(zip(first[start]['won'], mine['won']), first[start]['seconds'], mine['seconds']) if all(won) and before is not None and now is not None]
+        test['paired'] = dict(tries=len(both), before=sum(before for before, _ in both) / len(both), now=sum(now for _, now in both) / len(both)) if both and test is not found[0] else None
+    return [{key: value for key, value in test.items() if key != 'tries'} for test in found]
+
+
 def cycles(root, newest, logs=LOGS):
     active, stamp, _, run = newest
     began, finished = _began(run), _latest(FINISHED.of(run / 'attempts/attempts.jsonl'))
@@ -192,7 +207,7 @@ def cycles(root, newest, logs=LOGS):
     rows = [row for row in _lines(run / 'log.jsonl') if isinstance(row.get('update'), int)]
     steps = {row['update']: _step(row, by_round.get(row['update'], []), lengths) for row in rows}
     steps = [steps[update] for update in sorted(steps)]
-    tests = {row['update']: dict(update=row['update'], counts=row.get('counts') or {}, regular_error=row.get('sft_error')) for row in _lines(run / 'evaluations.jsonl') if 'update' in row}
+    tests = _tests(_lines(run / 'evaluations.jsonl'))
     done, groups = steps[-1]['update'] if steps else 0, next((step['groups'] for step in reversed(steps) if step['groups']), 16)
     total = sum(map(len, (rows for update, rows in by_round.items() if update == done))) or 8 * groups
     each = max(1, round(total / groups))
@@ -203,7 +218,7 @@ def cycles(root, newest, logs=LOGS):
     state = 'no sign of life' if not active else 'preparing' if not live else 'practising' if len(live) < groups * each else 'learning'
     return _finite(dict(
         run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=25 if run.name.startswith('grpo-') else 10, most_change=.5, most_error=0,
-        first_before_s=0, levels=_levels(rows, finished), steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
+        first_before_s=0, levels=_levels(rows, finished), steps=steps, tests=tests, testing=None,
         now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside', 'held', 'assistance')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **(told.get(row['group']) or tasks.get(row['start'], {}))) for row in live]) if active else None))
 
 

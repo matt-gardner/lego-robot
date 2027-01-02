@@ -3,6 +3,7 @@
 // The reinforcement learning page. Everything comes from /api/rl-training; see so101.rl_training_dashboard.
 
 const COLORS = ["#7cc4ff", "#9bdc5c", "#e7c04f", "#ff9b7d", "#c79bff"];
+const TEST_COLORS = [...COLORS, "#4fd1c5", "#f687b3", "#a0aec0", "#b7791f", "#5a7bd8"];  // The fixed test has ten kinds.
 const STAGES = [["succeeded", "success", "#9bdc5c"], ["lifted", "lifted, then failed", "#e7c04f"], ["touched", "touched only", "#cf7a3f"], ["missed", "never touched", "#8a4650"], ["error", "simulation error", "#6a7280"]];
 const PLACES = [["front", "at the current starting point", COLORS[0]], ["easier", "closer to the piece", COLORS[1]], ["whole", "the whole grasp", COLORS[2]]];
 const known = value => typeof value === "number" && Number.isFinite(value);
@@ -23,8 +24,10 @@ function startName(kind) {
   return name === "whole" ? "whole grasp from the beginning" : name.replace(" before", " before gripping").replace(" beside", " off target");
 }
 
+const apart = kind => /^(push|view)\b/.test(kind);  // Tested since round 25 only: left out of the sum, so that it stays comparable.
+
 function total(counts) {
-  return Object.values(counts).reduce((sum, row) => [sum[0] + row.successes, sum[1] + row.episodes], [0, 0]);
+  return Object.entries(counts).filter(([kind]) => !apart(kind)).reduce((sum, [, row]) => [sum[0] + row.successes, sum[1] + row.episodes], [0, 0]);
 }
 
 function sentence(data) {
@@ -200,7 +203,7 @@ function validation(data) {
   const rate = (test, kind) => test.counts[kind] ? share(test.counts[kind].successes, test.counts[kind].episodes) : null;
   chart("rl-tests", {wide: true, top: 1, rounds: data.rounds, empty: "The first test has not finished yet.",
     series: [{name: "all together", color: "#ffffff", strong: true, points: tests.map(test => [test.update, share(...total(test.counts))])},
-      ...kinds.map((kind, i) => ({name: startName(kind), color: COLORS[i % COLORS.length], points: tests.map(test => [test.update, rate(test, kind)])}))],
+      ...kinds.map((kind, i) => ({name: startName(kind), color: TEST_COLORS[i % TEST_COLORS.length], points: tests.map(test => [test.update, rate(test, kind)]).filter(point => known(point[1]))}))],
     tips: tests.map(test => [test.update, [test.update ? `After round ${test.update}` : "Before RL", `all together: ${total(test.counts).join(" of ")}`, ...kinds.filter(kind => test.counts[kind]).map(kind => `${startName(kind)}: ${test.counts[kind].successes} of ${test.counts[kind].episodes}`)].join("\n")])});
   if (!tests.length) return;
   const shown = tests.length > 7 ? [tests[0], ...tests.slice(-6)] : tests;
@@ -210,9 +213,18 @@ function validation(data) {
     return [[`${by > 0 ? "+" : by < 0 ? "−" : "±"}${Math.abs(by)}${points ? " points" : ""}`, by > 0 ? "up" : by < 0 ? "down" : ""]];
   };
   const pair = (test, kind) => test.counts[kind] && [test.counts[kind].successes, test.counts[kind].episodes];
-  table("rl-test-table", ["Starting point", ...shown.map(test => test.update ? `Round ${test.update}` : "Before RL"), ...(tests.length > 1 ? ["Change"] : [])], [
-    ...kinds.map(kind => ({cells: [startName(kind), ...shown.map(test => pair(test, kind)?.join(" / ") ?? "—"), ...change(pair(tests.at(-1), kind), pair(tests[0], kind))]})),
-    {className: "total", cells: ["All together", ...shown.map(test => total(test.counts).join(" / ")), ...change(total(tests.at(-1).counts), total(tests[0].counts))]}]);
+  const first = kind => tests.find(test => test.counts[kind]), sum = kinds.some(apart) ? "Grasps and places together" : "All together";
+  table("rl-test-table", ["Tries that worked", ...shown.map(test => test.update ? `Round ${test.update}` : "Before RL"), ...(tests.length > 1 ? ["Change"] : [])], [
+    ...kinds.map(kind => ({cells: [startName(kind), ...shown.map(test => pair(test, kind)?.join(" / ") ?? "—"), ...first(kind) === tests.at(-1) ? [""] : change(pair(tests.at(-1), kind), pair(first(kind), kind))]})),
+    {className: "total", cells: [sum, ...shown.map(test => total(test.counts).join(" / ")), ...change(total(tests.at(-1).counts), total(tests[0].counts))]}]);
+  const timed = kinds.filter(kind => tests.some(test => known(test.seconds?.[kind]))), seconds = value => known(value) ? `${fixed(value)} s` : "—";
+  byId("rl-test-times").hidden = !timed.length;
+  if (!timed.length) return;
+  const slower = (now, before) => known(now) && known(before) && tests.length > 1 ? `${now - before >= 0 ? "+" : "−"}${fixed(Math.abs(now - before))} s` : "";
+  const last = tests.at(-1).paired;
+  table("rl-time-table", ["Time of a success", ...shown.map(test => test.update ? `Round ${test.update}` : "Before RL"), ...(tests.length > 1 ? ["Change"] : [])], [
+    ...timed.map(kind => ({cells: [startName(kind), ...shown.map(test => seconds(test.seconds?.[kind])), ...(tests.length > 1 ? [slower(tests.at(-1).seconds?.[kind], first(kind) === tests.at(-1) ? null : first(kind).seconds?.[kind])] : [])]})),
+    ...(shown.some(test => test.paired) ? [{className: "total", cells: ["Tries that worked both times", ...shown.map(test => test.paired ? `${fixed(test.paired.now)} against ${fixed(test.paired.before)} s` : "—"), ...(tests.length > 1 ? [last ? slower(last.now, last.before) : ""] : [])]}] : [])]);
 }
 
 // Lines of shares over rounds from ``{name: [successes, tries]}`` in every step.

@@ -91,6 +91,17 @@ def test_the_assistance_of_each_kind_of_task(run):
         assert attempt.get('category') == known and attempt.get('pieces') == (61 if known else None)
 
 
+def test_times_are_compared_on_tries_that_worked_both_times(run):
+    began = int(time.time()) - 500
+    add(run / 'attempts/attempts.jsonl', kept(f'u1-0-0-{began}', True, 'grasp', 39))
+
+    def test(update, won, seconds):
+        return dict(update=update, counts={'grasp from rest': dict(successes=sum(won), episodes=3, success_s=9.)}, tries={'a': dict(kind='grasp from rest', won=won, seconds=seconds)})
+    add(run / 'evaluations.jsonl', test(0, [True, True, False], [10., 8., None]), test(25, [True, False, True], [7., None, 20.]))
+    before, now = rl_page(run.parent)['tests']
+    assert before['paired'] is None and now['paired'] == dict(tries=1, before=10., now=7.) and now['seconds'] == {'grasp from rest': 9.} and 'tries' not in now
+
+
 def test_a_grpo_run_on_any_play_server_is_found(tmp_path):
     folder, server = tmp_path / 'outputs/grpo-2', tmp_path / 'data/collection-logs/episode-tests/rl-24-rc6'
     (folder / 'attempts').mkdir(parents=True), server.mkdir(parents=True)
