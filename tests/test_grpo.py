@@ -295,3 +295,20 @@ def test_all_decisions_of_a_try_is_a_setting_of_its_own():
     assert Settings(**NEEDED).decisions_a_try == 10 and unusual(Settings(**NEEDED, decisions_a_try=0))['decisions_a_try'] == [0, 10]
     with pytest.raises(ValueError):
         Settings(**NEEDED, decisions_a_try=-1)
+
+
+@pytest.mark.parametrize('highest,outside,rate,next_rate,would', [(1e-6, .02, 1e-6, 1e-6, True), (1e-6, .05, 1e-6, 1e-6, False), (4e-6, .02, 1e-6, 2e-6, True), (1e-6, .02, 5e-7, 1e-6, True), (4e-6, .02, 4e-6, 4e-6, False)])
+def test_a_lower_limit_holds_the_rate_and_the_log_says_what_the_rule_wanted(tmp_path, monkeypatch, highest, outside, rate, next_rate, would):
+    import torch
+
+    from so101.control_model import rl_update
+    from so101.grpo import Trainer
+
+    weights = torch.nn.Parameter(torch.zeros(40))
+    learner = SimpleNamespace(parameters=[weights], optimizer=torch.optim.AdamW([weights], lr=rate), left_out=[], several=lambda *a, **k: dict(applied=True, ratio_outside_clip=outside, tries=1))
+    trainer = object.__new__(Trainer)
+    trainer.s, trainer.torch, trainer.rl_update, trainer.learner, trainer.out, trainer.update = Settings(**NEEDED, highest_rate=highest), torch, rl_update, learner, tmp_path, 1
+    trainer.learns, trainer.mean, trainer._footprint, trainer._free, trainer._gpu_share = dict(w=weights), dict(w=torch.zeros(40)), lambda: None, lambda: 0., lambda *a: 0.
+    monkeypatch.setattr(rl_update, 'advantages', rl_update.advantages)
+    found = trainer.learn(dict(groups=[], values=[], kinds=[]))
+    assert learner.optimizer.param_groups[0]['lr'] == found['next_learning_rate'] == next_rate and found['rule_would_double_the_rate'] is would
