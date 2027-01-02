@@ -57,15 +57,29 @@ def _motion(late):
     return done + left - REST_S if isinstance(done, (int, float)) and isinstance(left, (int, float)) else None
 
 
-def _assistances(attempts):
-    """For each kind of task in a round: the average assistance of its tries, and how many of them worked."""
-    of = {name: [row for row in attempts if row['category'] == name] for name in CATEGORIES}
-    known = {name: [row['assistance'] for row in rows if row['assistance'] is not None] for name, rows in of.items()}
-    return dict(assistance={name: sum(values) / len(values) for name, values in known.items() if values}, categories={name: count for name, rows in of.items() if (count := _shares(rows))})
+def _categories(attempts):
+    """For each kind of task in a round: how many of its tries worked."""
+    return {name: count for name in CATEGORIES if (count := _shares([row for row in attempts if row['category'] == name]))}
+
+
+def _share_done(name, start, finished):
+    """The share of the motion that is done for a kind of task at a setting. The trainer tells settings in seconds before the grip; the share is the average over that kind's tries from rest, which know both times."""
+    if start == 'rest':
+        return 0.
+    shares = [max(0., row['before'] - start) / row['motion_s'] for row in finished if row['category'] == name and row['whole'] and row['motion_s'] and isinstance(row['before'], (int, float))]
+    return sum(shares) / len(shares) if shares else None
+
+
+def _settings(row, finished):
+    """The assistance each kind of task was set to while a round was played. The trainer writes the settings down after the round, when some may just have moved."""
+    tasks = row.get('tasks') or {}
+    moved = {name: text.split(' -> ')[0] for name, text in (tasks.get('moved') or {}).items()}
+    played = {name: moved.get(name, now) for name, (now, *_) in (tasks.get('level') or {}).items()}
+    return {name: _share_done(name, start if start == 'rest' else float(start), finished) for name, start in played.items() if name in CATEGORIES}
 
 
 def _levels(rows, finished):
-    """Where each kind of task starts now. The trainer tells it in seconds before the grip; its share of the motion is the average over that kind's tries from rest, which know both times."""
+    """Where each kind of task starts now."""
     newest = next((row['tasks']['level'] for row in reversed(rows) if (row.get('tasks') or {}).get('level')), None)
     if not newest:
         return None
@@ -74,10 +88,8 @@ def _levels(rows, finished):
         if name not in newest:
             continue
         start, won, tries = newest[name]
-        rest = [row for row in finished if row['category'] == name and row['whole'] and row['motion_s'] and isinstance(row['before'], (int, float))]
-        shares = [0.] if start == 'rest' else [max(0., row['before'] - start) / row['motion_s'] for row in rest]
         moves = [dict(update=row['update'], text=row['tasks']['moved'][name]) for row in rows if name in ((row.get('tasks') or {}).get('moved') or {}) and (row.get('tasks') or {}).get('level')]
-        found.append(dict(name=name, start=None if start == 'rest' else start, assistance=sum(shares) / len(shares) if shares else None, won=won, tries=tries, moved=moves[-1] if moves else None))
+        found.append(dict(name=name, start=None if start == 'rest' else start, assistance=_share_done(name, start, finished), won=won, tries=tries, moved=moves[-1] if moves else None))
     return found
 
 
@@ -163,7 +175,7 @@ def _distances(attempts, lengths):
                 by_start={name: count for name, rows in (('rest', [attempt for attempt, way in ways if way is not None and way >= .95]), ('later', [attempt for attempt, way in ways if way is None or way < .95])) if (count := _shares(rows))})
 
 
-def _step(row, attempts, lengths):
+def _step(row, attempts, lengths, finished):
     stages = {stage: 0 for stage in (*STAGES.values(), 'error')}
     for attempt in attempts:
         stages[attempt['stage']] += 1
@@ -174,7 +186,7 @@ def _step(row, attempts, lengths):
     known = [value for value in parts.values() if isinstance(value, (int, float))]
     parts['rest'] = max(0., row['update_s'] - sum(known)) if isinstance(row.get('update_s'), (int, float)) else None
     kinds = row.get('kinds') or {}
-    return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, **_distances(attempts, lengths), **_assistances(attempts), groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
+    return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, **_distances(attempts, lengths), assistance=_settings(row, finished), categories=_categories(attempts), groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
                 verdicts={KINDS[name]: kinds.get(name, 0) for name in KINDS} if kinds else None, change=row.get('change_mean'), outside=row.get('ratio_outside_clip'), learning_rate=row.get('learning_rate'),
                 applied=bool(row.get('applied')) and not row.get('taken_back'), undone=row.get('undone'), why='taken back' if row.get('taken_back') else None, tries=1, seconds=row.get('update_s'), play_s=row.get('collect_s'), learn_s=row.get('learn_s'), parts=parts,
                 attempts_an_hour=row.get('attempts_an_hour'), batch=row.get('mean_batch'), gpu_play=row.get('gpu_busy_in_play'), gpu_learn=row.get('gpu_busy_in_learning'),
@@ -207,7 +219,7 @@ def cycles(root, newest, logs=LOGS):
         by_round.setdefault(row['update'], []).append(row)
     lengths = _lengths(run)
     rows = [row for row in _lines(run / 'log.jsonl') if isinstance(row.get('update'), int)]
-    steps = {row['update']: _step(row, by_round.get(row['update'], []), lengths) for row in rows}
+    steps = {row['update']: _step(row, by_round.get(row['update'], []), lengths, finished) for row in rows}
     steps = [steps[update] for update in sorted(steps)]
     tests = _tests(_lines(run / 'evaluations.jsonl'))
     done, groups = steps[-1]['update'] if steps else 0, next((step['groups'] for step in reversed(steps) if step['groups']), 16)

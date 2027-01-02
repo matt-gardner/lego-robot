@@ -82,7 +82,12 @@ def test_the_assistance_of_each_kind_of_task(run):
     assert far_away == dict(name='place piece far', start=3.5, assistance=pytest.approx(.05), won=0, tries=0, moved=dict(update=1, text='rest -> 3.5 (19 of 64)'))
     assert grasp['start'] is None and grasp['assistance'] == 0 and grasp['moved'] is None and [grasp['won'], grasp['tries']] == [50, 54]
     step, = page['steps']
-    assert step['assistance'] == {'place piece far': pytest.approx(.025)} and step['categories'] == {'place piece far': [1, 2]}
+    # The setting the round was played at, not the one it moved to afterwards and not the average of its tries.
+    assert step['assistance'] == {'place piece far': 0, 'grasp': 0} and step['categories'] == {'place piece far': [1, 2]}
+    add(run / 'log.jsonl', dict(LOG, update=2, tasks=dict(level={'place piece far': [2.5, 0, 0]}, moved={'place piece far': '3.5 -> 2.5 (9 of 64)'})))
+    page = rl_page(run.parent)
+    assert page['steps'][1]['assistance'] == {'place piece far': pytest.approx(.05)} and page['levels'][0]['assistance'] == pytest.approx(.1)
+    (run / 'log.jsonl').write_text('\n'.join((run / 'log.jsonl').read_text().splitlines()[:-1]) + '\n')
     # The round being played: the trainer's own list tells what new tasks are.
     add(run.parents[1] / 'data/collection-logs/episode-tests/rl-7-train/episodes-0.jsonl', played(f'u2-4-0-{began + 400}', 'succeeded', 'new'))
     for update, known in ((1, None), (2, 'place goal far')):

@@ -84,7 +84,7 @@ function hover(target, text) {
 }
 
 // A chart over rounds. ``series`` are lines {name, color, points: [[round, value]]}; ``stacks`` are bars {round, parts: [[value, color]]}.
-function chart(id, {title, about, series = [], stacks = [], legend = series, top, label = percent, limit, rounds, tips, wide, empty}) {
+function chart(id, {title, about, series = [], stacks = [], legend = series, top, label = percent, limit, rounds, tips, wide, stepped, empty}) {
   const box = byId(id), heading = [title ? el("h3", {}, title) : null, about ? el("p", {}, about) : null];
   const values = [...series.flatMap(line => line.points.map(point => point[1])), ...stacks.map(bar => bar.parts.reduce((sum, part) => sum + part[0], 0))].filter(known);
   if (!values.length) {
@@ -113,8 +113,9 @@ function chart(id, {title, about, series = [], stacks = [], legend = series, top
   if (limit) picture.append(svg("line", {x1: left, x2: width - right, y1: y(limit.value), y2: y(limit.value), stroke: "#ff8a6b", "stroke-dasharray": "5 5"}), svg("text", {x: width - right, y: y(limit.value) - 6, "text-anchor": "end"}, limit.name));
   for (const line of series) {
     const points = line.points.filter(point => known(point[1]));
-    if (points.length > 1) picture.append(svg("polyline", {points: points.map(([round, value]) => `${x(round)},${y(value)}`).join(" "), fill: "none", stroke: line.color, "stroke-width": line.strong ? 3.5 : 2, "stroke-linejoin": "round"}));
-    if (points.length <= 30) for (const [round, value] of points) picture.append(svg("circle", {cx: x(round), cy: y(value), r: line.strong ? 5 : 3.5, fill: line.color}));
+    const corners = stepped ? points.flatMap(([round, value], i) => i ? [[(round + points[i - 1][0]) / 2, points[i - 1][1]], [(round + points[i - 1][0]) / 2, value], [round, value]] : [[round, value]]) : points;
+    if (points.length > 1) picture.append(svg("polyline", {points: corners.map(([round, value]) => `${x(round)},${y(value)}`).join(" "), fill: "none", stroke: line.color, "stroke-width": line.strong ? 3.5 : 2, "stroke-linejoin": "round"}));
+    if (stepped ? points.length === 1 : points.length <= 30) for (const [round, value] of points) picture.append(svg("circle", {cx: x(round), cy: y(value), r: line.strong ? 5 : 3.5, fill: line.color}));
   }
   for (const [round, text] of tips || []) {
     const half = Math.max(5, (x(2) - x(1)) * (wide ? 6 : .5));
@@ -259,7 +260,10 @@ function assistance(data) {
   table("rl-levels", ["Kind of task", "Assistance now", "It starts", "Success there", "Last change"], levels.map(row => ({cells: [
     CATEGORIES.find(([key]) => key === row.name)?.[1] || row.name, percent(row.assistance), row.start === null ? "from rest" : `${fixed(row.start)} s before ${moment(row.name)}`,
     row.tries ? `${row.won} of ${row.tries}` : "no tries yet", moveWords(row.moved)]})));
-  chart("rl-assistance", {title: "Assistance", about: "Average over the round's tries of each kind, including those from rest.", ...valueLines(steps, CATEGORIES.map(([key, name, color]) => [step => step.assistance?.[key], name, color]), percent)});
+  const set = steps.filter(step => Object.keys(step.assistance || {}).length), next = {update: steps.at(-1).update + 1, assistance: Object.fromEntries(levels.map(row => [row.name, row.assistance]))};
+  const before = set[0]?.update > steps[0].update ? ` It was switched on in round ${set[0].update}; before that the starts were a fixed mix.` : "";
+  chart("rl-assistance", {title: "Assistance setting", about: `What each kind of task is set to. Kinds at 0% lie on top of each other.${before}`, stepped: true,
+    ...valueLines([...set, next], CATEGORIES.filter(([key]) => levels.some(row => row.name === key)).map(([key, name, color]) => [step => step.assistance[key], name, color]), value => known(value) ? percent(value) : "—")});
   chart("rl-categories", {title: "Success by kind of task", about: "Not a score: it also depends on the assistance and on which starts came up.", top: 1, ...shareLines(steps, "categories", CATEGORIES)});
 }
 
