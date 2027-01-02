@@ -33,7 +33,9 @@ def own(row, known={}):
 def pools():
     fixed = {pile_of(r) for r in json.loads((P / 'other-commands/grpo-measure-1/STARTS.json').read_text())}
     never, skip = barred() | fixed, set((W / 'loop-skip.txt').read_text().split())
-    fine = lambda r: r.get('use') == 'training' and pile_of(r) not in never and not ask_only(pile_of(r)) and r['name'] not in skip
+    said = json.loads((W / 'servers/rl-24-rc6/starts.json').read_text())
+    refused = {bare(name) for name, answer in said.items() if answer.startswith('refused: NotReproduced') or answer.startswith('refused: Refused')}  # It would refuse them again.
+    fine = lambda r: r.get('use') == 'training' and pile_of(r) not in never and not ask_only(pile_of(r)) and r['name'] not in skip and f"rl-{r['name'].removesuffix('_rest')}_rest" not in refused
     whole = lambda r: dict(r, name=f"rl-{r['name'].removesuffix('_rest')}_rest", kind='whole', test_kind='whole', late=dict(phase='approach', offset_s=.034, occurrence=0), before_s=r.get('before_s', 4.5) if r['kind'] == 'whole' else 4.5, limit_s=30.)
     of, seen = defaultdict(dict), set()
     for file in sorted((P / 'loop/tasks').glob('*.json')):

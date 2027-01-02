@@ -57,7 +57,8 @@ class Starts:
         self.used = Counter(state.get('used', {}))
         self.level = {k: v for k, v in state.get('level', {}).items() if k in KINDS}
         self.tries = {k: [list(t) for t in v] for k, v in state.get('tries', {}).items() if k in KINDS}
-        self.base, self.rows, self.at, self.planned, self.refused = {}, {}, {}, [], set()
+        self.planned, self.refused, self.gaps = [], set(), []  # ``gaps``: place, kind and whether from rest, of planned starts that the server refused.
+        self.base, self.rows, self.at = {}, {}, {}
         self.place = self.rested = 0  # Within the ten that is being planned: how many so far, and how many of them from rest.
         self.known, self.heard = {}, time.monotonic()  # What the server said about the planned ones, and when that last changed.
 
@@ -87,21 +88,33 @@ class Starts:
             return None
         return dict(row, name=f"{row['name']}_{str(level).replace('.', '-')}s", base=row['name'], late=late, before_s=level, kind='late', test_kind='late')
 
+    def _make(self, row, rng, rest=False):
+        """The row as it is to be played, and at which level. ``rest``: from rest in any case."""
+        top, chance = len(self.rule.levels) - 1, rng.random()
+        if not self.rule.on:
+            return dict(row, base=row['name']), top if row['kind'] == 'whole' else None
+        step = self.now(group_of(row)) + (-1 if chance < self.rule.to_each_side else 1 if chance < 2 * self.rule.to_each_side else 0)
+        return next((found, k) for k in range(top if rest else int(np.clip(step, 0, top)), top + 1) if (found := self._from(row, k)))
+
     def plan(self, rng):
-        """Keeps enough starts in preparation: what was played least first, in the order of the list."""
+        """Keeps enough starts in preparation: what was played least first, in the order of the list. For one that fell out the next of its own kind, so that the shares of the kinds stay."""
         rule, top, busy = self.rule, len(self.rule.levels) - 1, {self.rows[name]['base'] for name in self.planned}
-        for name in sorted((name for name in self.base if name not in busy and name not in self.refused), key=lambda name: self.used[name]):
+        free = sorted((name for name in self.base if name not in busy and name not in self.refused), key=lambda name: self.used[name])
+        for place, kind, rest in self.gaps:
+            for name in free:
+                if group_of(self.base[name]) == kind:
+                    made, at = self._make(self.base[name], rng, rest)
+                    if made['name'] not in self.refused:
+                        free.remove(name)
+                        self.rows[made['name']], self.at[made['name']] = made, at
+                        self.planned.insert(place, made['name'])
+                        self.ask(made)
+                        break
+        self.gaps = []
+        for name in free:
             if len(self.planned) >= self.ahead:
                 break
-            row, chance = self.base[name], rng.random()
-            if not rule.on:
-                made, at = dict(row, base=name), top if row['kind'] == 'whole' else None
-            else:
-                step = self.now(group_of(row)) + (-1 if chance < rule.to_each_side else 1 if chance < 2 * rule.to_each_side else 0)
-                step = int(np.clip(step, 0, top))
-                if rule.from_rest_of_ten - self.rested >= 10 - self.place:  # All that are left of this ten are needed for the share from rest.
-                    step = top
-                made, at = next((found, k) for k in range(step, top + 1) if (found := self._from(row, k)))
+            made, at = self._make(self.base[name], rng, rule.on and rule.from_rest_of_ten - self.rested >= 10 - self.place)  # All that are left of this ten are needed for the share from rest.
             if made['name'] in self.refused:
                 continue
             self.rows[made['name']], self.at[made['name']] = made, at
@@ -110,6 +123,14 @@ class Starts:
             if self.place == 10:
                 self.place = self.rested = 0
             self.ask(made)
+
+    def _drop(self, names):
+        """These don't come. Remembers their places for ``plan``."""
+        if self.rule.on:
+            self.gaps += [(i, group_of(self.rows[name]), self.at[name] == len(self.rule.levels) - 1) for i, name in enumerate(self.planned) if name in names]
+            self.gaps.sort(key=lambda gap: gap[0])
+        self.refused |= set(names)
+        self.planned = [name for name in self.planned if name not in names]
 
     def ready(self, asked):
         """``asked``: {name: 'asked', 'ready' or 'refused: why'}. With the rule on only what is ready without a gap, so that the tens stay whole: starts from rest are prepared sooner and would crowd out the others.
@@ -125,12 +146,12 @@ class Starts:
                 print(time.strftime('%T'), f'STARTS WITHOUT AN ANSWER for {GIVE_WAY_S:.0f} s give way to ready ones: {stuck}', flush=True)
                 self.refused |= set(stuck)
                 self.planned = [name for name in self.planned if name not in stuck]
-        gone = {name for name in self.planned if asked.get(name, '').startswith('refused')}
-        self.refused |= gone
-        self.planned = [name for name in self.planned if name not in gone]
-        found = []
-        for name in self.planned:
-            if asked.get(name) == 'ready':
+        gone = [name for name in self.planned if asked.get(name, '').startswith('refused')]
+        if gone:
+            self._drop(gone)
+        found, gaps = [], {place for place, _, _ in self.gaps}
+        for i, name in enumerate(self.planned):
+            if asked.get(name) == 'ready' and not (self.rule.on and i in gaps):
                 found.append(name)
             elif self.rule.on:
                 break

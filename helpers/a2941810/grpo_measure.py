@@ -32,7 +32,7 @@ for name in sys.argv[2:]:
     for k, a, b in zip(both, after, before):
         of[kind(first[k])] += 1; won[kind(first[k])] += int(a); was[kind(first[k])] += int(b)
     print('   ', {k: f'{was[k]} -> {won[k]} of {n}' for k, n in sorted(of.items())})
-if any(name.startswith('grpo2-measure-') for name in sys.argv[2:]):  # The dashboard's file. Here, since grpo2.sh runs for days and calls this after every measurement.
+if any(name.startswith(('grpo2-measure-', 'grpo2-more-', 'grpo-more-start')) for name in sys.argv[2:]):  # The dashboard's file. Here, since grpo2.sh runs for days and calls this after every measurement.
     try:
         import grpo2_evaluations
         grpo2_evaluations.main()
