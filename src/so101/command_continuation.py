@@ -17,9 +17,10 @@ from scipy.spatial import cKDTree
 from so101 import arm_planner as planner
 from so101 import demo_recorder
 from so101 import grasp_continuation as grasping
+from so101 import shake_off
 from so101.arm_planner import CLOSED, TABLE_Z, rotation, turned_by
 from so101.demo_recorder import DT
-from so101.grasp_continuation import LEAST_S, LET_UP_QUICK_S, LEVER, arm_touches, leg_seconds, move_hand, quick_way, smooth_way, turn_between
+from so101.grasp_continuation import LEAST_S, LET_UP_QUICK_S, LEVER, arm_touches, follow, leg_seconds, move_hand, quick_way, smooth_way, turn_between
 
 VIEW_HOLD = 2.2  # Seconds. Training windows are 1.8 s long, and staying is part of what a view teaches.
 VIEW_AT = (.075, .145)  # Metres from camera to piece, inside what recordings use.
@@ -35,6 +36,7 @@ JAMMED = 'hand would jam against the arm'
 GOALS_APART = .06  # Metres between goals asked for from one state.
 OUTSIDE = .13  # Share of place goals beyond the pile's walls: 178 of 1396 recordings.
 AT_GOAL = .008  # Metres. A piece this near is let go where it is; the check allows 10 mm.
+MISSED, AIMED = .06, ('as recorded', 'straight')  # Metres from the goal at which a piece may come to rest for the same way to be tried once more with another aim; and the kinds of way for which that is done.
 RELEASE_UP = .003  # Metres. Recordings open the jaws with the piece this little above the table: 2.1 mm at the median, 3.0 mm for 95% of 171.
 RELEASE_STILL = .005  # The same for a hand that has come to rest there: friction keeps it some millimetres above where it is told to be, and to be told again changes nothing.
 SET_DOWN_S, SET_DOWN_SLOW_S, RESTS = .05, .3, .004  # Seconds to wait on the table before the jaws open, in lessons and elsewhere, and radians a joint may move in a hand at rest.
@@ -76,30 +78,6 @@ def start_command(trial, command, target, goal, own):
     if command == 'view':
         demo.plan.update(wrist=planner.WristViewAside(demo.arm, demo.scene), fovy=planner.camera_fovy(demo.arm))
     return trial
-
-
-def follow(points, speed, seconds):
-    """Joint targets, one a control tick, along the line through ``points`` from ``speed`` to rest.
-
-    The part of ``speed`` that leads along the line carries the motion on; the rest dies out within the first moments.
-    """
-    points, speed = np.asarray(points, float), np.asarray(speed, float)
-    points = points[np.r_[True, np.abs(np.diff(points, axis=0)).max(1) > 1e-9]]
-    length = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
-    along, tangent = 0., np.zeros(6)
-    if length[-1] > 1e-6:
-        near = min(length[-1], .02)
-        tangent = np.array([np.interp(near, length, column) for column in points.T]) - points[0]
-        tangent /= np.linalg.norm(tangent)
-        along = max(0., float(speed @ tangent))
-        if along:
-            seconds = min(seconds, 2.2 * length[-1] / along)  # Longer, it would overshoot and come back.
-    seconds = max(seconds, .1)
-    s = np.clip(smooth_way([[0.], [length[-1]]], [along], [seconds])[:, 0], 0., length[-1])
-    way = np.stack([np.interp(s, length, column) for column in points.T], 1)
-    fade = min(.4, seconds)
-    u = np.minimum(1., np.arange(1, len(way) + 1) * DT / fade)
-    return way + np.outer(fade * (u - u ** 3 * (6 - 8 * u + 3 * u * u)), speed - along * tangent)
 
 
 def hand_way(arm, joints):
@@ -327,7 +305,13 @@ def shortest(plans, make, act):
 
 class Place(Going):
     not_steered, steered = 'it does not carry the piece down', False  # Until ``carry`` has decided.
-    watching = False
+    watching, along = False, None  # ``along``: metres that each piece has come along in the hand so far.
+    onward, asked, tips, shaken = None, (), None, ''  # Where a lift ends that riders interrupt; at which of ``shake_off.RIDES`` it was tried to tip them off; the orders for that; and what came of it.
+
+    def __init__(self, trial, toward=None, pressed=False):
+        super().__init__(trial, toward, pressed)
+        self.known, self.found = [], []  # What ``frees`` found, when the same way was carried out before and now.
+        self.aim = trial.goal  # Where the piece is let go. It may roll or topple from there to where it stays.
 
     def fit(self, obstacles, option, joints, as_recorded=False):
         """Only grasps with which the goal can be reached."""
@@ -353,18 +337,72 @@ class Place(Going):
         if self.watching or self.arm.lessons:  # There the report says what the check found at the end.
             return
         self.watching, recorder, target = True, self.recorder, self.demo.target
-        tick, seen, along = recorder.tick, max(0, self.seen - 1), np.zeros(len(self.demo.scene.parts))
+        tick, seen, self.along = recorder.tick, max(0, self.seen - 1), np.zeros(len(self.demo.scene.parts))
 
         def watched():
-            nonlocal seen, along
+            nonlocal seen
             tick()
             rows = recorder.observations[seen:]
             if len(rows) > 1:
-                along = along + planner.carried_along([row[3][4] for row in rows], [row[4] for row in rows], target)
+                self.along = self.along + planner.carried_along([row[3][4] for row in rows], [row[4] for row in rows], target)
                 seen += len(rows) - 1
-                if np.delete(along, target).max(initial=0.) > planner.CARRIED_ALONG:
+                if np.delete(self.along, target).max(initial=0.) > planner.CARRIED_ALONG:
                     raise demo_recorder.Failed('another piece came along')
         recorder.tick = watched
+
+    def laden(self):
+        """Whether the lift has to stop because the piece can be freed from what rides on it right now. Asked at every tick, it looks when the riders have come some way, and only while the jaws alone carry the piece."""
+        if self.along is None or self.onward is None or self.tips is not None:
+            return False
+        far = np.delete(self.along, self.demo.target).max(initial=0.)
+        due = next((way for way in shake_off.RIDES if far > way and way not in self.asked), None)
+        if due is None or not self.hangs_free():
+            return False
+        self.asked = *self.asked, due
+        return self.frees(self.onward)
+
+    def hangs_free(self):
+        links, rests = self.recorder.carriers()
+        return set(planner.FINGERS) <= links and rests <= grasping.RESTS
+
+    def frees(self, onward):
+        """Look for a way to tip the riders off and go on to the joints ``onward``, and keep it in ``self.tips``. The engine carries each out from here and is then put back."""
+        if self.known:  # The same way up to here was carried out before.
+            self.tips, self.shaken = self.known.pop(0)
+        else:
+            self.tips, self.shaken = self.tipped(onward)
+        self.found.append((self.tips, self.shaken))
+        return self.tips is not None
+
+    def tipped(self, onward):
+        """``frees`` without the memory: the orders or None, and what came of it."""
+        demo, recorder = self.demo, self.recorder
+        world, clouds, target = recorder.world, [planner.surface_points(part) for part in demo.scene.parts], demo.target
+        poses = np.asarray(world.poses(), float)
+        riders = shake_off.riding(clouds, poses, demo.scene.poses, target)
+        if not riders:
+            return None, ''
+        points = [shake_off.at(cloud, pose) for cloud, pose in zip(clouds, poses)]
+        others = cKDTree(np.vstack([cloud for i, cloud in enumerate(points) if i != target and i not in riders] or [np.full((1, 3), 9.)]))
+        left = planner.CARRIED_ALONG - self.along[riders].max()
+        tipping = shake_off.Tipping(self.arm, recorder.request, self.trial.limits, poses[target], points[target], np.array([planner.box_centre(points[i]) for i in riders]), others, left)
+        state, speed = world.save(), (recorder.request - recorder.requested[-2]) / DT
+        tips, told = None, 'no way to tip it'
+        for way in tipping.ways():
+            tips, told = shake_off.tried(world, clouds, target, riders, self.along, way, speed, np.asarray(onward, float))
+            world.reset(state)
+            world.configure_impulse_ledger()
+            if tips is not None:
+                break
+        return tips, told
+
+    def free_it(self):
+        self.play(self.tips)
+
+    def lift(self, joints, speed=None, rows=()):
+        self.onward = np.r_[joints, CLOSED]
+        super().lift(joints, speed, rows)
+        self.onward = None
 
     def lost(self, before):
         """Whether the carried piece is out of the shut jaws, which were to keep it at ``before`` in the gripper's frame. They do not get it back."""
@@ -399,7 +437,7 @@ class Place(Going):
     def ways_over(self, extra=0., slanted=False):
         """``carries`` with the hand turned by ``extra`` radians more, or ``slanted`` to the end; and why there are none."""
         arm, demo, recorder = self.arm, self.demo, self.recorder
-        real, start, goal = np.asarray(demo.world.joints(), float), recorder.request.copy(), np.asarray(self.trial.goal, float)
+        real, start, goal = np.asarray(demo.world.joints(), float), recorder.request.copy(), np.asarray(self.aim, float)
         site, piece = arm.site(real), demo.pose
         heading, pitch, _ = attitude(arm, real)
         points = demo.points()
@@ -466,7 +504,7 @@ class Place(Going):
             way = quick_way(self.arm, np.asarray(down, float), self.speed, np.full(len(down) - 1, seconds / (len(down) - 1)), peak=peak, ramps=grasping.EARLY)
         else:
             way = follow([down[0], *down], self.speed, seconds)
-        off = np.linalg.norm(self.demo.resting_centre()[:2] - np.asarray(self.trial.goal, float))
+        off = np.linalg.norm(self.demo.resting_centre()[:2] - np.asarray(self.aim, float))
         aside_s = min(.6 * len(way) * DT, ASIDE_S[0] + ASIDE_S[1] * off)  # Early: a policy that carries out half a second must not be low and still off.
         u = np.minimum(1., np.arange(1, len(way) + 1) * DT / aside_s)
         return np.clip(way + np.outer(1 - u ** 3 * (10 - 15 * u + 6 * u * u), aside), self.trial.limits[:, 0], self.trial.limits[:, 1])
@@ -474,7 +512,7 @@ class Place(Going):
     def slants(self, down):
         """Why a piece that is a little off its goal cannot be steered there while it goes on down, but has to stop above the goal first. None if it can."""
         arm, demo = self.arm, self.demo
-        off, height = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)), len(down) * .002
+        off, height = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.aim, float)), len(down) * .002
         hands = [arm.site(q)[2] for q in (self.recorder.q[-1], self.recorder.q[-min(len(self.recorder.q), round(.05 / DT))])]
         if (hands[1] - hands[0]) / .05 < SINKS and not (self.hangs and off <= REST_OFF):
             return 'the hand does not sink'
@@ -492,11 +530,15 @@ class Place(Going):
     def carry(self, plan=None):
         self.watch_company()
         recorder, demo = self.recorder, self.demo
+        if self.along is not None and self.tips is None and self.hangs_free() and self.frees(recorder.request.copy()):
+            recorder.phase = 'transport'
+            self.play(self.tips)
+            plan, self.speed = None, np.zeros(6)
         rise, way, down, heading = plan or self.carries()[0]
         before = demo.in_hand()
         height = len(down) * .002
         trivial = not rise and np.abs(way[-1] - way[0]).max() < .02
-        over = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.trial.goal, float)) < OVER_GOAL
+        over = np.linalg.norm(demo.resting_centre()[:2] - np.asarray(self.aim, float)) < OVER_GOAL
         self.not_steered = None if (over or trivial) and not rise else 'it has to rise' if rise else self.slants(down)  # Why it does not go down from the first moment.
         if self.not_steered is None and down and not self.arm.lessons and not self.arm.passes_itself([self.recorder.request, *self.way_down(down)[::25]]):
             self.not_steered = 'hand has to turn past the arm first'
@@ -564,6 +606,16 @@ def at_goal(going, up=.001):
     return np.linalg.norm(demo.resting_centre()[:2] - going.trial.goal) <= AT_GOAL and -.001 <= demo.points()[:, 2].min() - TABLE_Z <= up
 
 
+def missed(going, report):
+    """Where to let go instead, if the piece came to rest beside the goal and nothing else was wrong: as far on the other side. Else None."""
+    demo = going.demo
+    if going.arm.lessons or demo.area or report['success'] or 'goal_error_mm' not in report or going.recorder.phase != 'rest':
+        return None
+    if not demo_recorder.GOAL_MM < report['goal_error_mm'] < MISSED * 1e3 or abs(report['height_mm']) > 1 or report['rest_motion_mm'] > .5 or going.recorder.touching or report['carried_along_mm'] > planner.CARRIED_ALONG * 1e3:
+        return None
+    return np.asarray(going.aim, float) + going.trial.goal - demo.resting_centre()[:2]
+
+
 def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=None, **_):
     first = begin()
     first = (Place if first.demo.arm.lessons else Place.ready)(first, toward, pressed)
@@ -592,7 +644,15 @@ def places(begin, pressed=False, lifted=False, closing=False, tries=3, toward=No
             if report['success']:
                 return
     if not lifted:  # Letting go up in the air to grasp it again would be no way to go on.
-        yield from grasping.corrections(begin, first.toward, tries, pressed, closing, make=Place)
+        for report, going in grasping.corrections(begin, first.toward, tries, pressed, closing, make=Place):
+            yield report, going
+            if report['kind'] in AIMED and (aim := missed(going, report)) is not None:  # The same once more, and let go where it then falls to the goal.
+                again = Place(begin(), first.toward, pressed)
+                again.aim, again.known = aim, going.found
+                report = again.run(report['kind'], plan={key: value for key, value in going.demo.plan.items() if key != 'goal'})
+                yield report, again
+                if report['success']:
+                    return
 
 
 # --- push -----------------------------------------------------------------------------------------------------------

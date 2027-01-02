@@ -40,7 +40,7 @@ A try also ends after 0.25 s of lift without touch (`watch_piece`). In 24 lifts 
 
 ## Open
 
-- **Matt's 8 x 24 plate (pile_1283, piece 69) is not found**: 32 tries in 420 s. Five pieces lie partly on it. Most failures are "another piece came along" (more than 8 cm, `planner.CARRIED_ALONG`, the verdict's own limit) or "not picked up". For a mere grasp 15 of 100 hands close to his hold it in the simple test, 4 of 60 random ones.
+- **Matt's 8 x 24 plate (pile_1283, piece 69) is not found** (it is since `HANDOVER_SHAKE_OFF.md`): 32 tries in 420 s. Five pieces lie partly on it. Most failures are "another piece came along" (more than 8 cm, `planner.CARRIED_ALONG`, the verdict's own limit) or "not picked up". For a mere grasp 15 of 100 hands close to his hold it in the simple test, 4 of 60 random ones.
 - **Order by how little others move: tried on paper, left out.** Room round the grip tells somewhat whether others move (AUC 0.79, but only 18 such hands). Adding it to the order made "holds and leaves others alone" worse at every weight tried (0.83 without; `weigh.py`). More hands with outcomes are needed, or the calmest of several that work.
 - **Time**: 59-74% is physics of tries that fail. Two tries at once in two processes was not looked at.
 - `pile_0032` 101 and `pile_1269` 134: a hand is known to hold them, the planner does not find one.
