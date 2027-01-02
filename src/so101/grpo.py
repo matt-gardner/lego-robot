@@ -20,6 +20,7 @@ import tomllib
 
 import numpy as np
 
+from so101.grpo_direction import looked_at, remember, went
 from so101.grpo_starts import StartRule, Starts, group_of
 from so101.grpo_tries import SlotClient, for_the_planner, save_try
 
@@ -319,7 +320,7 @@ class Trainer:
         from so101.rollout_policy import Episode, Renders, command_wobble, play_steps
 
         s, began, before = self.s, time.time(), gpu_seconds()
-        row = dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), mix=s.mix, noise=s.noise)
+        row = dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), starts=s.starts, tries_a_start=s.tries, mix=s.mix, noise=s.noise)
         renders = Renders(s.render_workers, self.config, self.normalization, kept=6, errors=Errors(), open_table=s.open_table)
         try:
             while len(ready := self._ready()) < s.starts:
@@ -394,7 +395,10 @@ class Trainer:
         s, torch, began, before = self.s, self.torch, time.time(), gpu_seconds()
         groups, values, kinds = played['groups'], played['values'], played['kinds']
         self.rl_update.advantages = lambda _: (values, kinds.count('mixed'))  # The learner asks this one place what each try is worth.
+        looked = looked_at(self.learner.parameters, self.learner.optimizer.state_dict())
         found = self.learner.several(groups, s.noise, passes=s.passes, parts=s.steps_a_pass, enough=s.no_more_passes_over, too_far=s.take_back_over, least=s.least_change, most_apart=s.most_apart)
+        if way := went(looked, looked_at(self.learner.parameters, self.learner.optimizer.state_dict())):
+            found['direction'] = remember(self.out / 'directions', self.update, way, starts=len(groups), tries=found['tries'])
         if self.learner.left_out:  # Whole, to find out what was wrong with them.
             torch.save(self.learner.left_out, self.out / f'left-out-{self.update}.pt')
             self.learner.left_out = []
