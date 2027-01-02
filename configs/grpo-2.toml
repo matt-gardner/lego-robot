@@ -1,0 +1,28 @@
+# The RL run grpo-2. usage: python scripts/train_grpo.py configs/grpo-2.toml RUN-FOLDER UNTIL-UPDATE
+# What is not named here has its usual value, see so101.grpo.Settings. The trainer writes all of them into RUN-FOLDER/settings.jsonl at every start.
+
+# Where
+weights = "/Volumes/App Storage/lego-robot/data/outputs/grpo-1/weights-5"
+server = "/Volumes/App Storage/lego-robot/data/data/collection-logs/episode-tests/rl-24-rc6"
+engine_sha256 = "f6164ab7edd425a379d917fa009eeccc39532d7e05b83bc8e81cb709847baf9e"
+starts_file = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-390267873025/work/rl-starts-grpo2.json"
+recordings = "/Volumes/App Storage/lego-robot/planner/other-commands/rl-starts-1/data"
+robots = "/Volumes/App Storage/lego-robot/data/data/robot"
+panel = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-390267873025/work/mix-live-3"
+barred_piles = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-390267873025/work/barred-piles.json"
+planner_plays = "/Volumes/App Storage/lego-robot/planner/loop/plays"
+give_way_to = "/Volumes/App Storage/lego-robot/data/play/worker/wanted.json"
+mix = "8 places, 2 grasps, starting point by level, at least 5 of 10 from rest"
+
+# An update: 10 starts, 8 tries each, with noise .3
+starts = 10
+tries = 8
+noise = 0.3
+
+# Learning: the tries are used once, a second time only if that moved the model by less than .03
+passes = 2
+least_change = 0.03
+
+[start_rule]  # Seconds before the grip, or rest: place ordinary, place piece far, place goal far, grasp
+begin = ["rest", "rest", 3.5, "rest"]
+from_rest_of_ten = 5

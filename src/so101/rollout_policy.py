@@ -25,13 +25,14 @@ NEEDED = ('images', 'history_state', 'history_action', 'actions', 'entity_box', 
 class World:
     """One recording's pile and command, shown in whatever state it is told. Lives in a render worker."""
 
-    def __init__(self, folder, config, normalization, renderer, errors=None):
+    def __init__(self, folder, config, normalization, renderer, errors=None, open_table=None):
+        """``open_table``: the walls sink under the table, as on the simulator's page. None: as OPEN_TABLE_PLAY says."""
         from so101.control_model.live_policy import LivePolicy
         from so101.control_model.seen_command import Errors
         from so101.trajectory_data import load_trajectory
 
         shown = load_trajectory(folder)
-        if os.environ.get('OPEN_TABLE_PLAY') == '1':  # As on Matt's page: the walls sink under the table; all worlds of a run alike.
+        if os.environ.get('OPEN_TABLE_PLAY') == '1' if open_table is None else open_table:
             shown.doc = {**shown.doc, "static_boxes": [[[box[0][0], box[0][1], box[0][2] - 5.], *box[1:]] for box in shown.static_boxes]}
         self.view = LivePolicy((None, config, normalization), shown, renderer=renderer, errors=errors or Errors())
         self.provider = self.view.dataset.wrist_rgb_provider
@@ -88,8 +89,8 @@ class Worlds:
         return self.open[folder]
 
 
-def _render(number, jobs, done, config, normalization, renderer, kept, errors=None):
-    worlds = Worlds(lambda folder: World(folder, config, normalization, renderer, errors), kept)
+def _render(number, jobs, done, config, normalization, renderer, kept, errors=None, open_table=None):
+    worlds = Worlds(lambda folder: World(folder, config, normalization, renderer, errors, open_table), kept)
     while (job := jobs.get()) is not None:
         key, folder, look, running = job
         began = time.perf_counter()
@@ -101,15 +102,15 @@ def _render(number, jobs, done, config, normalization, renderer, kept, errors=No
 
 
 class Renders:
-    def __init__(self, workers, config, normalization, renderer=None, kept=KEPT_WORLDS, errors=None):
-        """``errors``: ``seen_command.Errors`` of what a policy with a seen command is told; none without it."""
+    def __init__(self, workers, config, normalization, renderer=None, kept=KEPT_WORLDS, errors=None, open_table=None):
+        """``errors``: ``seen_command.Errors`` of what a policy with a seen command is told; none without it. ``open_table`` as in ``World``."""
         self.errors = errors if getattr(config, 'seen_command', False) else None
         self.tells = getattr(config, 'seen_command', False)
         context = multiprocessing.get_context('spawn')
         self.done, self.jobs, self.home = context.Queue(), [context.Queue() for _ in range(workers)], {}
         self.busy, self.pending = 0., 0
         self.shows, self.counts, self.reported = {}, {}, (0, 0)  # What each slot shows now; what each worker said about its worlds.
-        self.processes = [context.Process(target=_render, args=(number, jobs, self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept, errors), daemon=True)
+        self.processes = [context.Process(target=_render, args=(number, jobs, self.done, config, normalization, dict(keep_piles=kept, **(renderer or {})), kept, errors, open_table), daemon=True)
                           for number, jobs in enumerate(self.jobs)]
         for process in self.processes:
             process.start()

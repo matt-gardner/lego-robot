@@ -10,7 +10,7 @@ if grep -nE "ghp_[A-Za-z0-9]|github_pat_|sk-[A-Za-z0-9]{20}|AKIA[0-9A-Z]{16}|BEG
 g fetch -q origin
 parent=$(g rev-parse -q --verify "origin/$B" || g rev-parse HEAD)
 g read-tree HEAD
-(cd "$G"; git add -u; git ls-files -o --exclude-standard -- src scripts tests docs | grep -v -e '\.orig$' -e '\.before' | while IFS= read -r f; do git add -- "$f"; done)
+(cd "$G"; git add -u; git ls-files -o --exclude-standard -- src scripts tests docs configs | grep -v -e '\.orig$' -e '\.before' | while IFS= read -r f; do git add -- "$f"; done)
 find . -maxdepth 2 -type f \( -name '*.py' -o -name '*.sh' -o -name '*.md' \) -not -path './venv/*' -not -path './.pytest_cache/*' -size -500k | sed 's#^\./##' | sort | while IFS= read -r f; do
   x=100644; [ -x "$f" ] && x=100755; printf '%s %s\t%s\n' $x "$(g hash-object -w "$HERE/$f")" "helpers/a2941810/$f"; done | g update-index --index-info
 tree=$(g write-tree)

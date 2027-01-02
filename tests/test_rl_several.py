@@ -16,6 +16,7 @@ class Try:
 
     def __init__(self, policy, seeds, noise=.3):
         paths = [sample_path(policy, (4, 8), 4, noise, [seed], 'cpu') for seed in seeds]
+        self.name = f'try-{seeds[0]}'
         self.success = bool(paths[-1].latents[-1][0, 1, 0] > .5)
         self.decisions = [dict(sample=None, latents=path.latents[:, 0], probs=path.probs[:, 0], rows=2) for path in paths]
 
