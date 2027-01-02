@@ -11,6 +11,7 @@ import threading
 import time
 
 STALE_S = 90  # The launcher renews its heartbeat every 20 seconds.
+REST_S = .534  # Seconds of a recording until the arm sets out. A try that begins there is from rest.
 STAGES = {'never touched the piece': 'missed', 'touched the piece': 'touched', 'lifted the piece': 'lifted', 'succeeded': 'succeeded'}
 _PRACTICE = re.compile(r'u(\d+)-(\d+)-(\d+)-(\d+)\Z')
 _TEST = re.compile(r'v(\d+)-(\d+)-\d+-\d+\Z')
@@ -46,6 +47,15 @@ def _finite(value):
     if isinstance(value, (list, tuple)):
         return [_finite(item) for item in value]
     return None if isinstance(value, float) and not math.isfinite(value) else value
+
+
+def _assistance(late):
+    """Share of the recorded motion that is already done when the model takes over. ``late``: the server's account of a start."""
+    done, left = late.get('time_s'), late.get('remaining_s')
+    if not all(isinstance(value, (int, float)) for value in (done, left)):
+        return None
+    done = max(0., done - REST_S)
+    return done / (done + left) if done + left > 0 else None
 
 
 class EpisodeLogs:
@@ -87,7 +97,7 @@ class EpisodeLogs:
             update, group, each, began = map(int, match.groups())
             whole = late.get('phase') != 'close' and not late.get('offset_s')
             return dict(found, kind='practice', update=update, group=group, each=each, began=began, before_s=None if whole else -late.get('offset_s', 0.),
-                        start=row.get('start'), held=late.get('phase') in ('transport', 'place'), beside=any(late.get('joint_offset') or ()))
+                        start=row.get('start'), assistance=_assistance(late), held=late.get('phase') in ('transport', 'place'), beside=any(late.get('joint_offset') or ()))
         if match := _TEST.match(name):
             return dict(found, kind='test', update=int(match[1]), began=int(match[2]))
         return None

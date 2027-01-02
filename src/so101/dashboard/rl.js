@@ -1,4 +1,4 @@
-/* global document, fetch, setTimeout, innerWidth, innerHeight, module */
+/* global document, fetch, localStorage, setTimeout, innerWidth, innerHeight, module */
 "use strict";
 // The reinforcement learning page. Everything comes from /api/rl-training; see so101.rl_training_dashboard.
 
@@ -168,10 +168,12 @@ function numbers(data) {
 }
 
 // Where the model takes over: the piece may already be in the hand, which is after gripping and not "0 s before" it.
+const moment = command => ({push: "its last stroke", view: "holding still"})[command] || "gripping";
+
 function beginning(one, cycles) {
   if (one.held) return "already in the hand";
   if (one.before_s === null) return cycles ? "from rest" : "whole grasp";
-  return `${fixed(Math.max(0, one.before_s), 1)} s before gripping${one.beside ? ", off target" : ""}`;
+  return `${fixed(Math.max(0, one.before_s), 1)} s before ${moment(one.command)}${one.beside ? ", off target" : ""}`;
 }
 
 function round(data) {
@@ -183,8 +185,8 @@ function round(data) {
   const rows = [];
   for (let group = 0; group < data.groups; group++) {
     const mine = attempts.filter(row => row.group === group), one = mine[0];
-    const task = one?.command ? `${one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
-    const name = !one ? "not started" : [task, beginning(one, data.style === "cycles")].filter(Boolean).join(", ");
+    const task = one?.command ? `${CATEGORIES.find(([key]) => key === one.category)?.[1] || one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
+    const name = !one ? "not started" : [task, beginning(one, data.style === "cycles"), known(one.assistance) ? `${percent(one.assistance)} assistance` : ""].filter(Boolean).join(", ");
     const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
     rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
   }
@@ -228,7 +230,29 @@ function valueLines(steps, lines, label) {
 }
 
 // What only the runs that take turns between trying and planner lessons have.
+const CATEGORIES = [["place ordinary", "place, normal distance", COLORS[1]], ["place piece far", "place, piece far away", COLORS[2]], ["place goal far", "place, goal far away", COLORS[3]], ["grasp", "grasp", COLORS[0]], ["push", "push", COLORS[4]], ["view", "view", "#e6e9ef"]];
+
+// A move as the trainer writes it, such as "rest -> 3.5 (19 of 64)".
+function moveWords(move) {
+  const [, from, to, count] = move?.text.match(/^(\S+) -> (\S+) \((.+)\)$/) || [];
+  if (!to) return "not moved yet";
+  const less = to === "rest" || from !== "rest" && Number(to) > Number(from);
+  return `round ${move.update}: ${less ? "less" : "more"} assistance, after ${count}`;
+}
+
+function assistance(data) {
+  const box = byId("rl-assistance-box"), {steps, levels} = data;
+  box.hidden = !levels?.length;
+  if (box.hidden) return;
+  table("rl-levels", ["Kind of task", "Assistance now", "It starts", "Success there", "Last change"], levels.map(row => ({cells: [
+    CATEGORIES.find(([key]) => key === row.name)?.[1] || row.name, percent(row.assistance), row.start === null ? "from rest" : `${fixed(row.start)} s before ${moment(row.name)}`,
+    row.tries ? `${row.won} of ${row.tries}` : "no tries yet", moveWords(row.moved)]})));
+  chart("rl-assistance", {title: "Assistance", about: "Average over the round's tries of each kind, including those from rest.", ...valueLines(steps, CATEGORIES.map(([key, name, color]) => [step => step.assistance?.[key], name, color]), percent)});
+  chart("rl-categories", {title: "Success by kind of task", about: "Not a score: it also depends on the assistance and on which starts came up.", top: 1, ...shareLines(steps, "categories", CATEGORIES)});
+}
+
 function cycles(data) {
+  assistance(data);
   const {steps} = data, seconds = value => `${fixed(value)} s`, plain = value => fixed(value, value < 10 ? 2 : 0), minutes = value => `${fixed(value, value % 1 ? 1 : 0)} min`;
   byId("rl-practice-note").textContent = "Success here is not a score: the starts change every round, and hard ones are picked on purpose. Of tries that work, faster and smoother ones earn more. Starts that never work go to the planner for corrections.";
   chart("rl-way", {title: "How far back the tries start", about: "Average share of the way it does itself. 100% is from rest, 0% is at the hard part, for a grasp as the gripper closes. It should rise as the model gets better.", top: 1,
@@ -255,7 +279,7 @@ function cycles(data) {
 function practice(data) {
   const {steps, rounds} = data, at = step => `Round ${step.update}`, turns = data.style === "cycles";
   chart("rl-practice", turns
-    ? {title: "Successful tries", about: "By task.", top: 1, ...shareLines(steps, "successes", [["grasp", "grasp", COLORS[0]], ["place", "place", COLORS[1]], ["push", "push", COLORS[2]]])}
+    ? {title: "Successful tries", about: "By task.", top: 1, ...shareLines(steps, "successes", [["grasp", "grasp", COLORS[0]], ["place", "place", COLORS[1]], ["push", "push", COLORS[2]], ["view", "view", COLORS[4]]])}
     : {title: "Successful attempts", about: "By where the attempt started.", top: 1, rounds, ...shareLines(steps, "successes", PLACES)});
   const staged = steps.filter(step => step.stages);
   chart("rl-stages", {title: "How far attempts get", about: "Share of each round's attempts.", top: 1, rounds,
@@ -304,11 +328,14 @@ function show(data) {
   health(data);
 }
 
+let newest = null;  // What is shown now. Charts take their width from the page, so a section that opens is drawn again.
+
 async function refresh() {
   try {
     const response = await fetch(`${document.documentElement.dataset.basePath || ""}/api/rl-training`, {cache: "no-store"});
     if (!response.ok) throw new Error(response.status);
-    show(await response.json());
+    newest = await response.json();
+    show(newest);
   } catch (error) {
     byId("rl-detail").textContent = `Could not refresh (${error.message}). What is shown may be old.`;
   } finally {
@@ -316,5 +343,28 @@ async function refresh() {
   }
 }
 
-if (typeof module !== "undefined") module.exports = {beginning, duration, roundTime, sentence, show, startName, tick, total};
-else refresh();
+// Every section with a heading can be closed by a click on it. The browser remembers which ones are.
+function foldable() {
+  const key = "lego-closed-sections";
+  let closed = [];
+  try { closed = JSON.parse(localStorage.getItem(key)) || []; } catch { /* Without storage they are only open again after a reload. */ }
+  for (const heading of document.querySelectorAll("main.rl section > h2:first-child")) {
+    const section = heading.parentElement, name = `${section.parentElement.id}: ${heading.id || heading.textContent}`;
+    const set = shut => { section.classList.toggle("closed", shut); heading.setAttribute("aria-expanded", String(!shut)); };
+    const turn = () => {
+      const shut = !section.classList.contains("closed");
+      set(shut);
+      closed = shut ? [...closed, name] : closed.filter(other => other !== name);
+      try { localStorage.setItem(key, JSON.stringify(closed)); } catch { /* As above. */ }
+      if (!shut && newest) show(newest);
+    };
+    heading.setAttribute("role", "button");
+    heading.tabIndex = 0;
+    heading.addEventListener("click", turn);
+    heading.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); turn(); } });
+    set(closed.includes(name));
+  }
+}
+
+if (typeof module !== "undefined") module.exports = {beginning, duration, moveWords, roundTime, sentence, show, startName, tick, total};
+else { foldable(); refresh(); }

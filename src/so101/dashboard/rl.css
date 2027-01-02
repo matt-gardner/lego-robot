@@ -1,6 +1,13 @@
 .rl { max-width: 1240px; margin: 0 auto; padding: 24px 26px 60px; }
 .rl section { margin: 0 0 18px; padding: 20px 22px; border: 1px solid var(--border); border-radius: 10px; background: #141518; }
 .rl h2 { font-size: 17px; }
+.rl h2[role="button"] { display: flex; align-items: center; gap: 10px; margin-top: 0; cursor: pointer; user-select: none; }
+.rl h2[role="button"]::before { content: ""; flex: none; width: 7px; height: 7px; margin: -3px 3px 0 2px; border: solid #a3acba; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .12s; }
+.rl h2[role="button"]:hover::before { border-color: #fff; }
+.rl h2[role="button"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
+.rl section.closed > h2 { margin-bottom: 0; }
+.rl section.closed > h2::before { margin-top: 0; transform: rotate(-45deg); }
+.rl section.closed > :not(h2) { display: none; }
 .rl-views { display: flex; gap: 8px; margin: 0 0 16px; }
 .rl-views a { padding: 7px 14px; border: 1px solid var(--border); border-radius: 7px; color: #a3acba; font-size: 13.5px; text-decoration: none; }
 .rl-views a[aria-current="page"] { border-color: var(--accent); color: #fff; }
