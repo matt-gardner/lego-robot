@@ -148,7 +148,7 @@ def test_what_an_earlier_process_never_saw_answered_is_asked_for_again(tmp_path)
     for i in range(2):
         trainer.starts.add(row(i))
     trainer.starts.plan(np.random.default_rng(0))
-    assert trainer.asked == {'r0': 'asked', 'r1': 'ready'} and len(list(server.glob('change-*'))) == 1  # Only r0, and that it really is sent.
+    assert trainer.asked == {'r0': 'asked', 'r1': 'ready'} and len(list(server.glob('change-*'))) == 2  # Only r0: forgotten, then asked for.
 
 
 def test_level_and_tries_survive_a_restart():

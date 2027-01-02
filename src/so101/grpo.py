@@ -233,8 +233,11 @@ class Trainer:
             raise ValueError('never learn from tries of an evaluation server')
         self.client.empty()
         self.asked_file, self.known = place / 'starts.json', {}
-        # What an earlier process asked for and never saw answered is asked for again: nobody may be working on it any more, and one such start would hold up all behind it.
-        self.asked = {name: said for name, said in (json.loads(self.asked_file.read_text()) if self.asked_file.exists() else {}).items() if said != 'asked'}
+        # What an earlier process asked for and never saw answered is asked for again, or one such start would hold up all behind it. The server may have it prepared already and refuses to do so twice, so it forgets it first.
+        before = json.loads(self.asked_file.read_text()) if self.asked_file.exists() else {}
+        self.asked = {name: said for name, said in before.items() if said != 'asked' and 'FileExistsError' not in said}
+        for name in before.keys() - self.asked.keys():
+            self.client.drop(name)
         self.barred = set(json.loads(Path(s.barred_piles).read_text())['barred'])
         self.load = lambda row: load_trajectory(Path(s.recordings) / 'trajectories' / row['trajectory'])
 
