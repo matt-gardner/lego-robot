@@ -73,12 +73,12 @@ def save_try(folder, episode, row, server, weights, noise):
     arrays.update({key: np.array([np.asarray(d['sample'][key]) for d in decisions]) for key in SEEN})
     np.savez_compressed(folder / 'decisions' / f'{episode.name}.npz', **arrays)
     motion, states = server / 'motion' / f'{episode.name}.npz', server / 'states' / f'{episode.name}.states'
-    if motion.exists():
-        shutil.copyfile(motion, folder / 'motion' / motion.name)
+    if moved := motion.exists():
+        shutil.move(motion, folder / 'motion' / motion.name)  # Not copied: what stayed with the server was nobody's to clear, 1.1 GB an update.
     if states.exists():
         (folder / 'states').mkdir(exist_ok=True)
         shutil.move(states, folder / 'states' / states.name)
-    line = dict(attempt=episode.name, success=episode.success, **row, seed=episode.seed, decisions=len(decisions), motion=motion.exists(), weights=weights, added_noise=noise, outcome=episode.outcome)
+    line = dict(attempt=episode.name, success=episode.success, **row, seed=episode.seed, decisions=len(decisions), motion=moved, weights=weights, added_noise=noise, outcome=episode.outcome)
     with (folder / 'attempts.jsonl').open('a') as file:
         file.write(json.dumps(line) + '\n')
 
