@@ -312,3 +312,18 @@ def test_a_lower_limit_holds_the_rate_and_the_log_says_what_the_rule_wanted(tmp_
     monkeypatch.setattr(rl_update, 'advantages', rl_update.advantages)
     found = trainer.learn(dict(groups=[], values=[], kinds=[]))
     assert learner.optimizer.param_groups[0]['lr'] == found['next_learning_rate'] == next_rate and found['rule_would_double_the_rate'] is would
+
+
+def test_a_saved_try_leaves_nothing_with_the_server(tmp_path):
+    from so101.grpo_tries import SEEN, save_try
+
+    server, folder, plan = tmp_path / 's', tmp_path / 'attempts', np.zeros((50, 6))
+    for part in ('motion', 'states'):
+        (server / part).mkdir(parents=True)
+    (server / 'motion/u1-0-0.npz').write_bytes(b'moves')
+    sample = dict({key: np.zeros(2) for key in SEEN}, roles=['target'])
+    decisions = [dict(time_s=0., applied=np.zeros(6), targets=plan[:16], rows=16, seed=1, sample=sample)]
+    for name in ('u1-0-0', 'u1-0-1'):  # The second has no motion.
+        save_try(folder, SimpleNamespace(name=name, decisions=decisions, success=True, seed=3, outcome={}), {}, server, {}, .3)
+    assert (folder / 'motion/u1-0-0.npz').read_bytes() == b'moves' and not list((server / 'motion').iterdir())
+    assert [json.loads(line)['motion'] for line in (folder / 'attempts.jsonl').read_text().splitlines()] == [True, False]
