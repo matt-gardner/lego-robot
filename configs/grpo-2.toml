@@ -28,6 +28,10 @@ least_change = 0.03
 # All decisions of a try, not ten by lot, from update 42 on (Matt, Jan 2: "Yes, switch now"). The outcome hangs on all of them.
 decisions_a_try = 0
 
+# The rate stays at 1e-6 until the fixed test after update 50 (262ce8a1): it would double by itself once less than 3% lies outside the clip, and then two things would change at once.
+# It still halves when an update goes too far. The log says what the rule would have done. Usual limit: 4e-6.
+highest_rate = 1e-6
+
 [start_rule]  # Seconds before the grip, the last stroke of a push, the hold of a view; or rest. Place ordinary, place piece far, place goal far, grasp, push, view
 begin = ["rest", "rest", 3.5, "rest", "rest", "rest"]
 from_rest_of_ten = 5

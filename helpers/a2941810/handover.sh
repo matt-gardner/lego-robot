@@ -4,6 +4,6 @@
 cd "$(dirname "$0")"; . ./env.sh; O="$LEGO_ROOT/outputs/grpo-2"; U=$1
 until [ -e "$O/played.pt" ]; do [ "$(tail -1 "$O/log.jsonl" | jq .update)" -ge "$U" ] && { echo "too late: $U is learned already"; touch "$O/STOP"; exit 1; }; sleep 1; done
 [ "$(jq .update "$O/now.json")" = "$U" ] || { echo "another update plays"; exit 1; }
-touch "$O/STOP"; sleep 1; P=$(pgrep -f "^[^ ]*/venv/bin/python .*train_grpo\.py "); [ "$(echo "$P" | wc -w)" = 1 ] || { echo "not one trainer: $P"; exit 1; }
+touch "$O/STOP"; sleep 1; P=$(pgrep -f "^[^ ]*/venv/bin/python .*train_grpo\.py "); [ "$(echo $P | wc -w | tr -d ' ')" = 1 ] || { echo "not one trainer: $P"; exit 1; }
 kill -INT "$P"; echo "$(date -u +%T) update $U: tries kept, trainer $P asked to end"
 for i in $(seq 1 90); do kill -0 "$P" 2>/dev/null || { echo "$(date -u +%T) it ended"; exit 0; }; sleep 1; done; echo "IT STILL RUNS"

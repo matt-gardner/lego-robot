@@ -209,6 +209,8 @@ class Trainer:
                                          sft_share=0., most_decisions=settings.decisions_a_try or None, seed=settings.seed)
         if state:
             self.learner.restore(state['learner'])
+            for group in self.learner.optimizer.param_groups:  # The limit may have been lowered since.
+                group['lr'] = min(group['lr'], settings.highest_rate)
         self.learner.between = self._between
         self.mean = {key: state['mean'][key].to(p) if state else p.detach().clone() for key, p in self.learns.items()}
         self.update, self.waited = state['update'] if state else 0, 0.
@@ -414,8 +416,12 @@ class Trainer:
             torch.save(self.learner.left_out, self.out / f'left-out-{self.update}.pt')
             self.learner.left_out = []
         group = self.learner.optimizer.param_groups[0]
-        if found['applied'] and found['ratio_outside_clip'] < s.double_rate_under and group['lr'] < s.highest_rate:
-            group['lr'] *= 2
+        if found['applied'] and found['ratio_outside_clip'] < s.double_rate_under:
+            found['rule_would_double_the_rate'] = group['lr'] < Settings.highest_rate  # Said also where a lower limit holds it.
+            if group['lr'] < s.highest_rate:
+                group['lr'] = min(2 * group['lr'], s.highest_rate)
+        else:
+            found['rule_would_double_the_rate'] = False
         found['next_learning_rate'] = group['lr']
         if not found['applied']:
             say('WARNING, update', self.update, 'NOT APPLIED:', found.get('why') or 'taken back')
