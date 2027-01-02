@@ -20,7 +20,7 @@ import tomllib
 
 import numpy as np
 
-from so101.grpo_starts import StartRule, Starts
+from so101.grpo_starts import StartRule, Starts, group_of
 from so101.grpo_tries import SlotClient, for_the_planner, save_try
 
 
@@ -328,6 +328,7 @@ class Trainer:
                 time.sleep(2)
             chosen, playing = ready[:s.starts], time.time()
             rows, new = {name: self.starts.rows[name] for name in chosen}, self.starts.take(chosen)
+            self._tell_what_is_played(chosen, rows)
             groups = [[Episode(f'u{self.update}-{g}-{e}-{int(began)}', name, seed=int(np.random.SeedSequence([s.seed, self.update, g, e]).generate_state(1)[0]), keep_motion=True) for e in range(s.tries)] for g, name in enumerate(chosen)]
             slow_first = sorted(range(len(chosen)), key=lambda g: (-min(rows[chosen[g]]['pieces'] // 40, 2), -rows[chosen[g]]['before_s']))  # Begun last, tries in large piles would leave the other slots empty at the end.
             steps = play_steps([e for g in slow_first for e in groups[g]], self.known, [(self.client, dict(self.info, slots=min(self.info['slots'], s.slots)))], self.acting, renders, s.noise, keep=True, most=32, hold=.8,
@@ -358,6 +359,13 @@ class Trainer:
         if row['tasks']['moved']:
             say('STARTING POINT MOVED, update', self.update, row['tasks']['moved'])
         return dict(update=self.update, chosen=chosen, rows=rows, groups=groups, kinds=kinds, values=values, row=row, tasks=self.starts.state(), began=began)
+
+    def _tell_what_is_played(self, chosen, rows):
+        """now.json, for the dashboard: the starts of the update that is being played, by the number in their tries' names. The log has them only once it is over."""
+        part = self.out / 'now.part'
+        part.write_text(json.dumps(dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), starts={
+            number: dict(name=name, kind=group_of(rows[name]), command=rows[name]['command'], pieces=rows[name]['pieces'], level='rest' if self.starts.from_rest(name) else rows[name]['before_s']) for number, name in enumerate(chosen)})))
+        part.replace(self.out / 'now.json')
 
     def _keep_tries(self, chosen, rows, groups, kinds, row):
         s, folder = self.s, self.out / 'attempts'

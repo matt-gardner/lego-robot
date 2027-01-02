@@ -151,6 +151,19 @@ def test_what_an_earlier_process_never_saw_answered_is_asked_for_again(tmp_path)
     assert trainer.asked == {'r0': 'asked', 'r1': 'ready'} and len(list(server.glob('change-*'))) == 2  # Only r0: forgotten, then asked for.
 
 
+def test_the_dashboard_is_told_what_is_being_played(tmp_path):
+    from so101.grpo import Trainer
+
+    starts, _ = filled(rows=[row(0), row(1, goal_mm=300)], state=dict(level={'place goal far': 1}), rule=StartRule(from_rest_of_ten=0, to_each_side=0.))
+    starts.plan(np.random.default_rng(0))
+    trainer = object.__new__(Trainer)
+    trainer.out, trainer.update, trainer.starts = tmp_path, 7, starts
+    trainer._tell_what_is_played(starts.planned, starts.rows)
+    told = json.loads((tmp_path / 'now.json').read_text())
+    assert told['update'] == 7 and told['starts'] == {
+        '0': dict(name='r0', kind='place ordinary', command='place', pieces=50, level='rest'), '1': dict(name='r1_2-5s', kind='place goal far', command='place', pieces=50, level=2.5)}
+
+
 def test_level_and_tries_survive_a_restart():
     starts, _ = filled()
     played(starts, 1, count=6)
