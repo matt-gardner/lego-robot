@@ -87,7 +87,9 @@ def test_the_assistance_of_each_kind_of_task(run):
     add(run.parents[1] / 'data/collection-logs/episode-tests/rl-7-train/episodes-0.jsonl', played(f'u2-4-0-{began + 400}', 'succeeded', 'new'))
     for update, known in ((1, None), (2, 'place goal far')):
         (run / 'now.json').write_text(json.dumps(dict(update=update, starts={'4': dict(name='new', kind='place goal far', command='place', pieces=61, level=3.5)})))
-        attempt, = rl_page(run.parent)['now']['attempts']
+        page = rl_page(run.parent)
+        attempt, = page['now']['attempts']
+        assert page['groups'] == (1 if known else 2)
         assert attempt.get('category') == known and attempt.get('pieces') == (61 if known else None)
 
 

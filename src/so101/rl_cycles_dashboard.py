@@ -217,6 +217,7 @@ def cycles(root, newest, logs=LOGS):
     tasks = {row['start']: dict(command=row['command'], pieces=row['pieces'], category=row['category']) for row in FINISHED.of(run / 'attempts/attempts.jsonl')}
     playing = _read(run / 'now.json', {})  # The trainer's list of this round's starts, by number.
     told = {int(number): dict(command=start.get('command'), pieces=start.get('pieces'), category=start.get('kind')) for number, start in playing.get('starts', {}).items()} if playing.get('update') == done + 1 else {}
+    groups = len(told) or groups  # A round may have more starts than the one before.
     state = 'no sign of life' if not active else 'preparing' if not live else 'practising' if len(live) < groups * each else 'learning'
     return _finite(dict(
         run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=25 if run.name.startswith('grpo-') else 10, most_change=.5, most_error=0,
