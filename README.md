@@ -309,6 +309,24 @@ Oregon/eastern-region tradeoffs, and persistent-storage/network costs are in
 [AWS_SPOT_OPERATIONS.md](docs/AWS_SPOT_OPERATIONS.md). The fresh Ubuntu GPU
 bootstrap is `scripts/setup_cloud_gpu.sh`.
 
+## RL on the robot's own tries (GRPO)
+
+One trainer, one settings file a run:
+
+```bash
+python scripts/train_grpo.py configs/grpo-2.toml RUN-FOLDER UNTIL-UPDATE [STOP-FILE ...]
+```
+
+It plays a few starts several times each with a little noise, makes the tries that
+worked likelier than those that failed (`src/so101/grpo.py` says how), and hands
+starts that no try solved to the planner. It needs a running
+`scripts/serve_episodes.py --mode training`. All settings and their usual values are
+in `so101.grpo.Settings`; an unknown name in the file is an error. Every start of the
+trainer writes all of them, and which differ from the usual, to `RUN-FOLDER/settings.jsonl`
+and the log. The state is saved after every update: a `STOP` file in the run folder
+ends the run there, and the same command goes on from it. Success in these tries is
+never a score: they have noise and changing starts.
+
 ## Live RL / SFT dashboard
 
 ```sh
@@ -655,40 +673,9 @@ Frozen40 is used for tuning, not an independent final test set; pilot rankings
 need seed confirmation. The sweep does not automatically deploy a winner,
 restart RL, or provision cloud resources.
 
-### Long assisted trajectory RL
+### Path-traced wrist images and their benchmark
 
-The November trainer described here, its probes and its publishing scripts are no longer in the
-repository; the section explains old runs that the dashboard still shows.
-
-For a cloud SFT full-state checkpoint and its frozen episode database,
-`python scripts/prepare_rl_transition.py --state <training_state.pt> --database
-<episodes.sqlite> --destination <new-directory>` exports an initial standalone
-policy plus byte-preserved `episode.json`/`frames.jsonl` references, without
-copying images or modifying the SFT state. Run RL from that directory with
-`--checkpoint initial_policy --collection data/simulation/rl_transition`.
-Provide the simulator model separately and set `MUJOCO_GL=egl` before Python
-starts on CUDA. This is a new RL optimizer, not a resumption of SFT Adam state.
-The transition receipt identifies the exact SFT update and source checksums.
-Online rollouts render only the trailing observation history of each action
-chunk. Earlier frames would be evicted before the next policy decision;
-physics, per-frame success/constraint checks, and optional rollout evidence
-remain unchanged. With 16-action chunks and four-frame history this avoids
-12 unused RGB renders per complete chunk.
-Use `--no-initial-validation` to begin optimizer updates without a preliminary
-baseline. Frozen evaluation still runs at `--validation-interval`; early
-recoveries record that evaluation has not happened yet, not a synthetic score.
-
-RL defaults to `--rgb-renderer mujoco`. Select the actual Mitsuba CUDA/OptiX
-path tracer with `--rgb-renderer gpu-pathtrace --pathtrace-samples 16`, or
-the LLVM CPU backend with `--rgb-renderer cpu-pathtrace --pathtrace-threads 4`.
-These require the optional Mitsuba/Dr.Jit runtime; GPU mode additionally needs
-a compatible NVIDIA driver and CUDA/OptiX runtime and never falls back to CPU.
-The default 16 samples is an experimental online budget, not a validated
-speed/quality recommendation; historical offline renders used 1024 samples.
-CPU thread count does not control GPU rendering. This uses
-the historical wrist path-tracing pipeline and original CAD jaw visuals, not
-an image filter. All serial, validation and batched simulators use the selected
-backend. Online and offline path tracing reuse the scene and CAD mesh buffers.
+Online and offline path tracing reuse the scene and CAD mesh buffers.
 Local vertices and normals stay in Dr.Jit device arrays; opaque transforms update
 only moving geometry, while camera and material edits remain live. Mesh reuse
 is recorded in the renderer identity. This changes the implementation hash;
@@ -742,236 +729,7 @@ CPU path tracing can be much slower; compare actual rollout/group wall time,
 not offline rendering benchmarks, before using it for training. GPU spare
 memory does not establish spare compute: measure rendering contention with
 full-model training before claiming an end-to-end speed improvement.
-Serialized rollouts include wall-clock `timings` for reset/gold-prefix,
-observation construction/rendering, inference through action readback, physics
-stepping, and total rollout time before final evidence export. In-loop goal
-checks and evidence overhead are included in total but not the physics-step
-subtotal. Use these alongside sampled GPU
-utilization to identify bottlenecks rather than treating EGL as batched GPU
-simulation.
-Stochastic denoising retains detached transition tensors on the GPU until the
-path is complete, then batches their CPU transfer. Replay still receives the
-same CPU tensors and sampled noise, without forcing a GPU/CPU synchronization
-between every denoising step.
 
-`--target-success-curriculum` replaces perfect-group mastery checks and
-single-group zero-success recovery with a per-task rolling four-group success
-window. Above 60% success, gold-prefix assistance decreases by the configured
-curriculum decrement; below 40%, it increases, bounded by the existing minimum
-and task maximum. A changed level starts a fresh window. Windows and strategy
-transitions are checkpointed, preserving model, optimizer and RNG history on
-resume. The target encourages mixed binary outcomes, not a guarantee of
-improved learning; unassisted fixed held-out evaluation is unchanged.
-
-`--reference-jerk-fallback` calibrates a frozen 75th-percentile margin from
-successful training reference trajectories only (never RL rollouts), using
-unassisted reference windows and the same five-joint units, horizon and FPS.
-The checkpoint retains the calibration and exact reference-file hashes;
-`frozen_jerk_calibration.json` exports its provenance. A usable problem-specific
-reference still takes precedence; otherwise the pooled margin supplies the
-jerk loss. `--reference-free-completion` instead rewards shorter successful
-rollouts within each task group, independently normalizing this advantage
-among successes. Failed rollouts receive no completion bonus. Historical
-reference-relative completion-efficiency metrics remain unchanged.
-
-`--auxiliary-view-manifest` admits a completed image-free harder-VIEW reference
-manifest after checking file hashes, successful replay receipts and scene-family
-separation from the frozen validation set and between auxiliary splits. Main
-VIEW groups sample the auxiliary training references; the original collection
-and fixed validation memberships stay unchanged. Auxiliary development success
-is logged separately before its first training update and at validation
-intervals; successful expert replay alone does not establish policy difficulty.
-To explicitly advance an admitted curriculum, provide the new manifest with
-`--auxiliary-view-previous-sha256` naming the exact previous admission hash.
-The prior manifest must remain intact, cross-stage train/development family
-leakage is rejected, and transition and validation history are retained.
-The new development set is measured before training on the new references.
-
-`--batch-rollouts` optionally batches inference across a training group's
-independent simulator instances on CUDA or CPU. Each trajectory retains its
-own observation history and seeded noise generator, including after other
-trajectories terminate; recorded denoising paths are split back per trajectory
-for unchanged policy and jerk losses. Replay reuses the exact frozen observation
-KV features sampled in the batch: recomputing a BF16 prefix individually can
-change its numerics enough to violate recorded-action replay. Each simulator's
-EGL context and offscreen framebuffer are restored before advancing it.
-Physics is still stepped serially;
-held-out validation and mastery checks retain the serial evaluation protocol.
-Per-trajectory timing in this mode includes time waiting for the other
-trajectories, so summed timings overlap; use group/step wall time for throughput.
-
-For off-instance recovery, `scripts/publish_rl_checkpoint.py` validates and
-publishes the atomic RL state (all trainable weights, Adam, sampling RNG,
-curriculum and history), bound to a dependency tar containing matching source,
-`data_split.json`, the transition receipt, original input manifest and
-versioned SFT recovery receipt. Reconstruct the initial policy/configuration from
-that SFT state before applying the RL state. Historical projection-only states
-still require their frozen pretrained weights; neither format replaces tokenizer,
-normalization or scene dependencies. Publication accepts explicit full-model
-scope and defaults to a 16 GiB state limit (`--max-state-bytes`).
-Use a fresh task-owned `--root` per publication and `--profile
-lego-artifacts` only when publishing from the authorized operator environment;
-worker instances use their instance profile. Keep the resulting receipt,
-including both dependency and state-manifest versions, with the run.
-
-```sh
-PYTORCH_MPS_HIGH_WATERMARK_RATIO=.65 PYTORCH_MPS_LOW_WATERMARK_RATIO=.5 \
-OMP_NUM_THREADS=2 uv run --locked python -m so101.train_trajectory_rl \
-  --checkpoint outputs/entity_smolvla_commands_norm_preserved_5000 \
-  --collection data/simulation/entity_commands_varied_recovery_intact_2127 \
-  --output outputs/entity_smolvla_trajectory_rl_all_assisted_lr1e4 \
-  --steps 5000 --learning-rate 1e-4 --curriculum-mode mastery \
-  --rl-estimator denoising-grpo --smoothness-advantage-weight 0 \
-  --jerk-regularizer-weight .02 --jerk-scale 6 \
-  --grasp-curriculum-max .95 --view-curriculum-max .95 \
-  --push-curriculum-max .95 --place-curriculum-max .95
-```
-
-Gold-prefix assistance now works for all four tasks (grasp/view defaults remain
-zero unless explicitly enabled). Each task/obstacle slice independently drops
-by five percentage points only after four perfect eight-rollout groups and
-a perfect assisted task-wide check at that same level. Unassisted validation
-is logged separately. Low success or stalled assistance does not stop training;
-non-finite gradients do, before corrupting the last completed state.
-
-Every completed step atomically saves `latest_state.pt`, containing trainable
-parameters, optimizer, curriculum/log, and sampling RNG states. Resume with
-the same arguments plus `--resume`; the atomic state is authoritative even
-if an interruption left the separate JSON incomplete. By default, two
-checksummed generations are retained and `latest_state.pt` is a hard link, not
-another model/optimizer copy. Evaluation no longer writes additional optimizer
-checkpoints unless `--retain-evaluation-checkpoints` is requested. Full final
-exports are opt-in (`--save-final-checkpoint`); compact evaluation history stays
-in the log. Changing the trainable scope requires a fresh RL optimizer/run.
-On Macs, run only one model-loaded trainer or qualification process at a time.
-The live worker uses `PYTORCH_MPS_HIGH_WATERMARK_RATIO=0.65` and
-`PYTORCH_MPS_LOW_WATERMARK_RATIO=0.5` to leave unified-memory headroom; these
-limit the MPS allocator, not total process/system memory.
-`run_config` in the log records the launch arguments. Updates combine
-task-reward policy gradients with a reference-margin jerk regularizer: no supervised demonstration loss or replay
-minibatches. Expert episodes still provide scene initialization, gold-prefix
-assistance, and reward references; held-out validation episodes remain excluded
-from the training pool. Old checkpoints retain their optimizer history, but
-receive no new supervised gradients. `training_objective_changes` records the
-objective transitions; historical supervised metrics remain intact.
-The obsolete `--sft-coefficient`, `--sft-batch-size`, and `--policy-target-kl`
-flags are removed.
-
-For automatic harder-data progression, use `--automatic-difficulty
---target-success-curriculum --difficulty-catalog /absolute/current/catalog.json`
-with mastery mode and minimum assistance zero. Each task/obstacle slice uses
-four training groups: above 60% success reduces assistance; sustained success
-at zero assistance advances to an admitted native pile tier. Below 40% restores
-available reference assistance, or backs off a reference-free native tier.
-Windows reset on transitions; checkpointed slice state and immutable admission
-hashes survive resume. Frozen validation/development outcomes never control
-generation or advancement.
-`--native-pool-manifest /absolute/current-pool.json` also consumes the continuous
-producer's admitted snapshots: piece counts define physical tiers, at most
-32 scenes are frozen per admitted tier, and later pointer updates can supply
-new tiers without replacing already-used data. The run preserves its own
-immutable manifests and historical training lookup for recovery/solved sampling.
-
-Exhaustion queues one bounded TRAIN-only `so101.pile_task_worker` request at a
-time. Proposals increase piece count from 6 to 128 and vary color diversity;
-these are physical recipe tiers, not claims that a setup is solvable or harder
-for the policy. Actual learning success controls advancement. Failed requests
-retry at most three times with distinct seeds, then record an explicit blocked
-state; exhausting generator bounds is explicit too. Worker results must match
-request identity and manifest hashes, exclude held-out families, and provide
-binary-model/full-integration reset, persistent instance labels and versioned
-goals. There is no fallback to easy legacy VIEW reference data.
-
-Native tasks use dynamic object identities, COM positions, real goal markers
-and native dwell/contact graders. They do not require expert trajectories or
-gold-prefix assistance. Automatic mode uses reference-free completion and
-the frozen training-reference jerk calibration when jerk regularization is
-enabled. Stored synthetic RGB is unnecessary: observations render live. Native
-path tracing builds its visual twin from that problem's XML rather than the
-legacy fixed scene. Matching topology/cameras does not qualify CUDA throughput
-or RGB-versus-segmentation occlusion; check these on the actual training runtime.
-
-With `--jerk-regularizer-weight .02`, success/completion advantages retain
-weights **1 / 0.5**; `--smoothness-advantage-weight` must be **0** to avoid
-counting jerk twice. The direct regularizer is
-`max(RMS_command_jerk - problem_reference_jerk, 0)^2 / jerk_scale^2`, using the same
-recorded-noise denoising derivative as the pilot trials, with observations
-held fixed. It is not a gradient through MuJoCo.
-
-Each problem is identified by its source episode, not its command category
-(grasp/view/push/place). Its margin is the measured jerk of **that episode's own
-successful expert trajectory**, at the exact gold-prefix assistance level.
-No P90 or other aggregation across problems is used. Measurements require 10 Hz.
-Unlike the fixed-horizon pilot, production stops on success, so reference
-suffixes stop at their recorded end (or the configured horizon) without
-artificial hold padding. Reference commands are loaded on demand, and margins
-are cached as assistance changes. `jerk_reference_margins.json` records the
-source catalog, protocol and measured profiles. Missing references disable
-only that problem's jerk loss.
-An unpadded suffix with fewer than four reference commands is unavailable,
-not a measured zero jerk; its loss is disabled explicitly. A genuine zero
-measured from at least four commands remains active.
-
-Jerk gradients apply to successful and failed rollouts with at least four
-commands **only in groups with at least one successful rollout**.
-Zero-success groups are discarded from every learning component, including
-jerk and experimental boundary losses; they cannot advance Adam momentum.
-Task and jerk gradients are averaged over their own group counts before
-combination, shared clipping and full AdamW. Group logs include margins and
-losses; step logs include weighted component norms.
-Frozen validation also retains each source, noise seed, success, rejection
-reason and jerk summary, so comparisons can match successful rollouts instead
-of treating early failures as smoothness improvements.
-
-The experimental `--action-boundary-weight` (default **0**) adds a separate feasibility
-loss on raw arm targets: squared excess of the rollout's largest arm correction
-above the execution guard's **5-degree rejection limit**, divided by
-`--action-boundary-scale` squared (default **6 degrees**).
-It includes the rejected command even when no command executes, excludes the
-gripper, and does not need an expert reference. Its denoising gradient bypasses
-clipping, so saturated or rejected proposals can be corrected. Boundary gradients
-are zero for all proposals the guard accepts, including permitted clipping.
-They are averaged over their own eligible-group count before combination with task
-and jerk gradients. The execution guard is unchanged: an arm excursion above
-5 degrees still rejects the rollout. Logs record boundary losses, rejection
-counts, component norms and objective transitions. This option is not a claim
-that pass rates have recovered. The initial mean-excursion prototype penalized
-valid clipping as well; its matched trial removed view rejections
-but did not restore view passes and degraded other command probes, so it remains
-disabled in the canonical recipe.
-
-`--recover-zero-success-groups` makes the mastery curriculum recover when a
-group has no task-reward signal: increase that command's gold-prefix assistance
-by the existing curriculum increment, capped at its configured maximum.
-Perfect-group streaks reset at the new level; the existing mastery check still
-controls decreases. Losses and Adam updates are unchanged, and each problem's
-jerk reference uses its actual assistance. Recovery events are logged.
-Assisted training gains are not evidence of recovery: use the unchanged
-unassisted frozen validation to judge improvement.
-
-The legacy/diagnostic smoothness score remains
-`min(expert_jerk_p10 / max(rms_jerk, 1e-6), 1)`, not a within-group ranking.
-The reference is fixed per task in `data_split.json`; jerk is the RMS third
-difference of the five commanded arm-joint positions over the policy suffix.
-Completion and the diagnostic smoothness score remain success-only. Without
-the new regularizer (weight 0), each component is
-independently centered and standardized before combining advantages, with
-default success/completion/smoothness weights **1 / 0.5 / 1**. The logged scalar
-reward uses those same weights on the unnormalized scores.
-
-An eight-of-eight successful training problem enters the persistent
-`solved_problems` bucket, identified by episode source and exact assistance
-level. Historical perfect training groups seed the bucket on first resume;
-held-out episodes are excluded. Each step samples one additional problem
-uniformly from the bucket as it existed before that step, and collects a fresh
-group of eight stochastic rollouts. When all succeed, the success advantage
-is zero, leaving completion and the jerk regularizer to optimize. If failures
-return, their success signal is retained. Solved sampling neither lowers
-assistance nor advances mastery; ordinary task sampling continues unchanged.
-The bucket and sampling RNG are saved in the atomic resume state. An empty
-bucket simply waits for the first perfect group; no solved group is fabricated.
-Group logs distinguish `sampling_bucket: main` from `solved`; dashboard training
-aggregates include both, including their different applied assistance levels.
 
 ### Data browser and task difficulty
 
@@ -1052,7 +810,7 @@ support. It runs one on-demand, policy-free rendering subprocess at a time,
 caches at most 20 movies under `outputs/.data-browser-playback`, and supports
 seeking. It never loads another neural policy or changes training checkpoints.
 
-### Why jerk can still rise
+### How jerk is measured
 
 `uv run --locked python -m so101.analysis.audit_trajectory_jerk <run>/trajectory_rl.json`
 audits saved evidence without a model. The current measure is RMS third finite
@@ -1060,177 +818,10 @@ differences of five **bounded commanded arm-joint positions**, in degrees/frame^
 at 10 Hz; multiply by 1000 for degrees/s^3. It excludes the gripper, assisted
 prefix and prefix-to-policy handoff. It is not measured mechanical joint jerk.
 
-The inverse-jerk score is absolute, but its advantage is still independently
-standardized within successful rollouts; completion and success are separately
-standardized too. Combined advantages are clipped and divided by their group
-L1 norm. Thus absolute reward magnitudes do not survive into the update, worse
-jerk can coexist with positive combined advantage, and doubling the jerk weight
-does not double the final update. The inverse score is also compressed near
-zero when policy jerk greatly exceeds the expert reference.
-Failures receive zero smoothness reward regardless of jerk, and all-failure
-groups are discarded. Dashboard/evaluation jerk nevertheless averages **all**
-rollouts, so the plotted population is wider than the smoothness objective.
-At evaluation step 240, push had zero successes: none of those unassisted
-failures receives a smoothness bonus under this objective.
+### Grasp-window demonstrations and pile references
 
-Before the reference-margin change, fixed unassisted evaluation jerk rose from **6.309 at step
-190 to 7.138 at step 240** (+13.1%), so changing training assistance is not the
-whole explanation. Across steps 215-243, 142 successful rollouts had below-group-
-mean smoothness but positive combined advantages; solved groups were 29/261
-accepted groups (11.1%), at mean assistance 62.1%. They have no success-advantage
-variation when perfect, but retain completion/smoothness competition and cannot
-guarantee the combined update improves either. Fixed stochastic sampling also
-introduces noise, but these logs do not isolate noise versus optimizer effects.
-
-Standardization is not ranking, and does not inherently prevent learning a
-jerk-only objective. These logs do not establish that scalar-reward centering
-is necessary or sufficient to fix the learning signal. Qualify jerk alone
-before choosing how to combine it with task objectives.
-
-`experiment_jerk.py` runs isolated real-policy trials from a reference checkpoint,
-without touching its weights, optimizer or STOP marker. Fixed trials use exactly
-eight source problems (two per task), the same training noise seeds each step,
-and independent fixed probe noise. Default pilot scope is 64 commanded actions
-after a fixed 80% expert prefix. Rollouts continue after success so an earlier
-stop cannot artificially lower jerk; completion uses the first sustained goal
-time. Invalid/truncated rollouts are reported and penalized in score-function
-trials. This is a short assisted pilot, not a full unassisted-task qualification.
-
-```sh
-PYTORCH_MPS_HIGH_WATERMARK_RATIO=.65 PYTORCH_MPS_LOW_WATERMARK_RATIO=.5 \
-uv run --locked python -m so101.experiments.experiment_jerk --steps 5 \
-  --output outputs/jerk_trials/score --representation negative-rms
-uv run --locked python -m so101.analysis.analyze_jerk_experiment outputs/jerk_trials/score/experiment.json
-```
-
-`--method pathwise` is an experimental alternative: differentiate a squared
-excess-RMS jerk loss of bounded executed commands through the recorded Gaussian draws and all
-denoising steps. Reentrant activation checkpointing limits memory. Cross-chunk
-jerk derivatives are included; observation/state-feedback derivatives through
-MuJoCo are **not**, so this is a local on-policy regularizer, not an unbiased
-full simulator gradient. It uses no expert action targets or imitation loss.
-The jerk margin is **each problem's own successful reference trajectory jerk**,
-not a percentile or pooled command statistic. Reference
-commands are measured after the same assistance prefix, over the same fixed
-action horizon; if the demonstration ends early, its final command is held to
-fill the window. Only recordings at the matching 10 Hz are used. The loss is
-`max(RMS_jerk - problem_reference_jerk, 0)^2 / jerk_scale^2`, so there is no smoothing
-pressure below that problem's reference. A problem without a usable reference has
-its jerk loss **disabled**, not replaced by zero or another problem's margin;
-its normal policy gradient remains active. Reports identify each problem's
-source, command, margin, and explicit reason when disabled. Old pooled-P90
-calibration files are rejected by new trials rather than silently reused.
-
-Pathwise trials calibrate and save `jerk_reference_margins.json` automatically.
-To measure once and reuse the exact same calibration:
-
-```sh
-uv run --locked python -m so101.jerk_reference \
-  --split outputs/entity_smolvla_trajectory_rl_all_assisted_lr1e4/data_split.json \
-  --output outputs/jerk_trials/reference_margins.json --horizon 64 --assistance .8
-# Pass --jerk-reference-margins outputs/jerk_trials/reference_margins.json to a pathwise trial.
-```
-
-Changing the horizon, assistance or frame rate requires a matching calibration.
-Earlier zero-margin qualification results predate this reference budget.
-Noise recording is opt-in and does not change sampled actions or RNG sequence.
-`--combined` retains separately normalized success/completion advantages;
-pathwise mode adds their policy gradient to the analytic jerk gradient.
-Combined trials log the actual weighted task/jerk gradient norms and their
-alignment before shared clipping and Adam preconditioning.
-`--varied --fresh-training-noise --steps 30` changes the eight training sources
-and noise each step while retaining the fixed probe panel. `--init-state` and
-`--continue-optimizer` support an explicit experimental continuation.
-Varied-data continuations restore the saved problem-sampling state and advance
-training-noise seeds rather than repeating the first batches after a pause.
-
-Run only one trial worker at a time. Experiments use full AdamW, no KL guards,
-backtracking or supervised loss. Logs/checkpoints stay in their own output
-directory, and no experimental objective becomes the production default
-without measured qualification.
-
-For harder data, collect into a separate directory while RL continues.
-Once a new merged collection is verified, create the run's `STOP` file.
-The trainer finishes and checkpoints its current step, then exits. Remove
-`STOP` and resume with the new `--collection`, `--resume --refresh-corpus`.
-This rebuilds the training pool and expert bounds while retaining the
-same validation cases and learned assistance levels. The new collection must
-retain the original episodes as well as the additions.
-
-### Denoising-path policy gradients
-
-This too describes the November trainer, which is no longer in the repository.
-
-Add these flags to the trajectory trainer to use sampled-path likelihoods
-instead of the default signed flow-matching MSE:
-
-```sh
---rl-estimator denoising-grpo --denoising-noise-scale .1 --policy-clip .2
-```
-
-This keeps the flow model and relative success/completion/jerk advantages,
-but samples Gaussian reverse-flow transitions and differentiates their
-recorded log probabilities with a clipped policy-ratio objective. Log
-densities sum over latent coordinates, never average inside the probability
-ratio. A fixed `1 / (denoising_steps * chunk_size * latent_dimensions)`
-scales the policy loss outside that ratio, keeping the established gradient
-scale. Trajectory scores still sum over decisions
-without trajectory-length normalization.
-Likelihood recomputation uses the recorded path, not fresh denoising noise.
-Training defaults to `--mixed-success-only`: groups with no successes or all
-successes still inform difficulty calibration, but are discarded before task,
-jerk, or action-boundary backward. They do not consume the accepted-group
-quota; another problem is sampled within the configured attempt limit.
-For inference-only **original-pose GRASP assistance** measurements, freeze the
-admissions with `python scripts/prepare_grasp_rollouts.py --admissions
-/absolute/admissions.json --output /new/bundle`. This selects up to four TRAIN
-parents per pile size, prioritizing distinct original scene families; smaller
-admitted populations remain smaller rather than being duplicated. Preserve the
-generated plan and input archive together. Restore archived files at their
-original absolute paths, then run `python -m so101.probe_grasp_assistance
---plan /bundle/plan.json --checkpoint /original/SFT7296 --model-root /model
---bounds /frozen/data_split.json --output /new/results.json --deadline UNIX_SECONDS`.
-The fixed SFT policy is checked by digest and never updated. Each selected
-parent uses the same seed across all twenty saved-state levels, highest
-assistance first, with horizon 300 by default. These are native task resets,
-not expert trajectory prefixes. Results retain actual counts by level and
-pile size, descriptive Wilson intervals, and input provenance; they do not
-establish held-out accuracy or readiness for training. Recover results
-continuously during execution and own GPU shutdown when useful work ends.
-
-For a bounded **GRASP recovery SFT** diagnostic, `python -m
-so101.fit_grasp_recovery --data /verified/recovery-data --checkpoint
-/original/SFT7296 --output /output/entity_smolvla_sft_b4_lr1e-04 --steps 50
---batch-size 4 --learning-rate 1e-4` consumes recorded policy inputs and normalized
-future actions from successful exact-native demonstration replays. Only the
-action-output projection is updated; padded future steps and non-robot action
-dimensions are excluded from the flow loss. This is training-subset fitting,
-not evidence of improved autonomous performance. Evaluate teacher-free native
-rollouts separately at 70/75/80% and exclude the recorded original training scene
-families from held-out comparisons.
-The default `--trainable-scope action-output` preserves projection-only fitting.
-For an explicitly bounded policy-capacity diagnostic,
-`--trainable-scope action-expert --learning-rate 1e-5` also updates the pretrained
-action-expert transformer and action-input projection while keeping vision,
-entity features and all other policy parameters frozen. The objective, native
-physics and teacher-free evaluation remain unchanged. Lower demonstration loss
-is not evidence of better closed-loop control; check trained-scene rollouts and
-then separate recovery-heldout scenes before any broad comparison.
-For an opt-in current-state auxiliary diagnostic, use
-`--trainable-scope action-expert-grasp --grasp-labels /labels-v1.json
---grasp-loss-weight 0.1 --learning-rate 1e-5`. The versioned label bundle must bind
-the recorded sample/manifest hashes, frozen task identity and exact CPU replay.
-It supervises bilateral contact separately from the instantaneous native GRASP
-predicate, not future dwell success or universal loaded/held state. Unknown and
-padded entities are masked; unrepresented scene pieces are not padded entities.
-The new head reads only the observation prefix. Its gradients train shared entity
-and motion-history features alongside the action expert; the vision backbone
-stays frozen. Exported configuration enables the head, and loading requires its
-matching weights. Legacy checkpoints/default fitting remain unchanged. This
-interface does not authorize another GPU allocation or establish policy gains.
-For an explicitly complete checkpoint, the recovery trainer, standard collection
-SFT trainer (`train_entity_sim --resume CHECKPOINT`), and paired evaluator
-accept `--full-state-checkpoint`. This constructs the
+For an explicitly complete checkpoint, the collection SFT trainer
+(`train_entity_sim --resume CHECKPOINT`) accepts `--full-state-checkpoint`. This constructs the
 actor from its original source configuration/processor and strictly loads every
 saved model tensor, without fetching pretrained base weights. Full-state
 restoration preserves each saved tensor's precision, including FP32 backbone
@@ -1239,32 +830,6 @@ configuration/tokenizer/processor files must still be available; set
 `HF_HUB_OFFLINE=1` for an offline run. Missing or incompatible tensors fail rather
 than receiving randomly initialized replacements. Omit this flag for historical
 partial checkpoints, whose pretrained-weight loading and migration are unchanged.
-The same paired evaluator accepts `--levels .7 .75 .8
---expected-policy-sha256 UPDATED_POLICY_DIGEST --training-scene-family
-ORIGINAL_TRAINING_SCENE_FAMILY`. It retains the full frozen input validation and
-original parent seeds while reporting actual counts separately for recovery
-training scenes and recovery-heldout scenes. Without an explicit training-scene
-list, results are unpartitioned rather than implicitly claimed as held out.
-Repeat `--parent-task-id` for a bounded parent subset; all frozen inputs are
-still checked, and each selected parent retains its original seed index.
-The evaluator defaults to 16 action steps between observations. Set
-`--action-steps` explicitly to test shorter feedback intervals; the actual
-interval is recorded in the result and changes neither physics nor grading.
-For future failure diagnosis, the paired evaluator accepts
-`--causal-trace-dir /output/causal-traces` with an optional
-`--causal-trace-max-bytes` (default 8 MiB **per rollout**). This opt-in JSONL
-records observation tensor identities (image hashes, not pixels), numeric
-observation values, pre-sampling RNG state, sampled action chunks, bounded and
-applied commands, and native pre/post state and target contacts. Files are
-created exclusively; the byte limit produces an explicit incomplete/truncated
-receipt rather than silently dropping events. A fresh directory is required.
-Default evaluation, physics and grading are unchanged. These traces diagnose
-command/state divergence; command thresholds are not grasp-success labels.
-For explicitly CPU-only diagnostics, use `--device cpu --renderer cpu-pathtrace`.
-The defaults remain CUDA and GPU path tracing. CPU path tracing requires Mitsuba's
-LLVM backend plus a working headless MuJoCo GL context; qualify actual scene
-rendering first. Results and trace headers record both selections. Alternate
-runtime diagnostics do not establish GPU pixel or rollout equivalence.
 
 `python -m so101.grasp_window_demonstrations` builds short action-supervised
 approach/closure windows from admitted GRASP `.70–.90` and PLACE `.35–.50`
@@ -1303,224 +868,10 @@ Its `grasp-window-sft-v1` collection is consumable by
 `EntityTrajectoryDataset`; reset action history uses the saved initial joint
 state rather than the first future demonstration command. Use unpaired/balanced
 sampling: independent accepted windows do not invent paired-command coverage.
-The prepared new-window SFT run uses the original complete checkpoint, a fresh
-optimizer, and the same retained rendering GPU. Its managed launch is:
-
-```bash
-python3 scripts/sync_gpu_dashboard.py \
-  --host 172.31.37.60 --instance-id i-0341fce6da23f99c5 \
-  --known-hosts /home/claude/.ssh/lego_window_217_known_hosts \
-  --job-id 30dd055923a64e8ea8fdeef65f41182e \
-  --container-name lego-window-sft-230 \
-  --remote-root /opt/dlami/nvme/grasp-window-217/sft-output-226 \
-  --output /mnt/dockyard/lego-robot-data/outputs/entity_smolvla_sft_sweep_24576_direct_82b32533/grasp-window-20261113/sft \
-  --launch-command /opt/dlami/nvme/grasp-window-217/sft-training-command.json
-```
-
-The immutable command selects the qualified `collection-final-v1`, 384 updates,
-batch 128 with microbatch 8 and true accumulation, LR `1e-5`, seed 61000,
-history 4, and the original policy's unchanged 50-action horizon. Run the
-launcher persistently; it also owns the 20-second dashboard mirror.
 Episode success
 means **window completion only**, not successful full GRASP or PLACE, and these
 collections are rejected as full-task rollout references. Original family
 splits are retained; all-TRAIN source data does not create held-out evidence.
-
-Launch the prepared detached Docker command on the **existing** GPU through the
-managed mirror, not a bare trainer (the prepared command mounts frozen data and
-source read-only and writes only the isolated recovery output):
-
-```bash
-python scripts/sync_gpu_dashboard.py \
-  --host "$GPU_HOST" --instance-id "$GPU_INSTANCE" --job-id "$GPU_JOB" \
-  --known-hosts /home/claude/.ssh/lego_grasp_147_known_hosts \
-  --container-name lego-grasp-recovery-sft \
-  --remote-root /opt/dlami/nvme/grasp-diag-152/grasp-recovery-sft/output \
-  --output "$RECOVERY_PUBLICATION_ROOT/sft" \
-  --launch-command /opt/dlami/nvme/grasp-diag-152/recovery-command.json
-```
-
-Supply the current allocation's private host, instance and job identifiers; keep
-this launcher persistent and verify its first successful 20-second refresh.
-Recover the exported checkpoint, optimizer/RNG state and dataset provenance
-before shutdown. A live finite supervision cron complements, but never replaces,
-the managed mirror.
-
-`python -m so101.train_progress_rl` runs a bounded sparse-vs-progress GRASP
-pilot from the same complete checkpoint and seeds. It resets at saved
-70/75/80/85/90% assistance anchors, but scores against the measured recovery
-trajectory, not an assumed linear assistance clock. Rollouts use half the
-average demonstrated five-percent interval, capped at eight actions. Progress
-uses target-relative gripper pose, opening, target position and measured jaw
-contacts; a secure lift beyond the reference is advancement, not overshoot.
-The best post-action potential change is paid once per rollout, with explicit
-lost-grip, invalid-command and wrong-object penalties. Excluding the reset state
-from that maximum preserves negative, ranked rewards when every action retreats,
-instead of clipping every failed trajectory to zero. Terminal native success is unchanged.
-The initial one-parent pilot is feasibility evidence, not generalization.
-Training logs also report reward as `100 * reward / (2 - initial_potential)`.
-This is the reward function's global ceiling (secure 5 cm lift), not a claim
-that a short rollout can attain it. Negative percentages remain visible.
-Every complete assistance-band cycle reports an equally weighted mean and
-the individual band means; compare those curves rather than mixing changing bands.
-
-The prepared November 16 pilot uses five groups of four rollouts per arm,
-full-model denoising GRPO, fresh AdamW at `1e-6`, and the original best SFT7296
-policy. Run its managed launcher persistently and verify the first refresh:
-
-```bash
-python3 scripts/sync_gpu_dashboard.py \
-  --host 172.31.32.120 --instance-id i-06d87971bf494f988 \
-  --job-id 77a951d1f11144f0a4f16488e027eedd \
-  --known-hosts /tmp/grasp-replay-238/known_hosts \
-  --container-name lego-progress-rl-241-v2 \
-  --remote-root /opt/dlami/nvme/grasp-replay-238/progress-output-v2 \
-  --output /mnt/dockyard/lego-robot-data/outputs/entity_smolvla_sft_sweep_24576_direct_82b32533/grasp-progress-rl-20261116-v2 \
-  --launch-command /opt/dlami/nvme/grasp-replay-238/progress-command-v2.json
-```
-
-These are owned current-run connection details, not authority to replace an
-instance or replay a completed job. Preserve and verify model/optimizer/RNG,
-reward diagnostics and native evaluation artifacts before terminating it.
-
-The authorized overnight continuation preserves the five-update model and
-Adam/RNG state, adds 100 progress-only groups, and checkpoints every ten groups.
-It tracks training reward before attempting broader starts or longer rollouts:
-
-```bash
-python3 scripts/sync_gpu_dashboard.py \
-  --host 172.31.32.120 --instance-id i-06d87971bf494f988 \
-  --job-id 77a951d1f11144f0a4f16488e027eedd \
-  --known-hosts /tmp/grasp-replay-238/known_hosts \
-  --container-name lego-progress-overnight-248 \
-  --remote-root /opt/dlami/nvme/grasp-replay-238/progress-overnight-output \
-  --output /mnt/dockyard/lego-robot-data/outputs/entity_smolvla_sft_sweep_24576_direct_82b32533/grasp-progress-rl-overnight-20261116 \
-  --launch-command /opt/dlami/nvme/grasp-replay-238/progress-overnight-command.json
-```
-
-`--arms progress --resume-state STATE --steps 105 --checkpoint-every 10`
-continues that arm without resetting its optimizer or resampling the prior five
-groups. Loading must preserve the exported policy digest exactly.
-
-The next serial stage resumes the completed group-105 model and full state,
-continues through group 205 at learning rate `1e-6`, and checkpoints every twenty
-groups to bound recovery traffic. It keeps the same GPU, starting positions and
-eight-action horizon; this is continued training, not a curriculum-success claim.
-Its prepared command binds the completed predecessor read-only:
-
-```bash
-python3 scripts/sync_gpu_dashboard.py \
-  --host 172.31.32.120 --instance-id i-06d87971bf494f988 \
-  --job-id 77a951d1f11144f0a4f16488e027eedd \
-  --known-hosts /tmp/grasp-replay-238/known_hosts \
-  --container-name lego-progress-overnight-252 \
-  --remote-root /opt/dlami/nvme/grasp-replay-238/progress-overnight-output-02 \
-  --output /mnt/dockyard/lego-robot-data/outputs/entity_smolvla_sft_sweep_24576_direct_82b32533/grasp-progress-rl-overnight-02-20261116 \
-  --launch-command /opt/dlami/nvme/grasp-replay-238/progress-overnight-command-02.json
-```
-
-The third serial stage preserves the completed group-205 state and continues
-through group 505, still at `1e-6`, horizon eight and checkpoint cadence twenty.
-The fourth preserves the completed group-505 model, Adam and RNG state, then
-continues through group 705 at `3e-6` to test escape from the reward plateau,
-without broadening starts or lengthening the horizon.
-Use the same host, instance, job and known-hosts arguments above, substituting:
-
-| Argument | Third-stage value | Fourth-stage value |
-| --- | --- | --- |
-| `--container-name` | `lego-progress-overnight-254` | `lego-progress-overnight-256` |
-| `--remote-root` | `/opt/dlami/nvme/grasp-replay-238/progress-overnight-output-03` | `/opt/dlami/nvme/grasp-replay-238/progress-overnight-output-04` |
-| `--output` | `/mnt/dockyard/lego-robot-data/outputs/entity_smolvla_sft_sweep_24576_direct_82b32533/grasp-progress-rl-overnight-03-20261116` | `/mnt/dockyard/lego-robot-data/outputs/entity_smolvla_sft_sweep_24576_direct_82b32533/grasp-progress-rl-overnight-04-20261116` |
-| `--launch-command` | `/opt/dlami/nvme/grasp-replay-238/progress-overnight-command-03.json` | `/opt/dlami/nvme/grasp-replay-238/progress-overnight-command-04.json` |
-
-Reconcile the existing container before using any command; none is an
-instruction to duplicate an active or completed stage.
-
-With `--calibrate-assistance --batch-rollouts --group-size 4`, synchronous
-calibration retries the **same problem**: four passes reduce assistance; four
-failures increase it; only mixed groups contribute training gradients.
-Each attempt updates a task-type assistance EMA (`--assistance-ema-alpha 0.2`);
-new problems start from that EMA unless `--initial-curriculum` supplies explicit
-per-problem starting assistance. That JSON maps each task to a nonempty list of
-`{"source": "TRAIN/episode/path", "assistance": 0.25}` records and restricts
-sampling to those frozen TRAIN sources without changing held-out validation.
-`--training-tasks grasp push place` restricts update sampling while retaining the
-same four-task frozen validation; omitted tasks can be measured by the probe.
-For native starting problems, pair repeatable `--initial-native-pool` and
-`--initial-native-references` arguments with `--initial-curriculum`. Only
-replay-qualified native sources are eligible; the explicit curriculum specifies
-exactly the active `--training-tasks`, and inactive tasks receive no training
-samples. Native pool/reference hashes and active tasks are frozen in the split
-and checked on resume. This replaces legacy training sources, not held-out
-validation, and cannot be combined with legacy corpus refresh or auxiliary legacy
-view recordings. Qualified native
-references support their measured starting assistance; reference-free harder
-problems still receive no gold-prefix assistance.
-`--max-group-attempts-per-task` bounds total sampling attempts per task/update,
-including calibration retries; exhausting it raises rather than silently skipping
-an unfinished problem, including at assistance bounds. A single training policy
-alternates rollout generation and optimization on the GPU. All gradients within an update use
-the policy that sampled those groups, preserving strict cache/action replay
-checks. The per-task EMA and normal training RNG are saved in full checkpoints.
-An independent `python -m so101.probe_trajectory_rl` process can run one probing
-rollout at a time alongside training. Supply `--checkpoint`, `--collection`,
-`--split`, `--plan`, `--training-output`, `--output`, and `--model-root`.
-The plan is a list of task/source/assistance records. Each problem/assistance
-combination receives the requested repeat count and a Wilson 95% success interval.
-The probe pins the latest atomically published full-model snapshot per combination
-(or the initial SFT before the first checkpoint), records its iteration, and never
-mixes measurements across policy versions or constructs an optimizer. These are
-lagged difficulty estimates, not training rollouts or automatic bucket admission.
-For zero-assistance screening, run `scripts/sync_unassisted_calibration.py` alongside
-the policy driver, with `--host`, `--remote` output directory, `--local` recovery
-directory, `--output` shared dashboard root, `--key`, `--known-hosts`, `--job-id`,
-and repeatable `--photo-pool` / `--native-pool` immutable manifests. It mirrors
-every 20 seconds and publishes each growing result file as an additive series,
-without requiring expert references or replacing prior measurements. It exits
-after the driver's final refresh, and surfaces driver/publication failures.
-Direct distance-start variants retain `parent_task_id` and the complete
-`task_assistance` construction/distance metadata in loaded episodes and published
-problem tags and groups. Their numeric prefix assistance can be zero while their
-starting state is assisted; keep their population separate from original starts.
-
-For assistance calibration on new photo piles, use `--native-only --initial-only`
-with `--native-pool` and `--native-references`. This rejects legacy problem sources,
-pins the untouched initial policy, pairs rollout seeds across assistance levels,
-and verifies the policy digest is unchanged. `--batch-rollouts 4` batches inference
-without retaining training decisions; the default remains one serial probe.
-`--horizon 50` bounds a fast screening pass instead of the default 300 policy
-steps. Results explicitly record their horizon and screening scope; do not pool
-short-horizon screening with full-horizon measurements or treat it as proof that
-a task cannot succeed later. Explicit plans without `--calibrate-assistance`
-can measure assisted levels first.
-`--binary-search` measures the 0.95 assistance ceiling first, using four total
-rollouts per level (`--repeats 4`, the default). Four failures increase assistance;
-four successes decrease it immediately. Mixed outcomes trigger exactly four more
-rollouts at the same level to refine the estimate, then stop that problem's search.
-There are at most `--search-rounds` levels per problem. Failure at the measured ceiling is reported as an
-unresolved assistance bracket, never task infeasibility. `--resume` retains
-completed and partial samples only when the initial policy, input hashes,
-horizon, repeat count, batch size and paired seeds match.
-Shared calibration publications retain the search strategy and per-problem
-assistance decisions alongside the measured rollout counts.
-`--calibrate-assistance` uses the same four-plus-four rule on its explicit level
-plan, stopping after mixed outcomes or four passes without assistance. Unmeasured levels
-remain explicitly unmeasured, and all-pass problems are marked too easy, not
-qualified training targets. Shared counts distinguish four-trial screens from
-eight-trial mixed-outcome estimates.
-Use a stable `--measurement-series-id` and descriptive `--measurement-series-label`
-when publishing another calibration against the same pool. The publisher retains
-previous measurements as separate series, replaces only the named series as it
-progresses, and rejects updates that discard existing samples. Top-level groups
-remain one explicitly selected series so incompatible protocols are never pooled.
-
-For bucket-level calibration, add `--bucket-screening --binary-search` and give
-exactly four distinct problems per `bucket_id` in the plan. Each level runs one
-rollout per problem (four total), not four repeats of each problem. Unanimous
-outcomes change assistance immediately; mixed outcomes run one more rollout per
-problem (eight total). Assistance decisions are keyed by bucket, while raw groups
-retain their actual problem identities, counts and paired seeds. These screens
-currently execute serially across the four problems.
 
 Generate reference overlays with `python -m so101.collect_pile_references
 --pool <immutable-pool.json> --model-root <model> --output <fresh-directory>`.
@@ -1561,81 +912,6 @@ The dashboard discovers these channels automatically. Native historical screenin
 calibration have separate `measurement_scope` values and pinned pool/protocol
 provenance. `progress.policy_rollouts` counts only current photo measurements;
 `historical_native_policy_rollouts` reports the separate historical population.
-
-The historical `python -m so101.calibrate_trajectory_rl` screening command
-performs inference only on the final SFT checkpoint, with no optimizer; it is
-not the repeated new-photo assistance calibration described above.
-Supply `--checkpoint`, `--collection`, the existing frozen `--split`,
-`--native-pool`, `--model-root`, `--source-commit`, and a fresh `--output` JSON.
-It reuses five distinct TRAIN problems per bucket/task across assistance levels
-0, 0.5, 0.95, then 0.25/0.75 only if needed. Cells stop after a majority of
-problems yield mixed four-rollout groups, or all five pass at zero assistance.
-Native scenes are measured separately by piece count at zero assistance only.
-Scarce buckets report their actual population instead of duplicating problems.
-The JSON and adjacent Markdown table update after every inference group;
-the final parameter digest must match the initial digest.
-Discard reasons and the sampled success histogram remain in the training log.
-`--no-mixed-success-only` explicitly restores historical all-pass regularization
-for controlled comparisons; all-fail groups remain discarded.
-RL defaults to `--trainable-scope all`: all policy parameters are explicitly
-unfrozen and optimized with FP32 weights, so small AdamW updates do not round
-away in BF16 storage. The first active update verifies nonzero gradients and
-actual parameter changes through vision, language backbone, history, entities
-and the action expert/projections. Heads unused by the RL objective need not
-receive gradients. Replay accumulates observation-cache derivatives across
-denoising transitions. Within each training gradient component, row adjoints
-stay on CPU until all trajectories have replayed; each original rollout batch
-is then recomputed once and receives their combined vector-Jacobian product.
-This preserves full-model gradients without retaining prefix graphs between
-decisions or repeating the vision/text prefix for each row and denoising step.
-Replay must still match recorded features within absolute
-`1e-4`. Streaming likelihood losses must be backpropagated before advancing the
-iterator; pathwise replay finalizes its prefix after loss backward. The group
-prefix context must finish before measuring component gradients or updating
-parameters. Standalone replay still finalizes its own prefix immediately. A changed
-replay implementation triggers another parameter-update audit, retaining the
-earlier audit. Each update records rollout, jerk-backward, task-backward,
-optimizer and remaining wall time in `wall_phase_seconds`. Regularizer component
-buffers live on CPU in full-model mode to avoid several full-model GPU copies.
-The historical `--trainable-scope action-projections` remains explicit opt-in:
-its vision/text prefix is frozen and may remain BF16, while its action expert
-uses FP32. Scope, parameter count and gradient audit are recorded in the log.
-Full entity checkpoints also record and restore the expert dtype before
-loading weights; older checkpoints without that metadata keep legacy
-loading behavior.
-
-The final transition marginalizes noise in output coordinates that cannot
-reach the simulator (padded dimensions and action slots beyond the execution
-window). Earlier transitions retain their full likelihood because those
-latents can influence later physical actions. This removes nuisance score
-variance without changing the expected reward gradient; even invalid first
-actions remain inside the scored execution window.
-
-Updates apply the full AdamW proposal at the configured learning rate after
-ordinary gradient-norm clipping. There are no conditional-KL probes,
-backtracking, proposal-fraction scaling, or KL-based update rejection.
-The policy-ratio clipping objective remains; it does not constrain the first
-Adam step on fresh data.
-Logs include policy/combined gradient norms (identical without imitation),
-zero replay-gradient norm for historical compatibility, and whether an optimizer
-update was applied. If no groups are accepted, the trainer
-explicitly skips the optimizer update: no Adam momentum, weight decay, or
-optimizer-counter advancement is applied.
-
-The sampler uses `sigma(t) = noise_scale * sqrt(t)`, with the corresponding
-reverse-SDE drift correction. This avoids endpoint singularities while
-keeping positive variance in every sampled transition, including the last
-transition to zero. Zero noise recovers the original Euler ODE sampler, but
-likelihood-based training requires a positive noise scale.
-
-Training, mastery checks, and trainer validation all use the selected
-sampler. Other existing evaluation/control entry points still use the
-original ODE sampler; their results are not SDE-policy evaluations.
-Deterministic inference after SDE training needs separate evaluation.
-Resume with the same sampler flags as the checkpoint's `run_config`.
-For an estimator handoff, first request a graceful `STOP`, then resume
-the latest atomic state with the new flags. Estimator changes are logged;
-the optimizer, assistance levels, validation split, and RNG state survive.
 
 ## Video dependencies
 

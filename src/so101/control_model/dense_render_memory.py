@@ -13,6 +13,17 @@ class _Usage(C.Structure):  # Darwin rusage_info_v0
         ('user','sys','pkg','intr','pageins','wired','resident','footprint','start','exit')]
 
 
+def footprint(pid):
+    """Bytes a process takes up, with what is compressed or swapped; on other systems than the Mac what is resident."""
+    if sys.platform != 'darwin':
+        return psutil.Process(pid).memory_info().rss
+    info, usage = _Usage(), C.CDLL('/usr/lib/libproc.dylib').proc_pid_rusage
+    usage.argtypes, usage.restype = [C.c_int, C.c_int, C.c_void_p], C.c_int
+    if usage(pid, 0, C.byref(info)) != 0:
+        raise RuntimeError(f'footprint unavailable for {pid}')
+    return info.footprint
+
+
 class MemoryWatch:
     def __init__(self, workers, limit, reserve):
         self.workers = workers
@@ -28,11 +39,21 @@ class MemoryWatch:
         self.data = dict(samples=0, peak_workers_bytes=0,peak_with_parent_bytes=0,min_available_bytes=None,
                          max_sample_gap_s=0., metric='physical_footprint' if self.usage else 'rss')
         self.last = time.monotonic()
+        self.lock = threading.Lock()  # A worker is not replaced in the middle of a sample.
         self.sample()
         self.thread = threading.Thread(target=self.monitor,daemon=True)
         self.thread.start()
 
+    def replace(self, old, new):
+        """Watch the process ``new`` in place of ``old``. ``self.workers`` is the pool's own list and has it already."""
+        with self.lock:
+            self.procs = [psutil.Process(new.pid) if p.pid == old.pid else p for p in self.procs]
+
     def sample(self):
+        with self.lock:
+            self._sample()
+
+    def _sample(self):
         values = []
         for p in self.procs:
             if self.usage:

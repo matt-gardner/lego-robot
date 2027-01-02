@@ -159,7 +159,9 @@ class Cells:
 
 
 class WristRenderer:
-    def __init__(self, *, samples=SAMPLES, sampler=SAMPLER, capacity=225_000, print_capacity=64):
+    def __init__(self, *, samples=SAMPLES, sampler=SAMPLER, capacity=225_000, print_capacity=64, keep_piles=0):
+        """``keep_piles`` recent piles stay on the GPU, about 25 MB each, for a caller that goes back and forth between them."""
+        self.keep_piles = keep_piles
         mi.set_variant('metal_ad_rgb')
         if mi.variant() != 'metal_ad_rgb':
             raise RuntimeError('Renderer variant mismatch')
@@ -173,6 +175,7 @@ class WristRenderer:
     # --- construction, once per process -------------------------------------------------
 
     def _build(self):
+        self.kept = {}  # Sized for this build.
         p, T = self.profile, mi.ScalarTransform4f
         palette = self.library.palette
 
@@ -275,7 +278,7 @@ class WristRenderer:
             # Rare: build and trace once more with room for this pile.
             self.capacity = max(self.capacity, solid * 5 // 4)
             self.print_capacity = max(self.print_capacity, printed * 2)
-            del self.query
+            self.__dict__.pop('query', None)  # The first pile may already be too large.
             self._build()
         return geometry, counts
 
@@ -286,7 +289,8 @@ class WristRenderer:
         self.static_boxes = [(np.asarray(b[0], float), np.asarray(b[1], float), rotations(b[2] if len(b) > 2 else [1, 0, 0, 0])) for b in static_boxes]
         walls = tuple(tuple(half) for _, half, _ in self.static_boxes)
         changed = self.pile != (key, walls)
-        if changed:
+        ready = self.kept.pop((key, walls), None) if changed else None
+        if changed and ready is None:
             geometry, counts = self._prepare(parts)
         placed = np.zeros((WALLS, 12, 3, 3), np.float32)
         for i, (centre, half, rot) in enumerate(self.static_boxes):
@@ -294,6 +298,23 @@ class WristRenderer:
         self.pars['walls.vertex_positions'] = placed.ravel()
         if not changed:
             return False
+        if ready is None:
+            ready = self._ready(parts, geometry, counts, walls)
+        if self.keep_piles:
+            self.kept[key, walls] = ready  # Last in line again.
+            while len(self.kept) > self.keep_piles:
+                self.kept.pop(next(iter(self.kept)))
+        if self.palette_used != len(self.library.palette.index):
+            self.pars[self.palette_key] = mi.TensorXf(self.library.palette.data)
+            self.palette_used = len(self.library.palette.index)
+        self.pars['bodies.vertex_texcoords'], self.pars['prints.vertex_texcoords'] = ready['uv'], ready['print_uv']
+        self.meshes, self.body_count = ready['meshes'], len(parts)
+        self._show_query(*ready['query'])
+        self.pile = key, walls
+        return True
+
+    def _ready(self, parts, geometry, counts, walls):
+        """Everything about a pile that does not depend on its pose, on the GPU."""
         n, total = len(parts), sum(counts)
 
         def fill(size, arrays, tail):
@@ -305,10 +326,7 @@ class WristRenderer:
         local = fill(self.capacity, [g[0] for g in geometry], (3, 3))
         body = np.zeros(self.capacity, np.uint32)
         body[:total] = np.repeat(np.arange(n), counts)
-        self.pars['bodies.vertex_texcoords'] = fill(self.capacity, [g[1] for g in geometry], (3, 2)).ravel()
-        if self.palette_used != len(self.library.palette.index):
-            self.pars[self.palette_key] = mi.TensorXf(self.library.palette.data)
-            self.palette_used = len(self.library.palette.index)
+        uv = mi.Float(fill(self.capacity, [g[1] for g in geometry], (3, 2)).ravel())
         printed = fill(self.print_capacity, [g[2] for g in geometry], (3, 3))
         owner = np.zeros(self.print_capacity, np.uint32)
         owner[:sum(len(g[2]) for g in geometry)] = np.repeat(np.arange(n), [len(g[2]) for g in geometry])
@@ -319,36 +337,37 @@ class WristRenderer:
                 uvs.append((np.clip(g[3], 0, 1) * [w, h] + [x, y]) / [W, H])
             else:
                 uvs.append(g[3])
-        self.pars['prints.vertex_texcoords'] = fill(self.print_capacity, uvs, (3, 2)).ravel()
-        self.meshes = {name: (mi.Point3f(v.reshape(-1, 3).T), mi.UInt32(np.repeat(j, 3))) for name, v, j in (('bodies', local, body), ('prints', printed, owner))}
-        dr.eval(self.meshes)
-        self.body_count = n
-        self._query_scene([np.concatenate([g[0], g[2]]) for g in geometry] + [box_triangles(h) for h in walls])
-        self.pile = key, walls
-        return True
+        print_uv = mi.Float(fill(self.print_capacity, uvs, (3, 2)).ravel())
+        meshes = {name: (mi.Point3f(v.reshape(-1, 3).T), mi.UInt32(np.repeat(j, 3))) for name, v, j in (('bodies', local, body), ('prints', printed, owner))}
+        query = self._query_arrays([np.concatenate([g[0], g[2]]) for g in geometry] + [box_triangles(h) for h in walls])
+        dr.eval(meshes, uv, print_uv)
+        return dict(uv=uv, print_uv=print_uv, meshes=meshes, query=query)
 
-    def _query_scene(self, items):
+    def _query_arrays(self, items):
         cells = Cells(items, 6.)
-        blank = {'type': 'diffuse'}
-        size = self.capacity + self.print_capacity + WALLS * 12
-        triangles = np.zeros((size, 3, 3), np.float32)
+        triangles = np.zeros((self.capacity + self.print_capacity + WALLS * 12, 3, 3), np.float32)
         triangles[:len(cells.triangles)] = cells.triangles
+        world_low, world_high = self.world_box.min(0) - 1e-5, self.world_box.max(0) + 1e-5
+        s, placed = self.static_cells, mi.Float(triangles.ravel())
+        dr.eval(placed)
+        return placed, dict(
+            boxes_low=np.concatenate([cells.low, s.low, [world_low]]),
+            boxes_high=np.concatenate([cells.high, s.high, [world_high]]),
+            shifts=np.concatenate([cells.shift, s.shift, [[0, 0, 0]]]),
+            centers=np.concatenate([cells.center, s.center, [(world_low + world_high) / 2]]),
+            radii=np.concatenate([cells.radius, s.radius, [np.inf]]))
+
+    def _show_query(self, triangles, tables):
         if not hasattr(self, 'query'):
-            material = mi.load_dict(blank)
+            material, size = mi.load_dict({'type': 'diffuse'}), dr.width(triangles) // 9
             fixed = np.concatenate([self.static_cells.triangles, self.static_items[-1].astype(np.float32)])
-            self.query = mi.load_dict({'type': 'scene', 'compact_acceleration_structures': False, 'pile': _filled('pile', triangles, np.zeros((size, 3, 2)), material),
+            self.query = mi.load_dict({'type': 'scene', 'compact_acceleration_structures': False, 'pile': _filled('pile', np.array(triangles).reshape(-1, 3, 3), np.zeros((size, 3, 2)), material),
                                        'fixed': _filled('fixed', fixed, np.zeros((len(fixed), 3, 2)), material)}, optimize=False)
             self.query_pars = mi.traverse(self.query)
         else:
-            self.query_pars['pile.vertex_positions'] = triangles.ravel()
+            self.query_pars['pile.vertex_positions'] = triangles
             self.query_pars.update()
-        world_low, world_high = self.world_box.min(0) - 1e-5, self.world_box.max(0) + 1e-5
-        s = self.static_cells
-        self.boxes_low = np.concatenate([cells.low, s.low, [world_low]])
-        self.boxes_high = np.concatenate([cells.high, s.high, [world_high]])
-        self.shifts = np.concatenate([cells.shift, s.shift, [[0, 0, 0]]])
-        self.centers = np.concatenate([cells.center, s.center, [(world_low + world_high) / 2]])
-        self.radii = np.concatenate([cells.radius, s.radius, [np.inf]])
+        self.__dict__.update(tables)
 
     # --- one posed state -----------------------------------------------------------------
 

@@ -7,6 +7,7 @@ import copy
 import json
 import math
 from pathlib import Path
+import re
 
 import torch
 import torch.nn.functional as F
@@ -29,6 +30,9 @@ from so101.control_model.flow_rl import (
     transition_distribution,
     to_device,
 )
+from so101.control_model.mask_head import FILE as MASK_FILE, predicted_masks
+from so101.control_model.seen_command import SIZE as SEEN_SIZE
+from so101.control_model import told_distance
 
 
 @dataclass
@@ -130,6 +134,61 @@ def moments_from_boxes(slots: dict[str, dict[str, Tensor]]) -> dict[str, tuple[T
     return moved
 
 
+BOX_WIDTH, BOX_HEIGHT = 400 / 320, 400 / 240  # A side of ``sight``'s size, in shares of the picture.
+USUAL_SIZE = .05  # Half the sum of a piece's sides as ``sight`` gives it, where the piece is out of view (mean of 295 scenes; goals .04).
+
+
+def seen_from_sights(weights: dict[str, Tensor], usual_size: float = USUAL_SIZE) -> dict[str, Tensor]:
+    """The tensors that change when a model trained on ``sight`` continues on ``seen_command``.
+
+    The direction carries over as it is. A box around a piece that lies straight ahead and uncovered has the width
+    (half sum + half difference) and the height (half sum - half difference) of the old size, so its two sides start from
+    those weights; its middle says at first nothing the direction doesn't. "In view" was a number of its own and is now part
+    of having a box. Without a box the model starts as with a piece of the usual size out of view. How a piece lies has
+    no counterpart: whatever the model did with it is lost.
+    """
+    name = "model.entity_numeric_proj.0."
+    old, head, bias = weights[name + "weight"], weights["model.tracking_head.2.weight"], weights["model.tracking_head.2.bias"]
+    if old.shape[1] != 15 or head.shape[0] != 10:
+        raise ValueError("These weights do not take box_sights")
+    half, difference, view = old[:, 2], old[:, 3], old[:, 9]
+    sides = torch.stack(((half + difference) / 2 / BOX_WIDTH, (half - difference) / 2 / BOX_HEIGHT), 1)
+    rows = head[[0, 1, 2, 2, 2, 5, 6, 7, 8, 9, 2]].clone()
+    rows[3:5] = 0
+    shifts = bias[[0, 1, 2, 2, 2, 5, 6, 7, 8, 9, 2]].clone()
+    shifts[3:5] = 0
+    shifts[2] += math.log(BOX_WIDTH)  # Small shares grow by this factor.
+    shifts[10] += math.log(BOX_HEIGHT)
+    return {
+        name + "weight": torch.cat((old[:, [0, 1, 5]], torch.zeros_like(sides), sides), 1),
+        name + "bias": weights[name + "bias"] + view,
+        "model.tracking_head.2.weight": rows,
+        "model.tracking_head.2.bias": shifts,
+        "model.no_box.weight": (usual_size * half - view)[None].clone(),
+    }
+
+
+def seen_moments(slots: dict[str, dict[str, Tensor]]) -> dict[str, tuple[Tensor, Tensor]]:
+    """AdamW's first and second moments for the tensors of ``seen_from_sights``, from those of the old tensors.
+
+    What carries over keeps its own. What is new starts without momentum and with the usual gradient size of its nearest kin.
+    """
+    name = "model.entity_numeric_proj.0."
+    old, square = slots[name + "weight"]["exp_avg"], slots[name + "weight"]["exp_avg_sq"]
+    usual = square[:, [0, 1, 5]].mean(1, keepdim=True).expand(-1, 4)
+    bias, bias_square = slots[name + "bias"]["exp_avg"], slots[name + "bias"]["exp_avg_sq"]
+    moved = {
+        name + "weight": (torch.cat((old[:, [0, 1, 5]], torch.zeros_like(usual)), 1), torch.cat((square[:, [0, 1, 5]], usual), 1)),
+        name + "bias": (bias, bias_square),
+        "model.no_box.weight": (torch.zeros_like(bias)[None], bias_square[None].clone()),
+    }
+    for part in ("weight", "bias"):
+        first, second = (slots[f"model.tracking_head.2.{part}"][key][[0, 1, 2, 7, 8, 5, 6, 7, 8, 9, 2]].clone() for key in ("exp_avg", "exp_avg_sq"))
+        first[[2, 3, 4, 10]] = 0
+        moved[f"model.tracking_head.2.{part}"] = first, second
+    return moved
+
+
 MOTION_KINDS = ("off", "changes", "both")
 MOTION_STATISTICS = ("state_mean", "state_std", "action_mean", "action_std", "gap_mean", "gap_std", "change_std")
 
@@ -148,8 +207,27 @@ class EntityModelConfig:
     # Command geometry as ``live_amodal.sight`` (direction and apparent size, known everywhere)
     # instead of a box in the image plane.
     box_sights: bool = False
+    # The box predictor is told only WHICH piece is meant, not where it is, so that the transformer has to carry that.
+    role_only_tracking: bool = False
+    # The older frames of the arm's history can be hidden behind a learned marker during training. The current position
+    # and the last command are always shown: without them the next motion is not determined.
+    hideable_past: bool = False
+    # All inputs see each other, both ways: picture and words also look at the arm's state, its history and the boxes, instead
+    # of only the later ones at the earlier. No input sees the actions, and the actions see what they saw before.
+    open_prefix: bool = False
+    # Piece and goal as ``seen_command`` describes them, what a real robot can be told: a direction, and a box in the picture while in view.
+    seen_command: bool = False
+    # Trained image parts, see ``image_parts``: None for none, 0 for the connector alone, N for the last N encoder layers as well.
+    image_layers: int | None = None
+    # About how far the piece lies from the goal along the table, worked out from the told directions and the joints, see
+    # ``told_distance``: None for a model without it, else the constants of its arm and normalization.
+    told_distance: dict | None = None
 
     def __post_init__(self) -> None:
+        if self.told_distance is not None:
+            if not self.seen_command:
+                raise ValueError("The told distance is worked out from seen_command")
+            told_distance.check(self.told_distance)
         if self.motion_inputs is not None:
             expected = {"kind", *MOTION_STATISTICS}
             if set(self.motion_inputs) != expected or self.motion_inputs["kind"] not in MOTION_KINDS[1:]:
@@ -158,14 +236,30 @@ class EntityModelConfig:
                 values = torch.tensor(self.motion_inputs[name], dtype=torch.float64)
                 if values.shape != (6,) or not values.isfinite().all() or name.endswith("std") and not (values > 0).all():
                     raise ValueError(f"Invalid motion input statistics: {name}")
+        if self.seen_command and self.box_sights:
+            raise ValueError("seen_command takes the place of box_sights")
         if self.max_entities <= 0 or self.history_steps <= 0 or self.role_token_length <= 0:
             raise ValueError("Entity model dimensions must be positive")
         if type(self.current_grasp_prediction) is not bool:
             raise ValueError("Current grasp prediction must be a boolean")
 
 
+def role_embeddings(model, role_tokens: Tensor, role_attention_mask: Tensor) -> Tensor:
+    batch, entities, role_length = role_tokens.shape
+    flat_tokens = role_tokens.reshape(batch * entities, role_length)
+    flat_mask = role_attention_mask.reshape(batch * entities, role_length).bool()
+    found = model.vlm_with_expert.embed_language_tokens(flat_tokens)
+    found = found * flat_mask.unsqueeze(-1)
+    found = found.sum(dim=1) / flat_mask.sum(dim=1, keepdim=True).clamp_min(1)
+    return found.reshape(batch, entities, -1).to(
+        dtype=model.entity_numeric_proj[0].weight.dtype
+    )
+
+
 class EntityVLAFlowMatching(VLAFlowMatching):
     rl_replay_implementation = "batch-prefix-vjp-v2"
+    # Share of the box loss's gradient that goes on into the base model; the predictor itself always gets all of it.
+    box_to_base = 0.
 
     @contextmanager
     def replay_prefix_batch(self) -> Iterator[None]:
@@ -213,7 +307,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         text_hidden = self.vlm_with_expert.config.text_config.hidden_size
         expert_hidden = self.vlm_with_expert.expert_hidden_size
         self.entity_numeric_proj = nn.Sequential(
-            nn.Linear(15 if entity_config.box_sights else 11, text_hidden),
+            nn.Linear(SEEN_SIZE - 1 if entity_config.seen_command else 15 if entity_config.box_sights else 11, text_hidden),
             nn.SiLU(),
             nn.Linear(text_hidden, text_hidden),
         )
@@ -228,7 +322,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         self.tracking_head = nn.Sequential(
             nn.Linear(expert_hidden * 2, expert_hidden),
             nn.SiLU(),
-            nn.Linear(expert_hidden, 10 if entity_config.box_sights else 9),
+            nn.Linear(expert_hidden, 11 if entity_config.seen_command else 10 if entity_config.box_sights else 9),
         )
         if entity_config.current_grasp_prediction:
             self.current_grasp_head = nn.Linear(text_hidden, 2)
@@ -238,6 +332,27 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             nn.init.zeros_(self.history_motion_extra.weight)
             for name in MOTION_STATISTICS:
                 self.register_buffer(f"motion_{name}", torch.tensor(entity_config.motion_inputs[name], dtype=torch.float32), persistent=False)
+        if entity_config.hideable_past:
+            # Last, so that a saved training state can be given this weight at its end.
+            self.hidden_past = nn.Embedding(1, text_hidden)
+        if entity_config.seen_command:
+            self.no_box = nn.Embedding(1, text_hidden)  # Last for the same reason. It stands where the box's numbers would.
+        if entity_config.told_distance is not None:
+            self._init_told_distance()
+
+    def _init_told_distance(self) -> None:
+        # Starts at zero, so that the model with it is the model without it until it is trained.
+        self.told_distance_proj = nn.Linear(told_distance.SIZE, self.entity_norm.weight.numel(), bias=False)
+        nn.init.zeros_(self.told_distance_proj.weight)
+
+    def open_told_distance(self, found: dict) -> EntityModelConfig:
+        """Give a model without the told distance this input; returns its new settings."""
+        if self.entity_config.told_distance is not None:
+            raise ValueError("This model has the told distance already")
+        self.entity_config = replace(self.entity_config, told_distance=found)
+        self._init_told_distance()
+        self.told_distance_proj.to(device=self.entity_norm.weight.device, dtype=self.entity_norm.weight.dtype)
+        return self.entity_config
 
     def _motion_inputs(self, history_state: Tensor, history_action: Tensor) -> Tensor:
         """Per history frame: last applied target minus measured joint, and joint change since the frame before.
@@ -288,16 +403,25 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         depth_known: Tensor,
         camera_position: Tensor,
         entity_mask: Tensor,
+        joints: Tensor | None = None,
     ) -> Tensor:
-        batch, entities, role_length = role_tokens.shape
-        flat_tokens = role_tokens.reshape(batch * entities, role_length)
-        flat_mask = role_attention_mask.reshape(batch * entities, role_length).bool()
-        role_embeddings = self.vlm_with_expert.embed_language_tokens(flat_tokens)
-        role_embeddings = role_embeddings * flat_mask.unsqueeze(-1)
-        role_embeddings = role_embeddings.sum(dim=1) / flat_mask.sum(dim=1, keepdim=True).clamp_min(1)
-        role_embeddings = role_embeddings.reshape(batch, entities, -1).to(
-            dtype=self.entity_numeric_proj[0].weight.dtype
-        )
+        roles = role_embeddings(self, role_tokens, role_attention_mask)
+        if self.entity_config.seen_command:
+            if boxes.shape[-1] != SEEN_SIZE:
+                raise ValueError(f"This model is told {SEEN_SIZE} numbers for each entity, not {boxes.shape[-1]}")
+            first, *rest = self.entity_numeric_proj
+            there = boxes[..., -1:].to(dtype=first.weight.dtype)
+            told = first(boxes[..., :-1].to(dtype=first.weight.dtype)) + (1 - there) * self.no_box.weight.to(dtype=first.weight.dtype)
+            for layer in rest:
+                told = layer(told)
+            if self.entity_config.told_distance is not None:
+                found = self.entity_config.told_distance
+                goal = told_distance.goal_rows(found, role_tokens, role_attention_mask, entity_mask)
+                far = told_distance.shown(*told_distance.distance(found, boxes, joints, goal, entity_mask))
+                extra = self.told_distance_proj(far.to(dtype=told.dtype))
+                told = told + extra[:, None] * goal[..., None].to(dtype=told.dtype)
+            embeddings = self.entity_norm(roles + told)
+            return embeddings * entity_mask.unsqueeze(-1).to(dtype=embeddings.dtype)
         # Positive mean extent encodes a known 2-D box. Unknown geometry has
         # no coordinate contribution, while its role and measured visibility remain.
         # Padding alone removes the entire token via entity_mask below.
@@ -313,7 +437,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             dim=-1,
         ).to(dtype=self.entity_numeric_proj[0].weight.dtype)
         numeric_embeddings = self.entity_numeric_proj(numeric)
-        embeddings = self.entity_norm(role_embeddings + numeric_embeddings)
+        embeddings = self.entity_norm(roles + numeric_embeddings)
         return embeddings * entity_mask.unsqueeze(-1).to(dtype=embeddings.dtype)
 
     def _prefix_with_entities(
@@ -333,7 +457,9 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         depth_known: Tensor,
         camera_position: Tensor,
         entity_mask: Tensor,
+        hide_past: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
+        """``hide_past`` marks the rows of the batch that show only the newest frame of the arm's history."""
         prefix, pad_mask, attention_mask = super().embed_prefix(
             images, image_masks, language_tokens, language_masks, state
         )
@@ -346,6 +472,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
+            history_state[:, -1],
         )
         history = torch.cat((history_state, history_action), dim=-1)
         first, *rest = self.history_motion_proj
@@ -358,6 +485,12 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         for layer in rest:
             history_embeddings = layer(history_embeddings)
         history_embeddings = history_embeddings.to(dtype=prefix.dtype)
+        if hide_past is not None:
+            if not self.entity_config.hideable_past or self.entity_config.motion_inputs is not None:
+                raise ValueError("Hiding the past needs a model with a marker for it, and without motion inputs, which repeat it")
+            marker = self.hidden_past.weight.to(dtype=history_embeddings.dtype)
+            older = torch.where(hide_past.to(history_embeddings.device).bool()[:, None, None], marker, history_embeddings[:, :-1])
+            history_embeddings = torch.cat((older, history_embeddings[:, -1:]), dim=1)
         steps = history_embeddings.shape[1]
         time_ids = torch.arange(steps, device=history_embeddings.device)
         history_embeddings = history_embeddings + self.history_time_embedding(time_ids)[None]
@@ -374,6 +507,10 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             device=attention_mask.device,
         ).expand(attention_mask.shape[0], -1)
         attention_mask = torch.cat((attention_mask, added_attention), dim=1)
+        if self.entity_config.open_prefix:
+            attention_mask = torch.zeros_like(attention_mask)  # One block; what is padded or unused stays out by ``pad_mask``.
+        if self.entity_config.role_only_tracking:
+            entity_embeddings = self.entity_norm(role_embeddings(self, role_tokens, role_attention_mask)).detach()
         return prefix, pad_mask, attention_mask, entity_embeddings
 
     def _tracking_predictions(
@@ -384,8 +521,10 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         detach_features: bool = False,
     ) -> tuple[Tensor, Tensor, Tensor]:
         if detach_features:
-            suffix_out = suffix_out.detach()
             entity_embeddings = entity_embeddings.detach()
+            shared = self.box_to_base
+            # The same numbers either way; only the gradient into the base model is scaled.
+            suffix_out = suffix_out.detach() + shared * (suffix_out - suffix_out.detach()) if shared else suffix_out.detach()
         entity_queries = self.entity_to_expert(
             entity_embeddings.to(dtype=self.entity_to_expert.weight.dtype)
         )
@@ -405,10 +544,14 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             * anisotropy_raw
             / (1 + torch.linalg.vector_norm(anisotropy_raw, dim=-1, keepdim=True))
         )
-        if self.entity_config.box_sights:
+        if self.entity_config.box_sights or self.entity_config.seen_command:
             # The same image position, as a ray one unit deep; the extra output can turn it backward.
             ray = torch.cat(((center - .5) * center.new_tensor(IMAGE_PLANE), 1 + raw[..., 9:10]), dim=-1)
             ray = F.normalize(ray, dim=-1)
+        if self.entity_config.seen_command:
+            # The box of what can be seen lies about where the direction points; how far beside is predicted apart.
+            boxes = torch.cat((ray, center + raw[..., 3:5], mean_extent, torch.sigmoid(raw[..., 10:11])), dim=-1)
+        elif self.entity_config.box_sights:
             boxes = torch.cat((ray[..., :2], mean_extent, anisotropy, ray[..., 2:]), dim=-1)
         else:
             boxes = torch.cat((center, mean_extent, anisotropy), dim=-1)
@@ -611,6 +754,8 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         entity_mask: Tensor,
         noise: Tensor | None = None,
         time: Tensor | None = None,
+        *,
+        hide_past: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         if noise is None:
             noise = self.sample_noise(actions.shape, actions.device)
@@ -635,6 +780,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
+            **({} if hide_past is None else {"hide_past": hide_past}),
         )
         suffix, suffix_pad, suffix_attention = self.embed_suffix(noisy_actions, time)
         pad_mask = torch.cat((prefix_pad, suffix_pad), dim=1)
@@ -660,6 +806,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             predicted_log_depth,
             visibility_logits,
             predicted_velocity,
+            *(predicted_masks(self, suffix_out) if hasattr(self, "mask_head") else ()),
         )
 
     @torch.no_grad()
@@ -682,6 +829,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
         entity_mask: Tensor,
         noise: Tensor | None = None,
         return_tracking: bool = True,
+        hide_past: Tensor | None = None,
     ) -> tuple[Tensor, Tensor | None, Tensor | None, Tensor | None]:
         # Control-only consumers need the same actions, not a second full-prefix
         # transformer pass for tracking outputs they immediately discard.
@@ -708,6 +856,7 @@ class EntityVLAFlowMatching(VLAFlowMatching):
             depth_known,
             camera_position,
             entity_mask,
+            **({} if hide_past is None else {"hide_past": hide_past}),
         )
         prefix_attention_2d = make_att_2d_masks(prefix_pad, prefix_attention)
         prefix_positions = torch.cumsum(prefix_pad, dim=1) - 1
@@ -756,6 +905,9 @@ def attach_entity_modules(
     if not isinstance(policy.model, EntityVLAFlowMatching):
         policy.model.__class__ = EntityVLAFlowMatching
         policy.model.init_entity_modules(entity_config)
+        if entity_config.image_layers is not None:
+            from .image_parts import open_image_parts
+            open_image_parts(policy.model, entity_config.image_layers)
     return policy
 
 
@@ -790,16 +942,25 @@ def save_entity_checkpoint(
         raise ValueError("Current-grasp configuration and model weights disagree")
     path.mkdir(parents=True, exist_ok=exist_ok)
     temporary = path / "model.pt.tmp"
-    torch.save(policy.state_dict(), temporary)
+    if hasattr(policy.model, "mask_head"):  # For training only: beside the model, whose own file stays as any reader knows it.
+        torch.save(policy.model.mask_head.state_dict(), path / MASK_FILE)
+    torch.save({name: value for name, value in policy.state_dict().items() if not name.startswith("model.mask_head.")}, temporary)
     temporary.replace(path / "model.pt")
     config_data = asdict(entity_config)
     if not entity_config.current_grasp_prediction:
         config_data.pop("current_grasp_prediction")
     if entity_config.motion_inputs is None:
         config_data.pop("motion_inputs")
+    if entity_config.image_layers is None:
+        config_data.pop("image_layers")
+    if entity_config.told_distance is None:
+        config_data.pop("told_distance")
+    for name in ("role_only_tracking", "hideable_past", "open_prefix", "seen_command"):  # Older code can read a checkpoint without them.
+        if not config_data[name]:
+            config_data.pop(name)
     (path / "entity_config.json").write_text(json.dumps(config_data, indent=2))
     (path / "metadata.json").write_text(json.dumps({
-        "source_checkpoint": source_checkpoint,
+        "source_checkpoint": portable_base(source_checkpoint),
         "normalization": normalization,
         "actions": "offsets from the last applied command" if "offset_std" in normalization else "absolute joint targets",
         "action_expert_dtype": str(next(
@@ -808,12 +969,33 @@ def save_entity_checkpoint(
     }, indent=2))
 
 
+def portable_base(source: str | Path) -> str:
+    """How a checkpoint names its base model: a Hub snapshot as ``owner/name@revision``, whatever folder holds it."""
+    found = re.search(r"models--([^/]+?)--([^/]+)/snapshots/([0-9a-f]{40})/?$", str(source))
+    return f"{found[1]}/{found[2]}@{found[3]}" if found else str(source)
+
+
+def base_model(source: str | Path) -> str:
+    """Where that base model is now: in this machine's Hub cache, which ``HF_HOME`` places.
+
+    Older checkpoints recorded the absolute path of the snapshot, which ends when the data move; it is read the same way.
+    """
+    found = re.fullmatch(r"([\w.-]+)/([\w.-]+)@([0-9a-f]{40})", portable_base(source))
+    if not found:
+        return str(source)
+    from huggingface_hub import constants, snapshot_download
+
+    folder = Path(constants.HF_HUB_CACHE) / f"models--{found[1]}--{found[2]}" / "snapshots" / found[3]
+    return str(folder) if folder.is_dir() else snapshot_download(f"{found[1]}/{found[2]}", revision=found[3])
+
+
 def load_smolvla(pretrained: str | Path) -> SmolVLAPolicy:
     """Load a SmolVLA checkpoint; the only place that does.
 
     A SmolVLA checkpoint already holds every vision-language tensor, so the SmolVLM2
     weights are never read. SmolVLM2 supplies only its config, tokenizer and processor.
     """
+    pretrained = base_model(pretrained)
     config = SmolVLAConfig.from_pretrained(pretrained)
     config.load_vlm_weights = False
     policy = SmolVLAPolicy.from_pretrained(pretrained, config=config, strict=True)
@@ -829,7 +1011,7 @@ def load_entity_checkpoint(
     metadata = json.loads((path / "metadata.json").read_text())
     entity_config = EntityModelConfig(**json.loads((path / "entity_config.json").read_text()))
     if full_state:
-        config = SmolVLAConfig.from_pretrained(metadata["source_checkpoint"])
+        config = SmolVLAConfig.from_pretrained(base_model(metadata["source_checkpoint"]))
         config.device = device
         config.load_vlm_weights = False
         policy = SmolVLAPolicy(config)
@@ -847,6 +1029,8 @@ def load_entity_checkpoint(
         policy.model.vlm_with_expert.lm_expert.to(dtype=dtypes[name])
     source_state = torch.load(path / "model.pt", map_location="cpu", weights_only=True)
     target_state = policy.state_dict()
+    if (entity_config.told_distance is not None) != ("model.told_distance_proj.weight" in source_state):
+        raise ValueError("Settings and weights disagree about the told distance")
     grasp_keys = {"model.current_grasp_head.weight", "model.current_grasp_head.bias"}
     if entity_config.current_grasp_prediction:
         if any(key not in source_state or source_state[key].shape != target_state[key].shape

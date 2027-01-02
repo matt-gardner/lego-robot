@@ -1,0 +1,143 @@
+"""Several steps on the same tries, held by the probabilities they were drawn with."""
+import copy
+import sys
+
+sys.path[:0] = ['tests']
+import numpy as np
+import pytest
+import torch
+
+from test_rl_update import Follower, learner
+from so101.control_model.rl_update import sample_path
+
+
+class Try:
+    """As the run keeps them: with the probability of every action step as it was drawn. Success: the first joint ends high in its last decision."""
+
+    def __init__(self, policy, seeds, noise=.3):
+        paths = [sample_path(policy, (4, 8), 4, noise, [seed], 'cpu') for seed in seeds]
+        self.name = f'try-{seeds[0]}'
+        self.success = bool(paths[-1].latents[-1][0, 1, 0] > .5)
+        self.decisions = [dict(sample=None, latents=path.latents[:, 0], probs=path.probs[:, 0], rows=2) for path in paths]
+
+
+def tries(policy, groups=4, long=lambda g, e: 2, seed=0):
+    return [[Try(policy, [seed + 1000 * g + 10 * e + k for k in range(long(g, e))]) for e in range(8)] for g in range(groups)]
+
+
+def numbers(policy):
+    return [p.detach().clone() for p in policy.parameters()]
+
+
+def test_one_pass_in_one_part_is_the_step_of_before():
+    one, two = Follower(3), Follower(3)
+    groups = tries(one)
+    first, _ = learner(one, rate=1e-3, batch=16)
+    second, _ = learner(two, rate=1e-3, batch=16)
+    a, b = first.update(groups, .3), second.several(groups, .3, passes=1, parts=1)
+    assert a['applied'] and b['applied'] and b['stored_apart_mean'] < 1e-5
+    assert all(torch.allclose(p, q, atol=1e-6) for p, q in zip(one.parameters(), two.parameters(), strict=True))
+    assert a['change_mean'] == pytest.approx(b['change_mean'], rel=1e-3) and a['ratio_outside_clip'] == pytest.approx(b['ratio_outside_clip'], abs=1e-6)
+
+
+def test_a_first_pass_that_goes_too_far_is_taken_back_to_the_bit_and_repeated_at_half_the_rate():
+    policy = Follower(3)
+    learn, pull = learner(policy, rate=50., batch=16)
+    groups, before = tries(policy), numbers(policy)
+    report = learn.several(groups, .3, passes=3, parts=2)
+    assert [p['taken_back'] for p in report['passes']] == [True] * 4 and not report['applied'] and report['learning_rate'] == 50 / 8
+    assert all(torch.equal(p, q) for p, q in zip(policy.parameters(), before, strict=True)) and float(pull.detach()) == 0
+    assert learn.optimizer.state_dict()['state'] == {}
+    learn, _ = learner(policy, rate=5e-3, batch=16)
+    report = learn.several(groups, .3, passes=3, parts=2)
+    first = [p['taken_back'] for p in report['passes']]
+    assert first[0] and not all(first) and report['applied'] and report['learning_rate'] < 5e-3 and report['ratio_outside_clip'] <= .2
+
+
+def test_it_ends_once_enough_lies_outside_and_keeps_the_pass_before_a_bad_one():
+    policy = Follower(3)
+    learn, _ = learner(policy, rate=2e-4, batch=16)
+    report = learn.several(tries(policy), .3, passes=60, parts=2, enough=.15, too_far=.2)
+    outside = [p['ratio_outside_clip'] for p in report['passes']]
+    print([round(x, 3) for x in outside])
+    assert report['applied'] and 1 < len(outside) < 60 and all(x < .15 for x in outside[:-1]) and outside[-1] >= .15
+    kept = [p for p in report['passes'] if not p['taken_back']]
+    assert report['ratio_outside_clip'] == kept[-1]['ratio_outside_clip'] <= .2 and report['steps'] == 2 * len(kept)
+    again = learn._apart_from_stored([(d, 0.) for g in tries(Follower(3)) for e in g for d in e.decisions], .3)
+    assert again[1] == pytest.approx(report['ratio_outside_clip'], abs=.06)  # The weights left are those of the last kept pass (all decisions, also of groups without a value).
+
+
+def test_a_later_pass_that_goes_too_far_leaves_the_one_before():
+    policy = Follower(3)
+    learn, _ = learner(policy, rate=2e-4, batch=16)
+    groups, states = tries(policy), []
+    measure = learn._apart_from_stored
+
+    def watched(*args):
+        states.append(numbers(policy))
+        found = measure(*args)
+        return (found[0], .5) if len(states) == 4 else (found[0], 0.)  # Before, pass 1, pass 2, then the third too far.
+    learn._apart_from_stored = watched
+    report = learn.several(groups, .3, passes=9, parts=2)
+    assert [p['taken_back'] for p in report['passes']] == [False, False, True] and report['steps'] == 4 and report['learning_rate'] == 2e-4
+    assert all(torch.equal(p, q) for p, q in zip(policy.parameters(), states[2], strict=True))
+
+
+def test_a_long_try_has_no_more_weight_than_a_short_one():
+    policy = Follower(3)
+    learn, _ = learner(policy, batch=16)
+    groups, seen = tries(policy, long=lambda g, e: 2 + 5 * (e % 2)), []
+    batches = learn._batches
+
+    def watched(rows, *rest, **more):
+        if not torch.is_grad_enabled():
+            return batches(rows, *rest, **more)
+        seen.extend(rows)
+        return batches(rows, *rest, **more)
+    learn._batches = watched
+    learn.several(groups, .3, passes=1, parts=1)
+    of = {id(d): e for g in groups for e in g for d in e.decisions}
+    whole = {}
+    for row, value in seen:
+        whole[id(of[id(row)])] = whole.get(id(of[id(row)]), 0.) + value
+    for g in groups:
+        won = [abs(whole[id(e)]) for e in g if e.success and id(e) in whole]
+        assert not won or max(won) == pytest.approx(min(won))
+
+
+def test_tries_drawn_by_other_weights_are_refused():
+    policy = Follower(3)
+    groups = tries(Follower(4))
+    learn, _ = learner(policy, batch=16)
+    before = numbers(policy)
+    report = learn.several(groups, .3)
+    assert not report['applied'] and 'not applied' in report['why'] and all(torch.equal(p, q) for p, q in zip(policy.parameters(), before, strict=True))
+
+
+def test_it_raises_success_faster_than_one_step():
+    def rate(policy):
+        return float((sample_path(policy, (4, 8), 4, .3, range(10 ** 6, 10 ** 6 + 512), 'cpu').latents[-1][:, 1, 0] > .5).float().mean())
+
+    found = {}
+    for name in ('one', 'several'):
+        policy = Follower(3)
+        learn, _ = learner(policy, rate=2e-3, batch=32, most_change=5.)
+        first = rate(policy)
+        for cycle in range(12):
+            groups = tries(policy, 16, lambda g, e: 1, 10 ** 5 * (cycle + 1))
+            learn.several(groups, .3) if name == 'several' else learn.update(groups, .3)
+        found[name] = rate(policy) - first
+    print(found)
+    assert found['several'] > found['one'] > 0
+
+
+def test_what_the_lessons_move_is_measured_on_the_same_decisions():
+    policy = Follower(3)
+    learn, _ = learner(policy, rate=2e-4, batch=16)
+    learn.several(tries(policy, 3), .3, passes=1)
+    before = learn.now_probs(.3)
+    assert learn.moved_since(before, .3) == dict(change_mean=0., ratio_outside_clip=0.)
+    with torch.no_grad():
+        policy.own.weight.add_(.05)
+    found = learn.moved_since(before, .3)
+    assert found['change_mean'] > .01 and found['ratio_outside_clip'] > 0
