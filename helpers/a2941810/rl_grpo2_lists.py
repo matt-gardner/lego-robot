@@ -1,5 +1,6 @@
 """The starts of grpo-2 (262ce8a1, Jan 1 21:36Z): all training starts there are, so that no update repeats one while new ones last. Made anew at every start of the trainer (grpo2-options.sh).
-Ten an update: eight places and two grasps (see below; until update 19: five from rest, five from a kept state), each to begin where its kind's level says (rl_levels.py).
+As many an update as configs/grpo-2.toml says, in tens of the same kinds (20 from update 29 or 30 on, Matt: "Double the number of tasks per round").
+Before update 26, ten an update: eight places and two grasps (see below; until update 19: five from rest, five from a kept state), each to begin where its kind's level says (rl_levels.py).
 Two of the ten are starts that came back mixed before (1-7 of 8), those nearest to 4 of 8 first, each at most once in 15 updates; they get a name of their own (again-UPDATE-...), since the trainer plays what was played least first.
 Training piles only, by the rules of rl_grpo_lists.py; no pile of the 40 fixed tasks; no pile twice in one update.
 usage: rl_grpo2_lists.py LIST.json NEXT-UPDATE [count]      count: only says what there is"""
@@ -9,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tomllib
 
 import numpy as np
 
@@ -16,6 +18,8 @@ from loop_play import told
 from play_groups import group_of
 from rl_grpo_lists import P, W, ask_only, barred, pile_of
 
+TENS, odd = divmod(tomllib.loads((Path(os.environ['CODES']) / os.environ.get('GRPO2_CHECKOUT', 'run-main') / 'configs/grpo-2.toml').read_text())['starts'], 10)  # An update's starts, in tens of the same kinds.
+assert TENS and not odd, 'the list is made of tens'
 RUNS, AHEAD, REST = [Path(os.environ['LEGO_ROOT']) / 'outputs' / n / 'log.jsonl' for n in ('grpo-2', 'grpo-1')], 45, 15
 def bare(name):
     """The task's own name: without again-UPDATE-of- and without the starting point (rl_levels.py). Only signs the play server takes in a file name: '~' ended the run after update 12."""
@@ -71,7 +75,7 @@ def main():
     fresh = {key: [n for n in own if n not in won] for key, own in of.items()}
     print('distinct starts', len(every), {k: len(v) for k, v in sorted(of.items())}, '| never played by GRPO', {k: len(v) for k, v in sorted(fresh.items())})
     a = {'rest place': 1.5, 'rest piece': 1.5, 'rest far': 1.5, 'rest grasp': 1, 'rest push': 1.5, 'rest view': 1}  # New ones an update.
-    print('updates until a kind has no new one left (two of ten are repeats on purpose):', {k: round(len(fresh[k]) / v) for k, v in a.items()})
+    print('updates until a kind has no new one left (two of ten are repeats on purpose):', {k: round(len(fresh[k]) / v / TENS) for k, v in a.items()})
     if sys.argv[3:] == ['count']:
         return
     rng = np.random.default_rng(1000 + next_update)
@@ -80,8 +84,9 @@ def main():
     mixed = lambda rest: sorted((n for n, w in won.items() if n in every and (every[n]['kind'] == 'whole') == rest and 0 < w[-1][1] < w[-1][2]), key=lambda n: (abs(w_share(won[n])), rng.random()))
     w_share = lambda w: w[-1][1] / w[-1][2] - .5
     back, last, rows = {True: mixed(True), False: mixed(False)}, {n: w[-1][0] for n, w in won.items()}, []
-    for k in range(AHEAD):
-        update, used = next_update + k, set()
+    for k in range(AHEAD * TENS):  # Tens; an update is one or more of them, and no pile twice in it.
+        update = next_update + k // TENS
+        used = set() if k % TENS == 0 else used
 
         def take(pool, name_of=lambda n: n):
             for name in pool:
@@ -102,7 +107,8 @@ def main():
                 back[True].remove(bare(again['name']))
             chosen.append(again or take(fresh[kind]) or take(oldest[kind], lambda n: f'again-{update}-of-{n}'))
         rows += chosen
-    assert all(rows) and len(rows) == 10 * AHEAD, 'an update without ten starts'
+    assert all(rows) and len(rows) == 10 * TENS * AHEAD, 'an update that lacks starts'
+    assert all(len({pile_of(r) for r in rows[i:i + 10 * TENS]}) == 10 * TENS for i in range(0, len(rows), 10 * TENS)), 'a pile twice in an update'
     rows = [told(r, recordings) for r in rows]
     assert len({r['name'] for r in rows}) == len(rows) and not {pile_of(r) for r in rows} & barred()
     from so101.episode_client import _name

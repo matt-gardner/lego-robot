@@ -13,10 +13,11 @@ panel = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-3902678
 barred_piles = "/Users/matt/dockyard-data/host-runtimes/a2941810-211e-4467-a06a-390267873025/work/barred-piles.json"
 planner_plays = "/Volumes/App Storage/lego-robot/planner/loop/plays"
 give_way_to = "/Volumes/App Storage/lego-robot/data/play/worker/wanted.json"
-mix = "6 places (2 of each kind), 2 pushes, 1 grasp, 1 view, starting point by level, at least 5 of 10 from rest"
+mix = "12 places (4 of each kind), 4 pushes, 2 grasps, 2 views, starting point by level, at least 10 of 20 from rest"
 
-# An update: 10 starts, 8 tries each, with noise .3
-starts = 10
+# An update: 20 starts, 8 tries each, with noise .3. Until update 28 there were 10 (Matt, Jan 2: "Double the number of tasks per round").
+# Still four steps an update, so each step now has the tries of five starts on average instead of two and a half.
+starts = 20
 tries = 8
 noise = 0.3
 
