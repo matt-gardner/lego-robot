@@ -97,6 +97,11 @@ def fingers_of(arm):
     return grid_of(arm, GRIDS, Fingers)
 
 
+def blocks(left, points):
+    """The options ``left`` in parts that take little memory when each is asked about all ``points``: for a large plate all at once took 4 GB."""
+    return np.array_split(left, int(len(left) * len(points) / 3e5) + 1)
+
+
 def room(arm, options, own, points, steps=(40, 8, 2)):
     """``(free, first)`` for each option. ``free``: whether the fingers may have room, False only where one surely stands in one of ``points`` as the jaws meet the piece, whose points are ``own``. A few points answer most of it, so every 40th is asked first.
 
@@ -111,16 +116,16 @@ def room(arm, options, own, points, steps=(40, 8, 2)):
         if not free.any():
             break
         some = points[::step]
-        for left in np.array_split(np.flatnonzero(free), int(free.sum() * len(some) / 3e5) + 1):  # Not too much memory at once.
+        for left in blocks(np.flatnonzero(free), some):
             hit[left] |= theirs.bits(theirs.sure, theirs.places(beside[left], turns[left], some))
         free &= hit & FIXED == 0
         if not number and free.any():
-            left = np.flatnonzero(free)
-            places = mine.places(sites[left], turns[left], own)
-            sure, maybe = (np.where(b & FIXED, 1, b) for b in (mine.bits(mine.sure, places), mine.bits(mine.maybe, places)))
-            angle[left] = [int(bit).bit_length() - 1 if bit else CLOSING for bit in maybe & -maybe]
-            met, first = sure & -sure, maybe & -maybe  # The jaws meet the piece at one of the angles from ``first`` to ``met``.
-            at_contact[left] = np.where(sure > 0, met | (met - first), FIXED)  # If never surely, ``fit`` has to say.
+            for left in blocks(np.flatnonzero(free), own):
+                places = mine.places(sites[left], turns[left], own)
+                sure, maybe = (np.where(b & FIXED, 1, b) for b in (mine.bits(mine.sure, places), mine.bits(mine.maybe, places)))
+                angle[left] = [int(bit).bit_length() - 1 if bit else CLOSING for bit in maybe & -maybe]
+                met, first = sure & -sure, maybe & -maybe  # The jaws meet the piece at one of the angles from ``first`` to ``met``.
+                at_contact[left] = np.where(sure > 0, met | (met - first), FIXED)  # If never surely, ``fit`` has to say.
         free &= hit & at_contact != at_contact
     return free, angle
 

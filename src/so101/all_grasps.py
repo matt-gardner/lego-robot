@@ -108,15 +108,15 @@ def room(arm, options, own, points, steps=(40, 8, 2)):
     free, hit, at_contact = np.ones(len(options), bool), np.zeros(len(options), np.int64), np.full(len(options), FIXED)
     for number, step in enumerate(steps):
         some = points[::step]
-        for left in np.array_split(np.flatnonzero(free), int(free.sum() * len(some) / 3e5) + 1):  # Not too much memory at once.
+        for left in finger_room.blocks(np.flatnonzero(free), some):
             hit[left] |= theirs.bits(theirs.sure, theirs.places(beside[left], turns[left], some))
         free &= hit & FIXED == 0
         if not number and free.any():
-            left = np.flatnonzero(free)
-            places = mine.places(sites[left], turns[left], own)
-            sure, maybe = (np.where(b & FIXED, 1, b) for b in (mine.bits(mine.sure, places), mine.bits(mine.maybe, places)))
-            met, first = sure & -sure, maybe & -maybe  # The jaws meet the piece at one of the angles from ``first`` to ``met``.
-            at_contact[left] = np.where(sure > 0, met | (met - first), FIXED)  # If never surely, ``fit`` has to say.
+            for left in finger_room.blocks(np.flatnonzero(free), own):
+                places = mine.places(sites[left], turns[left], own)
+                sure, maybe = (np.where(b & FIXED, 1, b) for b in (mine.bits(mine.sure, places), mine.bits(mine.maybe, places)))
+                met, first = sure & -sure, maybe & -maybe  # The jaws meet the piece at one of the angles from ``first`` to ``met``.
+                at_contact[left] = np.where(sure > 0, met | (met - first), FIXED)  # If never surely, ``fit`` has to say.
         free &= hit & at_contact != at_contact
     return free
 
