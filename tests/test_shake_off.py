@@ -64,3 +64,14 @@ def test_a_tile_that_lies_on_a_brick_falls_off_before_the_brick_is_carried_away(
     bodies = np.array(state['bodies'])
     assert state['ended']['measured']['carried_along_mm'] < planner.CARRIED_ALONG * 1e3 - 1
     assert np.linalg.norm(bodies[1, :2] - at[:2]) < .1 < np.linalg.norm(bodies[1, :2] - bodies[0, :2])
+
+
+def test_finger_grids_are_kept_by_shape_and_only_two_of_them():
+    from so101 import finger_room
+    made, grids = [], []
+    make = lambda arm: made.append(arm) or len(made)
+    usual, bold, bolder = object(), object(), object()
+    ask = lambda shapes: finger_room.grid_of(SimpleNamespace(shapes=shapes), grids, make)
+    assert [ask(shapes) for shapes in (usual, bold, usual, bold)] == [1, 2, 1, 2]  # Other arms, the same shapes.
+    assert ask(bolder) == 3 and len(grids) == finger_room.KEPT == 2
+    assert ask(bold) == 2 and ask(usual) == 4

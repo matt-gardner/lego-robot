@@ -5,13 +5,13 @@ asked first, for all candidates of a piece at once: a grid of cells, made once, 
 angles it lies inside a finger. What is refused here ``fit`` would refuse as well; the rest goes through ``fit`` itself. The
 answers are ``fit``'s, only sooner.
 """
-from functools import lru_cache
 import math
 
 import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
 from so101 import arm_planner as planner
+from so101 import finger_room
 from so101 import grasp_continuation as grasping
 
 FINE_LEANS = tuple(math.radians(d) for d in (0, -7.5, 7.5, -15, 15, -22.5, 22.5, -30, 30, -37.5, 37.5, -45, 45, -52.5, -60))
@@ -21,6 +21,7 @@ OPEN, OPEN_STEP, HOLD = .02, .004, .008  # Metres: room beside a piece that coun
 CELL = .0005  # Metres.
 CLOSING = 24  # Jaw angles at which ``Arm.contact`` asks whether the closing hand meets the piece.
 FIXED = 1 << CLOSING  # The bit of the finger that stands still; the hinged one has a bit for each angle, widest first.
+GRIDS = []  # Made last, see ``finger_room.grid_of``.
 NEIGHBOURS = .045  # Metres from a piece's middle within which others' points are asked first; ``fit`` asks all.
 APART = .004, math.radians(10)  # Two grasps of a piece closer than both are one.
 BAND = .15, .36  # Metres from the robot's foot within which a piece's middle must lie.
@@ -80,9 +81,8 @@ class Fingers:
         return np.bitwise_or.reduce(cells.ravel()[places], axis=1, initial=0).astype(np.int64)
 
 
-@lru_cache(maxsize=16)
 def fingers_of(arm):
-    return Fingers(arm)
+    return finger_room.grid_of(arm, GRIDS, Fingers)
 
 
 class Pile:

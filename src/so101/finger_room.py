@@ -4,8 +4,6 @@ In a crowded pile most candidate grasps fail because a finger would stand in a n
 cells, made once, tells for each place near the hand at which jaw angles it lies inside a finger. What is refused here
 ``grasp_continuation.fit`` would refuse as well.
 """
-from functools import lru_cache
-
 import numpy as np
 from scipy.spatial import ConvexHull, cKDTree
 
@@ -15,6 +13,7 @@ CELL = .0005  # Metres.
 CLOSING = 24  # Jaw angles at which ``Arm.contact`` asks whether the closing hand meets the piece.
 FIXED = 1 << CLOSING  # The bit of the finger that stands still; the hinged one has a bit for each angle, widest first.
 NEAR = .06  # Metres from a grasp within which points are asked about. ``fit`` asks about all, and most of what is in the way is near the fingertips.
+GRIDS, KEPT = [], 2  # Grids made last, and how many are kept.
 BLOCK, FIRST = 64, 16  # Options asked at once; and as many go to ``fit`` unasked, as mostly one of them fits and the grid takes half a second to make.
 
 
@@ -82,9 +81,20 @@ class Fingers:
         return np.bitwise_or.reduce(cells.ravel()[places], axis=1, initial=0).astype(np.int64)
 
 
-@lru_cache(maxsize=2)  # It keeps the arm with all that it remembers, some 150 MB.
+def grid_of(arm, grids, make):
+    """The grid ``make(arm)`` for the arm's shapes, from ``grids`` if it is there: ``(shapes, grid)`` rows, the last used at the end.
+
+    Each takes 67 MB and a second. Every command makes new ``shoving`` arms, but of the same few shapes; and no more than two are asked for at once, the arm's and the shover's.
+    """
+    at = next((i for i, (shapes, _) in enumerate(grids) if shapes is arm.shapes), None)
+    row = (arm.shapes, make(arm)) if at is None else grids.pop(at)
+    grids.append(row)
+    del grids[:-KEPT]
+    return row[1]
+
+
 def fingers_of(arm):
-    return Fingers(arm)
+    return grid_of(arm, GRIDS, Fingers)
 
 
 def room(arm, options, own, points, steps=(40, 8, 2)):
