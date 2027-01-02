@@ -204,7 +204,7 @@ class Trainer:
                                          sft_share=0., most_decisions=settings.decisions_a_try, seed=settings.seed)
         if state:
             self.learner.restore(state['learner'])
-        self.learner.between = lambda: self.make_way(600)
+        self.learner.between = self._between
         self.mean = {key: state['mean'][key].to(p) if state else p.detach().clone() for key, p in self.learns.items()}
         self.update, self.waited = state['update'] if state else 0, 0.
         self.saved_tasks = state and state['tasks']  # The play server is reached only in ``run``: that empties its slots.
@@ -271,11 +271,19 @@ class Trainer:
         self.torch.mps.empty_cache()
         return held
 
-    def _footprint(self):
+    def _between(self):
+        """Between two batches of learning."""
+        self.make_way(600)
+        self._footprint()
+
+    def _footprint(self, every=5.):
+        """Keeps the most memory this and its render workers held together, looked at every few seconds of play and learning."""
         import psutil
 
         from so101.control_model.dense_render_memory import footprint
-        total = 0
+        if time.time() - getattr(self, 'measured', 0) < every:
+            return
+        self.measured, total = time.time(), 0
         for process in [psutil.Process(), *psutil.Process().children(recursive=True)]:
             try:
                 total += footprint(process.pid)
@@ -332,7 +340,7 @@ class Trainer:
                     clock = end.value
                     break
                 self.make_way(1.)  # No longer: the server and the tries' own clocks go on.
-            self._footprint()
+                self._footprint()
             row.update(waited_for_starts_s=round(playing - began, 1), collect_s=round(time.time() - began, 1), attempts_an_hour=round(3600 * s.starts * s.tries / clock['wall_s']), decisions_made=clock['decisions'],
                        play_s=dict(all=round(clock['wall_s'], 1), deciding=round(clock['decide'], 1), waiting_for_pictures_or_physics=round(clock['render_wait'], 1)),
                        mean_batch=round(clock['decisions'] / max(1, clock['batches']), 1), gpu_busy_in_play=self._gpu_share(began, before), wobble_deg=command_wobble(e for group in groups for e in group))
