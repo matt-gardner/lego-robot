@@ -18,7 +18,7 @@ if __name__ == '__main__':  # Not again in the render workers, which load this f
     chosen = [next(r for r in old if r['command'] == command and r['test_kind'] == 'whole' and r['success'] == won) for command, won in (('grasp', True), ('place', False))]
     starts = [next(r for r in json.loads((REAL / 'grpo-measure-5b/STARTS.json').read_text()) if (r['name'], r['number']) == (c['start'], c['number'])) for c in chosen]
     (FOLDER / 'STARTS.json').write_text(json.dumps(starts))
-    os.environ.update(COLLECT='1', WEIGHTS=WEIGHTS, STARTS=str(FOLDER / 'STARTS.json'), CODE=os.environ['CODES'] + '/code-closing', SLOTS='2', WORKERS='1', MOST='8', LIMIT='34', TOLD='{}', RECORDINGS=str(REAL / 'rl-starts-1/data'))
+    os.environ.update(COLLECT='1', WEIGHTS=WEIGHTS, STARTS=str(FOLDER / 'STARTS.json'), CODE=os.environ.get('CODE', os.environ['CODES'] + '/code-closing'), SLOTS='2', WORKERS='1', MOST='8', LIMIT='34', TOLD='{}', RECORDINGS=str(REAL / 'rl-starts-1/data'))
     import rollouts as r
     of = {c['start']: c for c in chosen}
 

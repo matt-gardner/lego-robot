@@ -17,7 +17,7 @@ known={}
 for f in sys.argv[2:]: known.update({k:v for k,v in json.load(open(f)).items() if v=='ready'})
 rows=[s for s in json.load(open(sys.argv[1])) if known.get(s['name'])=='ready']; print(json.dumps(rows)); print(len(rows),'starts are ready',dict(Counter(s['command'] for s in rows)),file=sys.stderr); sys.exit(not rows)
 E
-export COLLECT=1 WEIGHTS=$3 STARTS="$W/ready-$R.json" CODE="$CODES/code-closing" SLOTS=${SLOTS:-20} WORKERS=${WORKERS:-1} MOST=${MOST:-8} LIMIT=${LIMIT:-11} TOLD='{}'
+export COLLECT=1 WEIGHTS=$3 STARTS="$W/ready-$R.json" CODE="${CODE:-$CODES/code-closing}" SLOTS=${SLOTS:-20} WORKERS=${WORKERS:-1} MOST=${MOST:-8} LIMIT=${LIMIT:-11} TOLD='{}'
 say "PLAY $R with $3, $MINUTES min"; nice -n 5 $PY -W ignore validate.py play "$O" "${SERVERS[@]}" > "play-$R.log" 2>&1 & V=$!
 BEGAN=$(date +%s); while kill -0 $V 2>/dev/null; do T=$(( $(date +%s) - BEGAN ))
   [ $T -ge $((MINUTES * 60)) ] && [ ! -e rollouts_finish ] && { say "no new attempts, the running ones end"; touch rollouts_finish; }
