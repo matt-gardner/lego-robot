@@ -11,12 +11,13 @@ from pathlib import Path
 import re
 import time
 
-from so101.rl_training_dashboard import LOGS, STAGES, EpisodeLogs, _finite, _latest, _lines, _newest, rl_training
+from so101.rl_training_dashboard import LOGS, REST_S, STAGES, EpisodeLogs, _assistance, _finite, _latest, _lines, _newest, rl_training
 
 SILENT_S = 900  # Learning and planner lessons write nothing for several minutes.
 SIZES = (('under 40', 0, 40), ('40 to 79', 40, 80), ('80 and more', 80, 10 ** 9))
 KINDS = {'all failed': 'too_hard', 'mixed': 'mixed', 'all succeeded': 'all_pass'}
 LOSSES = ('action', 'mask', 'box', 'depth')
+CATEGORIES = ('place ordinary', 'place piece far', 'place goal far', 'grasp')  # As the trainer names them; each has a starting point of its own.
 _NAME = re.compile(r'u(\d+)-(\d+)-(\d+)-(\d+)\Z')
 _COUNT = re.compile(r'(\d+) of (\d+)\Z')
 
@@ -36,11 +37,48 @@ class RunAttempts(EpisodeLogs):
             outcome = row.get('outcome') or {}
         except (ValueError, KeyError, TypeError, AttributeError):
             return None
-        return dict(kind='practice', update=update, group=group, each=each, began=began, success=row.get('success'), start=row.get('start'), command=row.get('command'), pieces=row.get('pieces'),
+        return dict(kind='practice', update=update, group=group, each=each, began=began, success=row.get('success'), start=row.get('start'), command=row.get('command'), pieces=row.get('pieces'), category=_category(row), assistance=_assistance(started := outcome.get('late_start') or {}), motion_s=_motion(started),
                     whole=row.get('kind') == 'whole', before=row.get('before_s'), late=row.get('late') or {}, seconds=outcome.get('episode_s'), stage=STAGES.get(outcome.get('furthest'), 'error') if row.get('success') is not None else 'error')
 
 
 FINISHED = RunAttempts()
+
+
+def _category(row):
+    """The kind of task, by the same distances as the trainer: the piece 28 cm or more from the robot, else the goal 27 cm or more."""
+    if row.get('command') != 'place':
+        return row.get('command')
+    return 'place piece far' if (row.get('piece_mm') or 0) >= 280 else 'place goal far' if (row.get('goal_mm') or 0) >= 270 else 'place ordinary'
+
+
+def _motion(late):
+    """Seconds of the recorded motion, from setting out to its end."""
+    done, left = late.get('time_s'), late.get('remaining_s')
+    return done + left - REST_S if isinstance(done, (int, float)) and isinstance(left, (int, float)) else None
+
+
+def _assistances(attempts):
+    """For each kind of task in a round: the average assistance of its tries, and how many of them worked."""
+    of = {name: [row for row in attempts if row['category'] == name] for name in CATEGORIES}
+    known = {name: [row['assistance'] for row in rows if row['assistance'] is not None] for name, rows in of.items()}
+    return dict(assistance={name: sum(values) / len(values) for name, values in known.items() if values}, categories={name: count for name, rows in of.items() if (count := _shares(rows))})
+
+
+def _levels(rows, finished):
+    """Where each kind of task starts now. The trainer tells it in seconds before the grip; its share of the motion is the average over that kind's tries from rest, which know both times."""
+    newest = next((row['tasks']['level'] for row in reversed(rows) if (row.get('tasks') or {}).get('level')), None)
+    if not newest:
+        return None
+    found = []
+    for name in CATEGORIES:
+        if name not in newest:
+            continue
+        start, won, tries = newest[name]
+        rest = [row for row in finished if row['category'] == name and row['whole'] and row['motion_s'] and isinstance(row['before'], (int, float))]
+        shares = [0.] if start == 'rest' else [max(0., row['before'] - start) / row['motion_s'] for row in rest]
+        moves = [dict(update=row['update'], text=row['tasks']['moved'][name]) for row in rows if name in ((row.get('tasks') or {}).get('moved') or {}) and (row.get('tasks') or {}).get('level')]
+        found.append(dict(name=name, start=None if start == 'rest' else start, assistance=sum(shares) / len(shares) if shares else None, won=won, tries=tries, moved=moves[-1] if moves else None))
+    return found
 
 
 def _count(text):
@@ -136,7 +174,7 @@ def _step(row, attempts, lengths):
     known = [value for value in parts.values() if isinstance(value, (int, float))]
     parts['rest'] = max(0., row['update_s'] - sum(known)) if isinstance(row.get('update_s'), (int, float)) else None
     kinds = row.get('kinds') or {}
-    return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, **_distances(attempts, lengths), groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
+    return dict(update=row['update'], at=row.get('at'), successes=success, sizes=sizes, **_distances(attempts, lengths), **_assistances(attempts), groups=row.get('groups'), mixed=row.get('mixed'), stages=stages if attempts else None,
                 verdicts={KINDS[name]: kinds.get(name, 0) for name in KINDS} if kinds else None, change=row.get('change_mean'), outside=row.get('ratio_outside_clip'), learning_rate=row.get('learning_rate'),
                 applied=bool(row.get('applied')) and not row.get('taken_back'), undone=row.get('undone'), why='taken back' if row.get('taken_back') else None, tries=1, seconds=row.get('update_s'), play_s=row.get('collect_s'), learn_s=row.get('learn_s'), parts=parts,
                 attempts_an_hour=row.get('attempts_an_hour'), batch=row.get('mean_batch'), gpu_play=row.get('gpu_busy_in_play'), gpu_learn=row.get('gpu_busy_in_learning'),
@@ -151,7 +189,8 @@ def cycles(root, newest, logs=LOGS):
     for row in finished:
         by_round.setdefault(row['update'], []).append(row)
     lengths = _lengths(run)
-    steps = {row['update']: _step(row, by_round.get(row['update'], []), lengths) for row in _lines(run / 'log.jsonl') if isinstance(row.get('update'), int)}
+    rows = [row for row in _lines(run / 'log.jsonl') if isinstance(row.get('update'), int)]
+    steps = {row['update']: _step(row, by_round.get(row['update'], []), lengths) for row in rows}
     steps = [steps[update] for update in sorted(steps)]
     tests = {row['update']: dict(update=row['update'], counts=row.get('counts') or {}, regular_error=row.get('sft_error')) for row in _lines(run / 'evaluations.jsonl') if 'update' in row}
     done, groups = steps[-1]['update'] if steps else 0, next((step['groups'] for step in reversed(steps) if step['groups']), 16)
@@ -162,8 +201,8 @@ def cycles(root, newest, logs=LOGS):
     state = 'no sign of life' if not active else 'preparing' if not live else 'practising' if len(live) < groups * each else 'learning'
     return _finite(dict(
         run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=25 if run.name.startswith('grpo-') else 10, most_change=.5, most_error=0,
-        first_before_s=0, steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
-        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside', 'held')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
+        first_before_s=0, levels=_levels(rows, finished), steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
+        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside', 'held', 'assistance')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
 
 
 def newest_rl(root, now):

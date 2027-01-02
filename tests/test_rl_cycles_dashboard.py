@@ -68,6 +68,23 @@ def test_how_far_back_the_tries_start(run):
     assert step['way'] == {'all': pytest.approx(1.75 / 3), 'under 40': .5, '40 to 79': .25, '80 and more': 1.} and step['by_start'] == dict(rest=[0, 1], later=[4, 4])
 
 
+def test_the_assistance_of_each_kind_of_task(run):
+    began = int(time.time()) - 500
+
+    def far(name, success, before, time_s, **more):
+        row = kept(name, success, 'place', 50) | dict(piece_mm=300, goal_mm=300, before_s=before, **more)
+        row['outcome']['late_start'] = dict(time_s=time_s, remaining_s=20.534 - time_s)
+        return row
+    add(run / 'attempts/attempts.jsonl', far(f'u1-0-0-{began}', True, 4.5, .534, kind='whole'), far(f'u1-1-0-{began}', False, 3.5, 1.534, kind='late'))
+    add(run / 'log.jsonl', dict(LOG, tasks=dict(level={'place piece far': [3.5, 0, 0], 'grasp': ['rest', 50, 54]}, moved={'place piece far': 'rest -> 3.5 (19 of 64)'})))
+    page = rl_page(run.parent)
+    far_away, grasp = page['levels']
+    assert far_away == dict(name='place piece far', start=3.5, assistance=pytest.approx(.05), won=0, tries=0, moved=dict(update=1, text='rest -> 3.5 (19 of 64)'))
+    assert grasp['start'] is None and grasp['assistance'] == 0 and grasp['moved'] is None and [grasp['won'], grasp['tries']] == [50, 54]
+    step, = page['steps']
+    assert step['assistance'] == {'place piece far': pytest.approx(.025)} and step['categories'] == {'place piece far': [1, 2]}
+
+
 def test_a_grpo_run_on_any_play_server_is_found(tmp_path):
     folder, server = tmp_path / 'outputs/grpo-2', tmp_path / 'data/collection-logs/episode-tests/rl-24-rc6'
     (folder / 'attempts').mkdir(parents=True), server.mkdir(parents=True)

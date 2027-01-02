@@ -52,6 +52,12 @@
   <div id="rl-grid" class="rl-grid"></div>
   <p class="rl-key"><i class="succeeded"></i>success <i class="lifted"></i>lifted, then failed <i class="touched"></i>touched only <i class="missed"></i>never touched <i class="error"></i>simulation error <i></i>not finished</p>
 </section>
+<section id="rl-assistance-box" hidden>
+  <h2>Assistance</h2>
+  <p class="rl-note">How much of the recorded motion is done for it before it takes over. 0% is the whole task from rest. Each kind of task moves by itself: above 80% success it gets less assistance, below 35% more. Some tries start one step to either side, and at least half of each round starts from rest.</p>
+  <div class="table-wrap" id="rl-levels"></div>
+  <div class="rl-charts"><div id="rl-assistance" class="rl-chart"></div><div id="rl-categories" class="rl-chart"></div></div>
+</section>
 <section>
   <h2>Is it getting better?</h2>
   <p class="rl-note" id="rl-test-note"></p>

@@ -184,7 +184,7 @@ function round(data) {
   for (let group = 0; group < data.groups; group++) {
     const mine = attempts.filter(row => row.group === group), one = mine[0];
     const task = one?.command ? `${one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
-    const name = !one ? "not started" : [task, beginning(one, data.style === "cycles")].filter(Boolean).join(", ");
+    const name = !one ? "not started" : [task, beginning(one, data.style === "cycles"), known(one.assistance) ? `${percent(one.assistance)} assistance` : ""].filter(Boolean).join(", ");
     const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
     rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
   }
@@ -228,7 +228,29 @@ function valueLines(steps, lines, label) {
 }
 
 // What only the runs that take turns between trying and planner lessons have.
+const CATEGORIES = [["place ordinary", "place, normal distance", COLORS[1]], ["place piece far", "place, piece far away", COLORS[2]], ["place goal far", "place, goal far away", COLORS[3]], ["grasp", "grasp", COLORS[0]]];
+
+// A move as the trainer writes it, such as "rest -> 3.5 (19 of 64)".
+function moveWords(move) {
+  const [, from, to, count] = move?.text.match(/^(\S+) -> (\S+) \((.+)\)$/) || [];
+  if (!to) return "not moved yet";
+  const less = to === "rest" || from !== "rest" && Number(to) > Number(from);
+  return `round ${move.update}: ${less ? "less" : "more"} assistance, after ${count}`;
+}
+
+function assistance(data) {
+  const box = byId("rl-assistance-box"), {steps, levels} = data;
+  box.hidden = !levels?.length;
+  if (box.hidden) return;
+  table("rl-levels", ["Kind of task", "Assistance now", "It starts", "Success there", "Last change"], levels.map(row => ({cells: [
+    CATEGORIES.find(([key]) => key === row.name)?.[1] || row.name, percent(row.assistance), row.start === null ? "from rest" : `${fixed(row.start)} s before gripping`,
+    row.tries ? `${row.won} of ${row.tries}` : "no tries yet", moveWords(row.moved)]})));
+  chart("rl-assistance", {title: "Assistance", about: "Average over the round's tries of each kind, including those from rest.", ...valueLines(steps, CATEGORIES.map(([key, name, color]) => [step => step.assistance?.[key], name, color]), percent)});
+  chart("rl-categories", {title: "Success by kind of task", about: "Not a score: it also depends on the assistance and on which starts came up.", top: 1, ...shareLines(steps, "categories", CATEGORIES)});
+}
+
 function cycles(data) {
+  assistance(data);
   const {steps} = data, seconds = value => `${fixed(value)} s`, plain = value => fixed(value, value < 10 ? 2 : 0), minutes = value => `${fixed(value, value % 1 ? 1 : 0)} min`;
   byId("rl-practice-note").textContent = "Success here is not a score: the starts change every round, and hard ones are picked on purpose. Of tries that work, faster and smoother ones earn more. Starts that never work go to the planner for corrections.";
   chart("rl-way", {title: "How far back the tries start", about: "Average share of the way it does itself. 100% is from rest, 0% is at the hard part, for a grasp as the gripper closes. It should rise as the model gets better.", top: 1,
@@ -316,5 +338,5 @@ async function refresh() {
   }
 }
 
-if (typeof module !== "undefined") module.exports = {beginning, duration, roundTime, sentence, show, startName, tick, total};
+if (typeof module !== "undefined") module.exports = {beginning, duration, moveWords, roundTime, sentence, show, startName, tick, total};
 else refresh();
