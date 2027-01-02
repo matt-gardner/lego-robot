@@ -17,7 +17,7 @@ SILENT_S = 900  # Learning and planner lessons write nothing for several minutes
 SIZES = (('under 40', 0, 40), ('40 to 79', 40, 80), ('80 and more', 80, 10 ** 9))
 KINDS = {'all failed': 'too_hard', 'mixed': 'mixed', 'all succeeded': 'all_pass'}
 LOSSES = ('action', 'mask', 'box', 'depth')
-CATEGORIES = ('place ordinary', 'place piece far', 'place goal far', 'grasp')  # As the trainer names them; each has a starting point of its own.
+CATEGORIES = ('place ordinary', 'place piece far', 'place goal far', 'grasp', 'push', 'view')  # As the trainer names them; each has a starting point of its own.
 _NAME = re.compile(r'u(\d+)-(\d+)-(\d+)-(\d+)\Z')
 _COUNT = re.compile(r'(\d+) of (\d+)\Z')
 

@@ -168,10 +168,12 @@ function numbers(data) {
 }
 
 // Where the model takes over: the piece may already be in the hand, which is after gripping and not "0 s before" it.
+const moment = command => ({push: "its last stroke", view: "holding still"})[command] || "gripping";
+
 function beginning(one, cycles) {
   if (one.held) return "already in the hand";
   if (one.before_s === null) return cycles ? "from rest" : "whole grasp";
-  return `${fixed(Math.max(0, one.before_s), 1)} s before gripping${one.beside ? ", off target" : ""}`;
+  return `${fixed(Math.max(0, one.before_s), 1)} s before ${moment(one.command)}${one.beside ? ", off target" : ""}`;
 }
 
 function round(data) {
@@ -228,7 +230,7 @@ function valueLines(steps, lines, label) {
 }
 
 // What only the runs that take turns between trying and planner lessons have.
-const CATEGORIES = [["place ordinary", "place, normal distance", COLORS[1]], ["place piece far", "place, piece far away", COLORS[2]], ["place goal far", "place, goal far away", COLORS[3]], ["grasp", "grasp", COLORS[0]]];
+const CATEGORIES = [["place ordinary", "place, normal distance", COLORS[1]], ["place piece far", "place, piece far away", COLORS[2]], ["place goal far", "place, goal far away", COLORS[3]], ["grasp", "grasp", COLORS[0]], ["push", "push", COLORS[4]], ["view", "view", "#e6e9ef"]];
 
 // A move as the trainer writes it, such as "rest -> 3.5 (19 of 64)".
 function moveWords(move) {
@@ -243,7 +245,7 @@ function assistance(data) {
   box.hidden = !levels?.length;
   if (box.hidden) return;
   table("rl-levels", ["Kind of task", "Assistance now", "It starts", "Success there", "Last change"], levels.map(row => ({cells: [
-    CATEGORIES.find(([key]) => key === row.name)?.[1] || row.name, percent(row.assistance), row.start === null ? "from rest" : `${fixed(row.start)} s before gripping`,
+    CATEGORIES.find(([key]) => key === row.name)?.[1] || row.name, percent(row.assistance), row.start === null ? "from rest" : `${fixed(row.start)} s before ${moment(row.name)}`,
     row.tries ? `${row.won} of ${row.tries}` : "no tries yet", moveWords(row.moved)]})));
   chart("rl-assistance", {title: "Assistance", about: "Average over the round's tries of each kind, including those from rest.", ...valueLines(steps, CATEGORIES.map(([key, name, color]) => [step => step.assistance?.[key], name, color]), percent)});
   chart("rl-categories", {title: "Success by kind of task", about: "Not a score: it also depends on the assistance and on which starts came up.", top: 1, ...shareLines(steps, "categories", CATEGORIES)});
@@ -277,7 +279,7 @@ function cycles(data) {
 function practice(data) {
   const {steps, rounds} = data, at = step => `Round ${step.update}`, turns = data.style === "cycles";
   chart("rl-practice", turns
-    ? {title: "Successful tries", about: "By task.", top: 1, ...shareLines(steps, "successes", [["grasp", "grasp", COLORS[0]], ["place", "place", COLORS[1]], ["push", "push", COLORS[2]]])}
+    ? {title: "Successful tries", about: "By task.", top: 1, ...shareLines(steps, "successes", [["grasp", "grasp", COLORS[0]], ["place", "place", COLORS[1]], ["push", "push", COLORS[2]], ["view", "view", COLORS[4]]])}
     : {title: "Successful attempts", about: "By where the attempt started.", top: 1, rounds, ...shareLines(steps, "successes", PLACES)});
   const staged = steps.filter(step => step.stages);
   chart("rl-stages", {title: "How far attempts get", about: "Share of each round's attempts.", top: 1, rounds,

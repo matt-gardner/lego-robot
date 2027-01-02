@@ -15,6 +15,7 @@ test("starts, sums and times", () => {
   assert.equal(startName("grasp whole"), "whole grasp from the beginning");
   assert.equal(beginning({held: true, before_s: -4.6}, true), "already in the hand");
   assert.equal(beginning({held: false, before_s: 2.5}, true), "2.5 s before gripping");
+  assert.equal(beginning({held: false, before_s: 1.5, command: "push"}, true), "1.5 s before its last stroke");
   assert.equal(beginning({held: false, before_s: null}, true), "from rest");
   assert.equal(moveWords({update: 23, text: "rest -> 3.5 (19 of 64)"}), "round 23: more assistance, after 19 of 64");
   assert.equal(moveWords({update: 30, text: "2.5 -> 3.5 (52 of 64)"}), "round 30: less assistance, after 52 of 64");
