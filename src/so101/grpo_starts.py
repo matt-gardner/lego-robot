@@ -8,10 +8,12 @@ someone does who gives the robot an order. Also for a place closer means before 
 The list says which tasks and in which order; here it is decided from where. Level and tries of each kind are in the run's state."""
 from collections import Counter
 from dataclasses import dataclass
+import time
 
 import numpy as np
 
 KINDS = ('place ordinary', 'place piece far', 'place goal far', 'grasp')
+GIVE_WAY_S = 180.
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,7 @@ class Starts:
         self.tries = {k: [list(t) for t in v] for k, v in state.get('tries', {}).items() if k in KINDS}
         self.base, self.rows, self.at, self.planned, self.refused = {}, {}, {}, [], set()
         self.place = self.rested = 0  # Within the ten that is being planned: how many so far, and how many of them from rest.
+        self.known, self.heard = {}, time.monotonic()  # What the server said about the planned ones, and when that last changed.
 
     def state(self):
         return dict(used=dict(self.used), level=self.level, tries=self.tries)
@@ -106,7 +109,19 @@ class Starts:
             self.ask(made)
 
     def ready(self, asked):
-        """``asked``: {name: 'asked', 'ready' or 'refused: why'}. With the rule on only what is ready without a gap, so that the tens stay whole: starts from rest are prepared sooner and would crowd out the others."""
+        """``asked``: {name: 'asked', 'ready' or 'refused: why'}. With the rule on only what is ready without a gap, so that the tens stay whole: starts from rest are prepared sooner and would crowd out the others.
+
+        But nobody waits forever: where the server has answered nothing for ``GIVE_WAY_S`` and a start without an answer stands before ready ones, it goes."""
+        known = {name: asked[name] for name in self.planned if asked.get(name, 'asked') != 'asked'}
+        if known != self.known:
+            self.known, self.heard = known, time.monotonic()
+        if time.monotonic() - self.heard > GIVE_WAY_S and known:
+            last = max(self.planned.index(name) for name in known)
+            stuck = [name for name in self.planned[:last] if name not in known]
+            if stuck:
+                print(time.strftime('%T'), f'STARTS WITHOUT AN ANSWER for {GIVE_WAY_S:.0f} s give way to ready ones: {stuck}', flush=True)
+                self.refused |= set(stuck)
+                self.planned = [name for name in self.planned if name not in stuck]
         gone = {name for name in self.planned if asked.get(name, '').startswith('refused')}
         self.refused |= gone
         self.planned = [name for name in self.planned if name not in gone]

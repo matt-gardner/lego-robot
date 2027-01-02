@@ -114,6 +114,43 @@ def test_no_gap_is_jumped_and_a_refused_start_goes():
     assert starts.ready({a: 'ready', b: 'refused: no', c: 'ready', d: 'asked'}) == [a, c] and b not in starts.planned
 
 
+def test_a_start_without_an_answer_gives_way_once_the_server_is_silent(monkeypatch, capsys):
+    now = [0.]
+    monkeypatch.setattr('so101.grpo_starts.time.monotonic', lambda: now[0])
+    starts, asked = filled(30)
+    starts.plan(np.random.default_rng(0))
+    names = list(starts.planned)
+    said = {name: 'ready' for name in names[:12] if name != names[7]}
+    assert starts.ready(said) == names[:7]
+    now[0] = 170.
+    assert starts.ready(said) == names[:7]
+    said[names[12]] = 'ready'  # It still works, so the one that is missing may come.
+    now[0] = 300.
+    assert starts.ready(said) == names[:7] and starts.ready(said) == names[:7]
+    now[0] = 500.
+    assert starts.ready(said) == [name for name in names[:13] if name != names[7]] and names[7] in capsys.readouterr().out
+    starts.plan(np.random.default_rng(1))
+    assert names[7] not in starts.planned and len(starts.planned) == 20  # Another one takes its place at the end.
+
+
+def test_what_an_earlier_process_never_saw_answered_is_asked_for_again(tmp_path):
+    from so101.grpo import Trainer
+
+    memory, server = tmp_path / 'memory/s', tmp_path / 's'
+    memory.mkdir(parents=True)
+    server.mkdir()
+    (memory / 'server.json').write_text(json.dumps(dict(server=str(server), info=dict(mode='training', slots=2))))
+    (memory / 'starts.json').write_text(json.dumps({'r0': 'asked', 'r1': 'ready'}))
+    (tmp_path / 'barred.json').write_text('{"barred": []}')
+    trainer = object.__new__(Trainer)
+    trainer.s, trainer.saved_tasks = Settings(**dict(NEEDED, server=str(server), server_memory=str(tmp_path / 'memory'), barred_piles=str(tmp_path / 'barred.json')), start_rule=StartRule(on=False)), None
+    trainer._reach_the_server()
+    for i in range(2):
+        trainer.starts.add(row(i))
+    trainer.starts.plan(np.random.default_rng(0))
+    assert trainer.asked == {'r0': 'asked', 'r1': 'ready'} and len(list(server.glob('change-*'))) == 1  # Only r0, and that it really is sent.
+
+
 def test_level_and_tries_survive_a_restart():
     starts, _ = filled()
     played(starts, 1, count=6)

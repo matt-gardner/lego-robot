@@ -233,7 +233,8 @@ class Trainer:
             raise ValueError('never learn from tries of an evaluation server')
         self.client.empty()
         self.asked_file, self.known = place / 'starts.json', {}
-        self.asked = json.loads(self.asked_file.read_text()) if self.asked_file.exists() else {}
+        # What an earlier process asked for and never saw answered is asked for again: nobody may be working on it any more, and one such start would hold up all behind it.
+        self.asked = {name: said for name, said in (json.loads(self.asked_file.read_text()) if self.asked_file.exists() else {}).items() if said != 'asked'}
         self.barred = set(json.loads(Path(s.barred_piles).read_text())['barred'])
         self.load = lambda row: load_trajectory(Path(s.recordings) / 'trajectories' / row['trajectory'])
 
@@ -291,6 +292,7 @@ class Trainer:
                 self.starts.add(row)
         for answer in self.client.prepared():
             self.asked[answer['start']] = 'ready' if answer.get('ready') else 'refused: ' + answer['refused']
+        self.asked_file.write_text(json.dumps(self.asked))  # At once: an answer can be read only once.
         ready = self.starts.ready(self.asked)
         self.starts.plan(np.random.default_rng([self.s.seed, self.update, len(self.starts.refused), 7]))
         self.asked_file.write_text(json.dumps(self.asked))
