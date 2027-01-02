@@ -289,3 +289,9 @@ def test_a_start_with_a_success_or_not_for_training_never_goes_there(tmp_path):
     assert for_the_planner(attempts, ['a', 'b'], 'engine', 7, tmp_path / 'plays') is None
     with pytest.raises(ValueError):
         for_the_planner(attempts, ['a'], 'engine', 7, tmp_path / 'plays')
+
+
+def test_all_decisions_of_a_try_is_a_setting_of_its_own():
+    assert Settings(**NEEDED).decisions_a_try == 10 and unusual(Settings(**NEEDED, decisions_a_try=0))['decisions_a_try'] == [0, 10]
+    with pytest.raises(ValueError):
+        Settings(**NEEDED, decisions_a_try=-1)
