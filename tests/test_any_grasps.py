@@ -86,7 +86,7 @@ def test_hands_round_the_present_one_stay_near_it_and_are_none_if_it_stands_else
 def test_a_lift_goes_on_until_the_jaws_alone_carry_the_piece(monkeypatch, rests, links, steps):
     """A long plate held at one end: its other end leaves the pile late. A piece that one finger has lost is not pulled any higher."""
     moved, left = [], iter(rests)
-    recorder = SimpleNamespace(carriers=lambda: (links, next(left)), request=np.zeros(6), move=lambda rows, seconds: moved.append(rows), hold=lambda seconds: None)
+    recorder = SimpleNamespace(carriers=lambda: (links, next(left)), request=np.zeros(6), move=lambda rows, seconds, stop: moved.append(rows), hold=lambda seconds: None)
     monkeypatch.setattr(grasping, 'straight_rise', lambda arm, joints, height: [np.zeros(5)])
-    grasping.Continuation.rise_free(SimpleNamespace(recorder=recorder, arm=None))
+    grasping.Continuation.rise_free(SimpleNamespace(recorder=recorder, arm=None, laden=lambda: False))
     assert len(moved) == steps
