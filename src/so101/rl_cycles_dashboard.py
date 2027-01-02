@@ -13,7 +13,7 @@ import time
 
 from so101.rl_training_dashboard import LOGS, REST_S, STAGES, EpisodeLogs, _assistance, _finite, _latest, _lines, _newest, _read, rl_training
 
-SILENT_S = 900  # Learning and planner lessons write nothing for several minutes.
+SILENT_S = 2700  # Learning from every decision of a round writes nothing for about 25 minutes.
 SIZES = (('under 40', 0, 40), ('40 to 79', 40, 80), ('80 and more', 80, 10 ** 9))
 KINDS = {'all failed': 'too_hard', 'mixed': 'mixed', 'all succeeded': 'all_pass'}
 LOSSES = ('action', 'mask', 'box', 'depth')
