@@ -409,7 +409,8 @@ class Trainer:
         groups, values, kinds = played['groups'], played['values'], played['kinds']
         self.rl_update.advantages = lambda _: (values, kinds.count('mixed'))  # The learner asks this one place what each try is worth.
         looked = looked_at(self.learner.parameters, self.learner.optimizer.state_dict())
-        found = self.learner.several(groups, s.noise, passes=s.passes, parts=s.steps_a_pass, enough=s.no_more_passes_over, too_far=s.take_back_over, least=s.least_change, most_apart=s.most_apart)
+        halves = np.random.default_rng([s.seed, self.update, 2]).permutation(len(groups)) % 2  # By lot, only to measure how much two halves of the starts agree.
+        found = self.learner.several(groups, s.noise, passes=s.passes, parts=s.steps_a_pass, enough=s.no_more_passes_over, too_far=s.take_back_over, least=s.least_change, most_apart=s.most_apart, halves=halves)
         if way := went(looked, looked_at(self.learner.parameters, self.learner.optimizer.state_dict())):
             found['direction'] = remember(self.out / 'directions', self.update, way, starts=len(groups), tries=found['tries'])
         if self.learner.left_out:  # Whole, to find out what was wrong with them.

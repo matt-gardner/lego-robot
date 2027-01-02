@@ -1,6 +1,8 @@
 # Is the reinforcement learning learning, and what should change?
 
-Decision page, Jan 2 2027, 06:00Z. Nothing changes in the run until you decide.
+Decision page, Jan 2 2027, 06:00Z. **Decided 06:41Z: option B, in the run since update 42.**
+
+**Check of B, 08:16Z: passed.** With a known cause spread over the whole try, learning from all decisions points the right way at 0.124 (0.127 in the exact form the trainer uses), from 8 decisions at 0.055; chance about -0.02 to +0.03. That is worth about 5 times as many tries. With the real outcomes of the same update, two halves of the tasks still do not agree measurably (-0.005; chance -0.015 to +0.019). So B removes a known loss; whether real outcomes carry enough signal is still open.
 
 **Short answer.** So far there is no measurable gain, and one likely reason is cheap to fix: each try is judged by its outcome, but we learn from only 10 of its roughly 47 decisions. I recommend learning from all of them. Keep GRPO.
 

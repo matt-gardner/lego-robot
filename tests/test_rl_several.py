@@ -163,3 +163,27 @@ def test_all_decisions_of_a_try_and_the_mean_of_many_draws_go_the_same_way():
     assert all(n == 2 * len(taught) for _, n in few)
     alike = lambda a, b: float(torch.nn.functional.cosine_similarity(a, b, dim=0))
     assert alike(sum(g for g, _ in few), whole) > .97 and alike(few[0][0], whole) < alike(sum(g for g, _ in few), whole)
+
+
+def test_reading_off_the_halves_changes_nothing_that_is_learned():
+    one, two = Follower(3), Follower(3)
+    groups, halves = tries(one, groups=8), [0, 1, 1, 0, 1, 0, 0, 1]
+    (first, _), (second, _) = learner(one, rate=1e-3, batch=16), learner(two, rate=1e-3, batch=16)
+    a, b = first.several(groups, .3, passes=2, parts=4), second.several(groups, .3, passes=2, parts=4, halves=halves)
+    assert all(torch.allclose(p, q, atol=1e-6) for p, q in zip(one.parameters(), two.parameters(), strict=True))
+    assert first.rng.random() == second.rng.random() and 'halves_alike' not in a and a['change_mean'] == pytest.approx(b['change_mean'], rel=1e-3)
+    assert set(b['halves_alike']) == {'gradient', 'step'} and all(-1 <= v <= 1 for v in b['halves_alike'].values())
+
+
+def test_the_halves_are_those_of_the_groups(monkeypatch):
+    """Against each half learned from alone: one step, every number looked at."""
+    monkeypatch.setattr('so101.control_model.rl_update.SOME', 1)
+    policy = Follower(3)
+    groups, halves, found = tries(policy, groups=8), [0, 1, 1, 0, 1, 0, 0, 1], []
+    for which in (0, 1):
+        learn, _ = learner(policy, rate=1e-3, batch=16, gradient_clip=1e9)
+        learn.optimizer.step = lambda: found.append(torch.cat([p.grad.flatten().clone() for p in policy.parameters()]))
+        learn.several([group for group, half in zip(groups, halves) if half == which], .3, passes=1, parts=1)
+    learn, _ = learner(Follower(3), rate=1e-3, batch=16)
+    told = learn.several(groups, .3, passes=1, parts=1, halves=halves)['halves_alike']['gradient']
+    assert told == pytest.approx(float(torch.nn.functional.cosine_similarity(*found, dim=0)), abs=2e-3)
