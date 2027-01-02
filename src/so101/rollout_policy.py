@@ -408,6 +408,7 @@ def play_steps(episodes, known, clients, policy, renders, noise_scale=0., keep=F
                     episode = running[place] = reserved.pop(place)
                 elif place in reserved and not waiting and (idle := next((other for other in slots if other not in running and fits(other[0], reserved[place])), None)) is not None:
                     running[idle] = reserved.pop(place)  # Its slot is still busy, another has nothing left to do.
+                    asked[idle] = time.perf_counter()  # What the slot did before is none of this try's work.
                     idle[0].begin(idle[1], running[idle].name, running[idle].start, running[idle].keep_motion)
                 if info['episode'] != episode.name:
                     raise RuntimeError(f'slot {slot} runs {info["episode"]}, not {episode.name}')
