@@ -15,7 +15,7 @@ from so101.arm_planner import rotation
 from so101.demo_recorder import DT
 from so101.grasp_continuation import follow, turn_between
 
-ROSE, ON, OFF = .005, .001, .004  # Metres that a piece has risen, and how near it is to the held one, to ride on it; and how far away to be off it.
+ROSE, ON, OFF = .005, .002, .004  # Metres that a piece has risen, and how near it is to the held one, to ride on it; and how far away to be off it. Surface points lie 2 mm apart: those of pieces that touch may be 1.5 mm from each other.
 RIDES = .01, .03  # Metres that riders have come along during the lift at which the hand tries to tip them off. At its end it tries whatever they came.
 STEEP, FALLS = math.radians(115), math.radians(95)  # How far the riders' seat is tipped at most, from level; and where they fall at the latest. Hollow pieces that sit on studs stay on a slope of 57 degrees.
 SPEED, LEAST_S = 1.2, .5  # Radians a second of the fastest joint on average, and the seconds that a way takes at least.
