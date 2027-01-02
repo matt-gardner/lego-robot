@@ -1,4 +1,5 @@
 """The RL trainer's parts that need no model: the starting point, what a try is worth, the settings, and what is kept of the tries."""
+from hashlib import sha256
 import json
 from types import SimpleNamespace
 
@@ -136,22 +137,26 @@ def test_a_start_without_an_answer_gives_way_once_the_server_is_silent(monkeypat
     assert names[7] not in starts.planned and len(starts.planned) == 20  # Another one takes its place at the end.
 
 
-def test_what_an_earlier_process_never_saw_answered_is_asked_for_again(tmp_path):
+def test_only_refusals_are_believed_from_an_earlier_process(tmp_path, monkeypatch):
+    from so101.exchange import send
     from so101.grpo import Trainer
 
     memory, server = tmp_path / 'memory/s', tmp_path / 's'
     memory.mkdir(parents=True)
     server.mkdir()
     (memory / 'server.json').write_text(json.dumps(dict(server=str(server), info=dict(mode='training', slots=2))))
-    (memory / 'starts.json').write_text(json.dumps({'r0': 'asked', 'r1': 'ready'}))
+    (memory / 'starts.json').write_text(json.dumps({'r0': 'asked', 'r1_2-5s': 'ready', 'r1': 'refused: no', 'test-9': 'ready'}))
+    pile = next(f'pile_{i}' for i in range(99) if int(sha256(f'pile_{i}'.encode()).hexdigest(), 16) % 5)
+    (tmp_path / 'list.json').write_text(json.dumps([dict(row(i), use='training', trajectory=f'{pile}/t') for i in range(3)]))
     (tmp_path / 'barred.json').write_text('{"barred": []}')
+    send(server, 'start-r0', dict(start='r0', ready=True))  # Answered after the earlier process had ended, and forgotten by the server a moment later.
+    monkeypatch.setattr(Trainer, 'settle_s', 0.)
     trainer = object.__new__(Trainer)
-    trainer.s, trainer.saved_tasks = Settings(**dict(NEEDED, server=str(server), server_memory=str(tmp_path / 'memory'), barred_piles=str(tmp_path / 'barred.json')), start_rule=StartRule(on=False)), None
+    trainer.s, trainer.saved_tasks, trainer.update = Settings(**dict(NEEDED, server=str(server), server_memory=str(tmp_path / 'memory'), starts_file=str(tmp_path / 'list.json'), barred_piles=str(tmp_path / 'barred.json')), start_rule=StartRule(on=False)), None, 1
     trainer._reach_the_server()
-    for i in range(2):
-        trainer.starts.add(row(i))
-    trainer.starts.plan(np.random.default_rng(0))
-    assert trainer.asked == {'r0': 'asked', 'r1': 'ready'} and len(list(server.glob('change-*'))) == 2  # Only r0: forgotten, then asked for.
+    assert trainer.asked == {'r1': 'refused: no', 'test-9': 'ready'} and len(list(server.glob('change-*'))) == 2  # A fixed test's start is not of this list and stays.
+    send(server, 'start-r1_2-5s', dict(start='r1_2-5s', ready=True))  # Too late: it was dropped.
+    assert trainer._ready() == [] and 'r1_2-5s' not in trainer.asked and trainer.asked['r0'] == 'asked'
 
 
 def test_the_dashboard_is_told_what_is_being_played(tmp_path):

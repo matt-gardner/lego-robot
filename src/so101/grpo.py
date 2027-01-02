@@ -155,6 +155,8 @@ def gpu_seconds():
 
 
 class Trainer:
+    settle_s = 5.
+
     def __init__(self, settings, out, stop=()):
         """``stop``: files whose presence ends the run after the update, besides OUT/STOP."""
         import torch
@@ -234,11 +236,17 @@ class Trainer:
             raise ValueError('never learn from tries of an evaluation server')
         self.client.empty()
         self.asked_file, self.known = place / 'starts.json', {}
-        # What an earlier process asked for and never saw answered is asked for again, or one such start would hold up all behind it. The server may have it prepared already and refuses to do so twice, so it forgets it first.
+        # Of this run's own list only refusals are believed from an earlier process; the rest is prepared anew, which takes seconds. Else one start that was never answered holds up all behind it,
+        # and one that was dropped here while its "ready" was under way counts as ready later although the server has it no more (that ended update 31 of grpo-2). The server refuses to prepare a start twice, so it forgets it first.
         before = json.loads(self.asked_file.read_text()) if self.asked_file.exists() else {}
-        self.asked = {name: said for name, said in before.items() if said != 'asked' and 'FileExistsError' not in said}
-        for name in before.keys() - self.asked.keys():
+        own = {row['name'] for row in json.loads(Path(s.starts_file).read_text())}
+        again = {name for name, said in before.items() if said == 'asked' or 'FileExistsError' in said or said == 'ready' and re.sub(r'_[\d-]+s$', '', name) in own}
+        self.asked = {name: said for name, said in before.items() if name not in again}
+        for name in again:
             self.client.drop(name)
+        if again:
+            time.sleep(self.settle_s)  # Until the server has forgotten them.
+        self.client.prepared()  # Answers about what is forgotten now. A refusal among them would only be repeated.
         self.barred = set(json.loads(Path(s.barred_piles).read_text())['barred'])
         self.load = lambda row: load_trajectory(Path(s.recordings) / 'trajectories' / row['trajectory'])
 
@@ -303,7 +311,8 @@ class Trainer:
                     raise ValueError(f"{row['name']} is not for training")
                 self.starts.add(row)
         for answer in self.client.prepared():
-            self.asked[answer['start']] = 'ready' if answer.get('ready') else 'refused: ' + answer['refused']
+            if answer['start'] in self.asked:  # Not what was dropped meanwhile.
+                self.asked[answer['start']] = 'ready' if answer.get('ready') else 'refused: ' + answer['refused']
         self.asked_file.write_text(json.dumps(self.asked))  # At once: an answer can be read only once.
         ready = self.starts.ready(self.asked)
         self.starts.plan(np.random.default_rng([self.s.seed, self.update, len(self.starts.refused), 7]))
