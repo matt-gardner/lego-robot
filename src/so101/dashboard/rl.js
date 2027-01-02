@@ -1,4 +1,4 @@
-/* global document, fetch, setTimeout, innerWidth, innerHeight, module */
+/* global document, fetch, localStorage, setTimeout, innerWidth, innerHeight, module */
 "use strict";
 // The reinforcement learning page. Everything comes from /api/rl-training; see so101.rl_training_dashboard.
 
@@ -183,7 +183,7 @@ function round(data) {
   const rows = [];
   for (let group = 0; group < data.groups; group++) {
     const mine = attempts.filter(row => row.group === group), one = mine[0];
-    const task = one?.command ? `${one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
+    const task = one?.command ? `${CATEGORIES.find(([key]) => key === one.category)?.[1] || one.command}${known(one.pieces) ? `, ${one.pieces} pieces` : ""}` : "";
     const name = !one ? "not started" : [task, beginning(one, data.style === "cycles"), known(one.assistance) ? `${percent(one.assistance)} assistance` : ""].filter(Boolean).join(", ");
     const cells = Array.from({length: data.each}, (_, each) => el("i", {class: mine.find(row => row.each === each)?.stage || ""}));
     rows.push(el("div", {class: "rl-row"}, el("span", {}, name), el("div", {class: "rl-cells"}, ...cells)));
@@ -326,11 +326,14 @@ function show(data) {
   health(data);
 }
 
+let newest = null;  // What is shown now. Charts take their width from the page, so a section that opens is drawn again.
+
 async function refresh() {
   try {
     const response = await fetch(`${document.documentElement.dataset.basePath || ""}/api/rl-training`, {cache: "no-store"});
     if (!response.ok) throw new Error(response.status);
-    show(await response.json());
+    newest = await response.json();
+    show(newest);
   } catch (error) {
     byId("rl-detail").textContent = `Could not refresh (${error.message}). What is shown may be old.`;
   } finally {
@@ -338,5 +341,28 @@ async function refresh() {
   }
 }
 
+// Every section with a heading can be closed by a click on it. The browser remembers which ones are.
+function foldable() {
+  const key = "lego-closed-sections";
+  let closed = [];
+  try { closed = JSON.parse(localStorage.getItem(key)) || []; } catch { /* Without storage they are only open again after a reload. */ }
+  for (const heading of document.querySelectorAll("main.rl section > h2:first-child")) {
+    const section = heading.parentElement, name = `${section.parentElement.id}: ${heading.id || heading.textContent}`;
+    const set = shut => { section.classList.toggle("closed", shut); heading.setAttribute("aria-expanded", String(!shut)); };
+    const turn = () => {
+      const shut = !section.classList.contains("closed");
+      set(shut);
+      closed = shut ? [...closed, name] : closed.filter(other => other !== name);
+      try { localStorage.setItem(key, JSON.stringify(closed)); } catch { /* As above. */ }
+      if (!shut && newest) show(newest);
+    };
+    heading.setAttribute("role", "button");
+    heading.tabIndex = 0;
+    heading.addEventListener("click", turn);
+    heading.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); turn(); } });
+    set(closed.includes(name));
+  }
+}
+
 if (typeof module !== "undefined") module.exports = {beginning, duration, moveWords, roundTime, sentence, show, startName, tick, total};
-else refresh();
+else { foldable(); refresh(); }

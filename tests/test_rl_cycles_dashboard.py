@@ -83,6 +83,12 @@ def test_the_assistance_of_each_kind_of_task(run):
     assert grasp['start'] is None and grasp['assistance'] == 0 and grasp['moved'] is None and [grasp['won'], grasp['tries']] == [50, 54]
     step, = page['steps']
     assert step['assistance'] == {'place piece far': pytest.approx(.025)} and step['categories'] == {'place piece far': [1, 2]}
+    # The round being played: the trainer's own list tells what new tasks are.
+    add(run.parents[1] / 'data/collection-logs/episode-tests/rl-7-train/episodes-0.jsonl', played(f'u2-4-0-{began + 400}', 'succeeded', 'new'))
+    for update, known in ((1, None), (2, 'place goal far')):
+        (run / 'now.json').write_text(json.dumps(dict(update=update, starts={'4': dict(name='new', kind='place goal far', command='place', pieces=61, level=3.5)})))
+        attempt, = rl_page(run.parent)['now']['attempts']
+        assert attempt.get('category') == known and attempt.get('pieces') == (61 if known else None)
 
 
 def test_a_grpo_run_on_any_play_server_is_found(tmp_path):

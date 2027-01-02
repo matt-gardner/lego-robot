@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import time
 
-from so101.rl_training_dashboard import LOGS, REST_S, STAGES, EpisodeLogs, _assistance, _finite, _latest, _lines, _newest, rl_training
+from so101.rl_training_dashboard import LOGS, REST_S, STAGES, EpisodeLogs, _assistance, _finite, _latest, _lines, _newest, _read, rl_training
 
 SILENT_S = 900  # Learning and planner lessons write nothing for several minutes.
 SIZES = (('under 40', 0, 40), ('40 to 79', 40, 80), ('80 and more', 80, 10 ** 9))
@@ -197,12 +197,14 @@ def cycles(root, newest, logs=LOGS):
     total = sum(map(len, (rows for update, rows in by_round.items() if update == done))) or 8 * groups
     each = max(1, round(total / groups))
     live = _latest([row for folder in _servers(root, began) for row in logs.attempts(folder) if row['kind'] == 'practice' and row['began'] >= began and row['update'] == done + 1])
-    tasks = {row['start']: dict(command=row['command'], pieces=row['pieces']) for row in FINISHED.of(run / 'attempts/attempts.jsonl')}
+    tasks = {row['start']: dict(command=row['command'], pieces=row['pieces'], category=row['category']) for row in FINISHED.of(run / 'attempts/attempts.jsonl')}
+    playing = _read(run / 'now.json', {})  # The trainer's list of this round's starts, by number.
+    told = {int(number): dict(command=start.get('command'), pieces=start.get('pieces'), category=start.get('kind')) for number, start in playing.get('starts', {}).items()} if playing.get('update') == done + 1 else {}
     state = 'no sign of life' if not active else 'preparing' if not live else 'practising' if len(live) < groups * each else 'learning'
     return _finite(dict(
         run=run.name, style='cycles', state=state, active=active, heartbeat=stamp, started=began + 60, ended=None, command=None, rounds=0, groups=groups, each=each, test_every=25 if run.name.startswith('grpo-') else 10, most_change=.5, most_error=0,
         first_before_s=0, levels=_levels(rows, finished), steps=steps, tests=[tests[update] for update in sorted(tests)], testing=None,
-        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside', 'held', 'assistance')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **tasks.get(row['start'], {})) for row in live]) if active else None))
+        now=dict(round=done + 1, attempts=[dict({key: row[key] for key in ('group', 'each', 'success', 'stage', 'before_s', 'beside', 'held', 'assistance')}, **({'before_s': None} if str(row['start']).endswith('_rest') else {}), **(told.get(row['group']) or tasks.get(row['start'], {}))) for row in live]) if active else None))
 
 
 def newest_rl(root, now):
