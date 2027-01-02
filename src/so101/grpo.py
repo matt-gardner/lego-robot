@@ -215,6 +215,7 @@ class Trainer:
         self.mean = {key: state['mean'][key].to(p) if state else p.detach().clone() for key, p in self.learns.items()}
         self.update, self.waited = state['update'] if state else 0, 0.
         self.saved_tasks = state and state['tasks']  # The play server is reached only in ``run``: that empties its slots.
+        self.goes_back_to = state and state.get('goes_back_to')  # Set by hand where a run went on from earlier weights; every line of the log says it from then on.
         self.ask_panel = None
 
     def _write_settings(self, update):
@@ -473,7 +474,7 @@ class Trainer:
 
         part, torch = self.out / 'state.part', self.torch
         torch.save(dict(update=self.update, learned={key: p.detach().cpu().clone() for key, p in self.learns.items()}, mean={key: value.cpu() for key, value in self.mean.items()}, learner=self.learner.state(), masks=dict(model=self.mask_head),
-                        tasks=self.starts.state(), start=self.s.weights), part)
+                        tasks=self.starts.state(), start=self.s.weights, goes_back_to=self.goes_back_to), part)
         if self.state_file.exists():  # The one before stays, in case the newest can't be read.
             (self.out / 'state-previous.pt').unlink(missing_ok=True)
             os.link(self.state_file, self.out / 'state-previous.pt')
@@ -520,6 +521,8 @@ class Trainer:
                     part.replace(self.played_file)
                 row = played['row']
                 row.update(self.learn(played))
+                if self.goes_back_to:
+                    row['goes_back_to'] = self.goes_back_to
                 if self.update % self.s.panel_every == 0:
                     found, fine = self.look()
                     row.update(found)
