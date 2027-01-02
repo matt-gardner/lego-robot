@@ -331,7 +331,7 @@ class Trainer:
         from so101.rollout_policy import Episode, Renders, command_wobble, play_steps
 
         s, began, before = self.s, time.time(), gpu_seconds()
-        row = dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), starts=s.starts, tries_a_start=s.tries, decisions_a_try=s.decisions_a_try or 'all', mix=s.mix, noise=s.noise)
+        row = dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), starts=s.starts, tries_a_start=s.tries, mix=s.mix, noise=s.noise)
         renders = Renders(s.render_workers, self.config, self.normalization, kept=6, errors=Errors(), open_table=s.open_table)
         try:
             while len(ready := self._ready()) < s.starts:
@@ -429,6 +429,7 @@ class Trainer:
                 d.pop('latents', None)
         self._footprint()
         found.pop('sft_weight', None)
+        found['decisions_a_try'] = s.decisions_a_try or 'all'  # Here, not in ``play``: the tries may have been played under other settings.
         return dict({k: round(v, 9 if 'rate' in k else 6) if isinstance(v, float) else v for k, v in found.items()}, learn_s=round(time.time() - began, 1), gpu_busy_in_learning=self._gpu_share(began, before), graphics_held_gb=self._free())
 
     def look(self):

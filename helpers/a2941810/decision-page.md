@@ -28,7 +28,7 @@ The last row is the useful one. Noise in the decisions we skip still changes the
 | Option | Signal | Minutes per update | Comment |
 |---|---|---|---|
 | A. As now | 1 | 19.5 | |
-| **B. Learn from all decisions of a try** | **about 4 to 5** | **about 41** | One setting. Same tasks, same playing, same memory |
+| **B. Learn from all decisions of a try** | **about 4 to 5** | **about 36** | One setting. Same tasks, same playing, same memory |
 | C. Same gain by playing more: about 90 tasks per update | about 4 to 5 | about 90 | Far tasks never played before run out within a day |
 | D. Simpler noise: fewer independent random numbers per plan | unknown, could be large | about 19.5 | Needs new code and a trial of a few hours (rough guess) |
 | E. Credit only the decisions where successful and failed tries part | unknown | about 19.5 | We would first have to find those moments reliably |
@@ -40,7 +40,7 @@ The last row is the useful one. Noise in the decisions we skip still changes the
 1. Take **B**. The run continues from where it is.
 2. I am checking its main claim right now on saved tries of update 31, beside the run: learning from all decisions should point the right way at about 0.13 instead of 0.055. Result at about 08:45Z (estimate). If you want to be sure first, wait for it; if it fails, I withdraw B.
 3. Prepare **D** as the next step, without touching the run.
-4. Judge by the fixed test after update 50, played twice. It can show changes of roughly 7 or more of 156. With B from update 40 on, that test comes in about 7.5 hours; without B in about 3.5.
+4. Judge by the fixed test after update 50, played twice. It can show changes of roughly 7 or more of 156. With B from update 41 on, that test comes in about 6 hours; without B in about 3.5.
 
 **What could be wrong:** B helps most if success depends on many decisions of a try. If one or two moments decide, its gain is less certain. And B makes the direction better, but it cannot create a signal where the noise hardly influences success.
 
