@@ -551,26 +551,6 @@ def test_no_completed_steps_has_no_step_clock(tmp_path):
     assert run["last_step_time_estimated"] is False
 
 
-def test_process_activity_matches_trainer_outputs_not_command_mentions(tmp_path, monkeypatch):
-    trajectory = tmp_path / "trajectory"
-    chunk = tmp_path / "chunk run"
-    packaged = tmp_path / "packaged"
-    commands = "\n".join([
-        f"/usr/bin/python3 -u train_trajectory_rl.py --output {trajectory}",
-        f"/usr/bin/python3 train_entity_rl.py --output='{chunk}'",
-        f"/usr/bin/python3 -c train_trajectory_rl.py --output {tmp_path / 'not-a-trainer'}",
-        f"bash train_trajectory_rl.py --output {tmp_path / 'shell'}",
-        f"/usr/bin/python3 -u -m so101.train_trajectory_rl --output {packaged}",
-        f"/usr/bin/python3 -c so101.train_trajectory_rl --output {tmp_path / 'module-mention'}",
-        f"/usr/bin/python3 -m unrelated so101.train_trajectory_rl --output {tmp_path / 'unrelated'}",
-    ])
-    monkeypatch.setattr(
-        rl_dashboard.subprocess, "run",
-        lambda *args, **kwargs: SimpleNamespace(stdout=commands),
-    )
-    assert active_run_outputs() == {trajectory, chunk, packaged}
-
-
 def test_sft_process_activity_matches_exact_python_execution_target(tmp_path, monkeypatch):
     module = tmp_path / "module run"
     script = tmp_path / "script"

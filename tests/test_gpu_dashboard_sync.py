@@ -74,7 +74,7 @@ def test_trajectory_mirror_rejects_path_escape(tmp_path):
 @pytest.mark.parametrize("existing", ["absent", "absent-lowercase", "unreachable", "running", "stopped", "different"])
 def test_prepared_launch_is_idempotent_and_preserves_existing_trainers(tmp_path, monkeypatch, existing):
     command = ["docker", "run", "--detach", "--name", "trainer", "image",
-               "python", "-m", "so101.train_trajectory_rl"]
+               "python", "-m", "so101.train_entity_sim"]
     path = tmp_path / "command.json"
     path.write_text(json.dumps(command))
     monkeypatch.setattr(module.sys, "argv", ["launch", str(path), "trainer"])

@@ -73,6 +73,3 @@ src/so101/solid_pile_benchmark.py
 src/so101/task_image_roles.py
 src/so101/teacher_wrist_candidate.py
 src/so101/teacher_wrist_candidate_v3.py
-src/so101/train_entity_rl.py
-src/so101/train_progress_rl.py
-src/so101/train_trajectory_rl.py

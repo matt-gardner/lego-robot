@@ -3,7 +3,6 @@ import json
 import numpy as np
 import pytest
 
-from so101.experiments.experiment_jerk import action_jerk_gradient, pathwise_backward
 from so101.jerk_reference import ReferenceJerkMargins, calibrate_margins, reference_window, problem_margin
 
 
@@ -63,23 +62,6 @@ def test_each_problem_uses_its_own_reference_and_disables_only_missing_reference
     assert report["problems"][sources[2]]["disabled_reason"] == "not_successful"
     assert report["problems"][sources[3]]["disabled_reason"] == "missing_or_mismatched_fps"
     assert problem_margin(report, "unknown") is None
-    assert pathwise_backward(None, None, None, None, 1, 6, None) is None
-
-
-def test_margin_zeroes_pressure_below_budget_and_preserves_a_measured_zero_budget():
-    actions = np.random.default_rng(42).normal(size=(32, 6)).astype(np.float32)
-    gradient, cost = action_jerk_gradient(actions, 6)
-    jerk = np.sqrt(cost) * 6
-    below, below_cost = action_jerk_gradient(actions, 6, jerk * 2)
-    assert below_cost == 0 and not below.any()
-    above, above_cost = action_jerk_gradient(actions, 6, jerk / 2)
-    assert above_cost == pytest.approx(cost / 4, rel=1e-5)
-    np.testing.assert_allclose(above.numpy(), gradient.numpy() / 2, atol=1e-6)
-    report = {"problems": {"source": {"margin": 0, "reference_count": 1}}}
-    zero_budget_gradient, zero_budget_cost = action_jerk_gradient(actions, 6, problem_margin(report, "source"))
-    assert zero_budget_cost > 0 and zero_budget_gradient.any()
-    quiet, quiet_cost = action_jerk_gradient(np.zeros((32, 6)), 6, .1)
-    assert quiet_cost == 0 and np.isfinite(quiet.numpy()).all() and not quiet.any()
 
 
 def test_production_margins_match_variable_suffix_without_artificial_hold(tmp_path):

@@ -111,7 +111,7 @@ def test_initialize_only_saves_fresh_state_without_evaluation_or_updates(monkeyp
         def __len__(self):
             return 0
     monkeypatch.setattr(trainer, "EntityTrajectoryDataset", Dataset)
-    monkeypatch.setattr(trainer, "BeamSimulation",
+    monkeypatch.setattr(trainer, "supervised_validation_probe",
                         lambda *args, **kwargs: pytest.fail("Initialization evaluated"))
     monkeypatch.setattr(sys, "argv", [
         "train", "--collection", str(collection), "--output", str(output),
@@ -301,22 +301,18 @@ def test_frozen_sources_are_excluded_before_normalization_and_pairing(tmp_path):
             for group in dataset.pair_groups] == [[paths[2], paths[3]]]
 
 
-def test_evaluation_restores_training_mode_and_all_training_rng(monkeypatch):
+def test_evaluation_restores_training_mode_and_all_training_rng():
     policy = torch.nn.Linear(1, 1).train()
-    controller = SimpleNamespace(policy=policy, device="cpu")
     random.seed(8)
     np.random.seed(9)
     torch.manual_seed(10)
     python_rng, numpy_rng = random.getstate(), np.random.get_state()
     torch_rng = torch.random.get_rng_state().clone()
-    def evaluate(*args):
+    with trainer.isolated_evaluation(policy, "cpu"):
         assert not policy.training
         random.random()
         np.random.random()
         torch.rand(1)
-        return {"success_rate": .5}
-    monkeypatch.setattr(trainer, "validation_metrics", evaluate)
-    assert trainer.evaluate_without_training_rng(controller, None, [], {}, 961000) == {"success_rate": .5}
     assert policy.training and random.getstate() == python_rng
     np.testing.assert_array_equal(np.random.get_state()[1], numpy_rng[1])
     torch.testing.assert_close(torch.random.get_rng_state(), torch_rng, rtol=0, atol=0)

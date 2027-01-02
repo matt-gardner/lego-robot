@@ -6,7 +6,6 @@ import cv2
 import numpy as np
 import pytest
 
-from so101 import cloud_training as cloud
 from so101.collection_sources import collection_sources, relativize_collection, split_sources
 from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.episode_storage import EpisodeStorage, consolidate
@@ -68,22 +67,6 @@ def test_relativized_collection_loads_identically_through_every_reader_from_two_
             opened.verify_sources(collection)
         loaded.append(plain.samples)
     assert loaded[0] == loaded[1]
-
-
-def test_cloud_staging_uses_resolved_workspace_relative_sources(tmp_path, monkeypatch):
-    collection = relative_collection(tmp_path)
-    monkeypatch.setattr(cloud, "ROOT", tmp_path)
-    (tmp_path / "src").mkdir()
-    (tmp_path / "outputs/base").mkdir(parents=True)
-    files = cloud.stage_files(
-        {"checkpoint": "outputs/base", "collection": "data/collection"},
-        json.loads((collection / "split.json").read_text()),
-    )
-    assert Path("data/collection/episode_1/frames.jsonl") in files
-    assert not any(path.is_absolute() for path in files)
-    with pytest.raises(ValueError, match="workspace-relative"):
-        cloud.stage_files({"checkpoint": "outputs/base", "collection": str(collection)},
-                          {"training": {}, "validation": []})
 
 
 def test_relative_sources_cannot_escape_the_collection(tmp_path):

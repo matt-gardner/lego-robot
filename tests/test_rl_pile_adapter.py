@@ -7,7 +7,6 @@ import xml.etree.ElementTree as ET
 import mujoco
 import numpy as np
 import pytest
-import torch
 
 from so101.lego_scene import capture_scene_state
 from so101.collect_pile_references import reference_candidates
@@ -18,9 +17,6 @@ from so101.rl_pile_adapter import (
 )
 from so101.robot_sim import BeamSimulation, MODEL_ROOT, scene_xml
 from so101.simulation_corpus import CorpusEpisode, TASKS
-from so101.train_trajectory_rl import replay_gold_prefix, rollout
-from so101.train_trajectory_rl import load_initial_native_curriculum, refresh_difficulty_pools
-from so101.rl_difficulty import DifficultyController
 
 
 def test_reference_selection_balances_families_within_exact_piece_bucket():
@@ -33,41 +29,6 @@ def test_reference_selection_balances_families_within_exact_piece_bucket():
             episode("a1", "a", 20), episode("b0", "b", 20), episode("b1", "b", 20)]
     assert [row.source for row in reference_candidates(rows, 3, 20)] == ["a0", "b0", "a1"]
     assert reference_candidates(rows, 4, 3) == []
-
-
-def test_initial_native_intake_pins_inputs_and_excludes_reference_free_tasks(tmp_path, monkeypatch):
-    pool, references = tmp_path / "pool.json", tmp_path / "references.json"
-    pool.write_text("pool")
-    references.write_text("references")
-    qualified = CorpusEpisode(tmp_path / "qualified", {"task": "view"})
-    unqualified = CorpusEpisode(tmp_path / "unqualified", {"task": "view"})
-    admitted = []
-    bindings = []
-
-    def load(path, excluded):
-        admitted.append((path, excluded))
-        return {"view": [qualified, unqualified]}
-
-    def attach(episodes, path, *, pool_sha256):
-        bindings.append((path, pool_sha256))
-        episodes["view"][0].metadata["native_reference"] = {"qualified": True}
-
-    monkeypatch.setattr("so101.train_trajectory_rl.load_native_pool", load)
-    monkeypatch.setattr("so101.train_trajectory_rl.attach_native_references", attach)
-    validation = [SimpleNamespace(metadata={"scene_family_id": "held-out"})]
-    training, contract = load_initial_native_curriculum([pool], [references], validation, ["view"])
-    assert training["view"] == [qualified]
-    assert admitted == [(pool, {"held-out"})]
-    assert bindings == [(references, hashlib.sha256(pool.read_bytes()).hexdigest())]
-    assert contract["training_tasks"] == ["view"]
-    assert contract["pools"][0]["references_sha256"] == hashlib.sha256(references.read_bytes()).hexdigest()
-    references.write_text("changed")
-    _, changed = load_initial_native_curriculum([pool], [references], validation, ["view"])
-    assert contract != changed
-    with pytest.raises(ValueError, match="one exact reference"):
-        load_initial_native_curriculum([pool], [], validation, ["view"])
-    with pytest.raises(ValueError, match="duplicates"):
-        load_initial_native_curriculum([pool, pool], [references, references], validation, ["view"])
 
 
 def test_native_reference_overlay_binds_actions_scene_and_replay_evidence(tmp_path):
@@ -99,27 +60,6 @@ def test_native_reference_overlay_binds_actions_scene_and_replay_evidence(tmp_pa
     manifest.write_text(json.dumps(value))
     with pytest.raises(ValueError, match="bound exact-reset"):
         attach_native_references({"place": [episode]}, manifest, pool_sha256="pool")
-
-
-def test_native_prefix_updates_native_lift_history_without_granting_success(tmp_path):
-    frames = tmp_path / "actions.json"
-    frames.write_text(json.dumps([{"action": [0.] * 6}] * 4))
-    episode = CorpusEpisode(tmp_path, {
-        "native_entry": {}, "native_reference": {
-            "frames": str(frames), "frames_sha256": hashlib.sha256(frames.read_bytes()).hexdigest(),
-        },
-    })
-    heights = iter([0., .04, .01])
-    grades = []
-    sim = SimpleNamespace(
-        position=lambda target: [0., 0., next(heights)],
-        bounded_policy_action=lambda action: (action, None),
-        step=lambda goal, phase: None,
-        native_success=lambda executed, stable: grades.append((executed, stable)),
-    )
-    count, maximum_lift = replay_gold_prefix(sim, episode, "target", .5)
-    assert count == 2 and maximum_lift == .04
-    assert grades == [(0, 0), (0, 0)]
 
 
 @pytest.fixture
@@ -214,7 +154,7 @@ def test_native_pool_retains_direct_distance_parent_and_start_metadata(native_po
     assert "native_reference" not in episode.metadata
 
 
-def test_native_adapter_exact_reset_com_action_grading_and_no_legacy_object_lookup(native_pool, monkeypatch):
+def test_native_adapter_exact_reset_and_no_legacy_object_lookup(native_pool):
     manifest, original = native_pool
     pool = load_native_pool(manifest, set())
     episode = pool["view"][0]
@@ -224,25 +164,6 @@ def test_native_adapter_exact_reset_com_action_grading_and_no_legacy_object_look
         np.testing.assert_array_equal(sim.model.actuator_forcerange, original.model.actuator_forcerange)
         np.testing.assert_array_equal(sim.position("instance_0"), sim.native.position("instance_0"))
         assert not np.array_equal(sim.position("instance_0"), sim.data.body("instance_0").xpos)
-        # Label fixture deliberately does not claim GL occlusion qualification.
-        monkeypatch.setattr(sim.native, "instance_box", lambda target: {
-            "visible": True, "visible_pixels": 100, "box_xyxy": [.4, .4, .6, .6],
-        })
-        controller = SimpleNamespace(
-            reset=lambda *args, **kwargs: None, command_inputs=lambda *args: (),
-            observe=lambda *args: None, device="cpu",
-            action_mean=sim.state(), action_std=np.ones(6),
-            config=SimpleNamespace(history_steps=4),
-            policy=SimpleNamespace(
-                eval=lambda: None, config=SimpleNamespace(chunk_size=4),
-                model=SimpleNamespace(sample_actions_entity=lambda: (torch.zeros(1, 4, 6), None)),
-            ),
-        )
-        original._native_simulation = sim
-        trajectory = rollout(original, controller, episode, 123, 10, 4,
-                             {"optimal_steps": 5., "jerk_p10": 1.}, True)
-        assert trajectory.success and trajectory.steps == 2
-        assert not trajectory.wrong_object
         sim.reset_native(episode)
         np.testing.assert_array_equal(sim.data.qpos, original.data.qpos)
         with pytest.raises(ValueError, match="held-out"):
@@ -287,34 +208,6 @@ def test_native_gpu_pathtrace_uses_native_visual_topology_without_changing_physi
         ).hexdigest()
     finally:
         sim.close()
-
-
-def test_continuous_snapshot_is_admitted_by_physical_tier_and_recoverable_without_mutable_pointer(native_pool, tmp_path):
-    manifest, _ = native_pool
-    content = json.loads(manifest.read_text())
-    content["scenes"][0]["tags"] = {"piece_count": 3}
-    manifest.write_text(json.dumps(content))
-    controller = DifficultyController()
-    requests = SimpleNamespace(results=lambda: [])
-    output = tmp_path / "run"
-    output.mkdir()
-    pools, sources, log = {}, {}, {}
-    refresh_difficulty_pools(controller, requests, pools, set(), sources, log, manifest, output)
-    assert len(pools) == 8
-    assert len(sources) == 4
-    assert ("view", 1) in pools and ("obstacle_view", 1) in pools
-    frozen = dict(controller.state["pool_manifests"])
-    content["scenes"][0]["scene_id"] = "unadmitted-new-version"
-    manifest.write_text(json.dumps(content))
-    # Once admitted, a tier is not silently replaced by the producer's mutable pointer.
-    refresh_difficulty_pools(controller, requests, pools, set(), sources, log, manifest, output)
-    assert controller.state["pool_manifests"] == frozen
-    resumed_sources = {}
-    refresh_difficulty_pools(
-        DifficultyController(json.loads(json.dumps(controller.state))),
-        requests, {}, set(), resumed_sources, {},
-    )
-    assert set(resumed_sources) == set(sources)
 
 
 def test_visual_xml_remaps_only_a_missing_absolute_meshdir_to_model_root_assets(tmp_path):

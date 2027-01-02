@@ -266,9 +266,9 @@ Application code is an installable package under `src/so101/`; tests are in
 | `robot_sim.py`, `collect_*_sim.py`, `build_command_benchmark.py`, `relabel_oriented_boxes.py` | Simulator, expert-data collection, benchmarks, and label conversion |
 | `train_*`, `evaluate_command_sim.py`, `evaluate_entity_sim.py`, `jerk_reference.py` | Supervised/RL training, evaluation, and reference-margin calibration |
 | `src/so101/control_model/` | Shared command schemas, datasets, SmolVLA architecture, and gradient utilities |
-| `src/so101/analysis/`, `src/so101/experiments/` | Offline metric audits/plots and isolated jerk/checkpoint trials; not automatic production training |
+| `src/so101/analysis/` | Offline metric audits and plots |
 | `rl_dashboard.py`, `training_data_browser.py`, `simulation_playback.py`, `rollout_evidence.py`, `visualize_data.py`; `src/so101/dashboard/` | Monitoring, dataset browsing, movie rendering, evidence capture, and packaged web assets |
-| `cloud_training.py`, `cloud_worker.py`, `cloud_checkpoint.py`, `cloud_requirements.py`; `cloud/` | Cloud controller, worker, durable backups, dependency conversion, and Azure configuration/templates |
+| `cloud_checkpoint.py`, `cloud_requirements.py` | Durable backups and dependency conversion for cloud machines |
 | `scripts/` | Shell entry points for teleoperation and cloud machine/disk setup |
 | `tests/` | Automated regression tests, separate from application code |
 | `docs/`, `docs/archive/` | Project/control-model plans, Azure/AWS setup checklists and operations guides, and historical proposal |
@@ -302,21 +302,12 @@ Linux uses CPU PyTorch intentionally: motor control and recording do not
 require CUDA. macOS uses the standard PyTorch wheel, with MPS when available.
 GPU policy training needs a separate CUDA-appropriate setup.
 
-For Azure Spot training with local control/dashboard, retained storage and
-checkpoint resumption, follow [CLOUD_TRAINING_SETUP.md](docs/CLOUD_TRAINING_SETUP.md).
-It is the short account/billing/quota checklist; detailed commands are in
-[CLOUD_TRAINING_OPERATIONS.md](docs/CLOUD_TRAINING_OPERATIONS.md).
-Paid actions require `--apply`; nothing is provisioned automatically. The fresh
-Ubuntu GPU bootstrap is `scripts/setup_cloud_gpu.sh`. Actual GPU/deployment and
-eviction qualification are still required. Architecture and limits are in
-[CLOUD_TRAINING_PLAN.md](docs/CLOUD_TRAINING_PLAN.md).
-
 For AWS Spot GPUs, start with [AWS_SPOT_SETUP.md](docs/AWS_SPOT_SETUP.md):
 the short manual checklist includes copy-paste Copilot prompts for preparation,
 approved deployment, qualification, training, and cleanup. Explanations,
 Oregon/eastern-region tradeoffs, and persistent-storage/network costs are in
-[AWS_SPOT_OPERATIONS.md](docs/AWS_SPOT_OPERATIONS.md). AWS orchestration still
-needs implementation and real qualification; the existing controller is Azure-only.
+[AWS_SPOT_OPERATIONS.md](docs/AWS_SPOT_OPERATIONS.md). The fresh Ubuntu GPU
+bootstrap is `scripts/setup_cloud_gpu.sh`.
 
 ## Live RL / SFT dashboard
 
@@ -665,6 +656,9 @@ need seed confirmation. The sweep does not automatically deploy a winner,
 restart RL, or provision cloud resources.
 
 ### Long assisted trajectory RL
+
+The November trainer described here, its probes and its publishing scripts are no longer in the
+repository; the section explains old runs that the dashboard still shows.
 
 For a cloud SFT full-state checkpoint and its frozen episode database,
 `python scripts/prepare_rl_transition.py --state <training_state.pt> --database
@@ -1164,6 +1158,8 @@ same validation cases and learned assistance levels. The new collection must
 retain the original episodes as well as the additions.
 
 ### Denoising-path policy gradients
+
+This too describes the November trainer, which is no longer in the repository.
 
 Add these flags to the trajectory trainer to use sampled-path likelihoods
 instead of the default signed flow-matching MSE:

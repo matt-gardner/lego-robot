@@ -105,7 +105,7 @@ export HF_HOME="$state/cache/huggingface"
 "$state/venv/bin/python" - <<'PY'
 import torch
 import mujoco
-import so101.train_trajectory_rl
+import so101.train_entity_sim
 
 if not torch.cuda.is_available() or torch.version.cuda is None:
     raise RuntimeError("CUDA PyTorch is not usable; refusing CPU fallback")

@@ -43,8 +43,8 @@ def active_run_outputs() -> set[Path]:
         capture_output=True, text=True, check=True, timeout=5,
     )
     outputs = set()
-    modules = {"so101.train_trajectory_rl", "so101.train_entity_rl", "so101.train_entity_sim"}
-    scripts = {"train_trajectory_rl.py", "train_entity_rl.py", "train_entity_sim.py"}
+    modules = {"so101.train_entity_sim"}
+    scripts = {"train_entity_sim.py"}
     trainers = modules | scripts
     for line in processes.stdout.splitlines():
         if not any(name in line for name in trainers):

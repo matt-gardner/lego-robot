@@ -33,11 +33,8 @@ from so101.control_model.simulation_dataset import EntityTrajectoryDataset
 from so101.cloud_checkpoint import atomic_json, validate_state
 from so101.collection_sources import collection_sources, split_sources
 from so101.episode_storage import require_training_admission
-from so101.evaluate_entity_sim import EntityPolicy
-from so101.robot_sim import BeamSimulation, MODEL_ROOT
 from so101.resume_rng import DeviceRNGPlan, plan_device_rng, restore_device_rng
 from so101.sft_view import SftView, current, is_sft_view, motion_statistics, same_normalization
-from so101.train_trajectory_rl import CorpusEpisode, validation_metrics
 
 
 def tokenize(tokenizer, texts: list[str], length: int, device: str) -> tuple[torch.Tensor, torch.Tensor]:
@@ -98,11 +95,6 @@ def isolated_evaluation(policy, device):
         elif device == "cuda":
             torch.cuda.set_rng_state(device_rng)
         policy.train(was_training)
-
-
-def evaluate_without_training_rng(controller, sim, episodes, bounds, seed):
-    with isolated_evaluation(controller.policy, controller.device):
-        return validation_metrics(sim, controller, episodes, bounds, seed, 300, 16, .1)
 
 
 def slice_supervised_inputs(inputs: tuple, start: int, end: int) -> tuple:
@@ -822,7 +814,6 @@ def train(
     })
     log["status"] = "training"
     atomic_json(output / "sft_training.json", log)
-    controller, sim, validation = None, None, []
     probe_dataset, probe_indices = None, []
     probe_seed = validation_seed + 100000
     if dense_provider is not None:
@@ -864,20 +855,16 @@ def train(
         log["status"] = "evaluating"
         atomic_json(output / "sft_training.json", log)
         started = time.monotonic()
-        metrics = evaluate_without_training_rng(
-            controller, sim, validation, split["expert_bounds"], validation_seed
-        )
-        if probe_dataset is not None:
-            gc.collect()
-            if device == "mps":
-                torch.mps.empty_cache()
-            elif device == "cuda":
-                torch.cuda.empty_cache()
-            metrics.update(supervised_validation_probe(
-                policy, probe_dataset, probe_indices, entity_config, device,
-                depth_mode, probe_seed,
-                (action_coefficient, box_coefficient, offscreen_center_coefficient),
-            ))
+        gc.collect()
+        if device == "mps":
+            torch.mps.empty_cache()
+        elif device == "cuda":
+            torch.cuda.empty_cache()
+        metrics = dict(supervised_validation_probe(
+            policy, probe_dataset, probe_indices, entity_config, device,
+            depth_mode, probe_seed,
+            (action_coefficient, box_coefficient, offscreen_center_coefficient),
+        ))
         metrics.update(step=step, samples_seen=step * batch_size,
                        evaluation_seconds=time.monotonic() - started)
         log["validation"].append(metrics)
@@ -889,14 +876,9 @@ def train(
                 policy, optimizer, step, rng, log,
             )
 
-    if split is not None and dense_provider is None:
-        controller = EntityPolicy(output, device, entity_config.depth_input, phase_prompts=phase_prompts,
-                                  loaded_policy=(policy, entity_config, dataset.normalization()))
-        sim = BeamSimulation(MODEL_ROOT, render=True)
-        validation = [CorpusEpisode(Path(source), json.loads(dataset.read_bytes(Path(source), "episode.json")))
-                      for source in excluded]
-        if (start_step == 1 and not log["validation"]) or validation_interval_changed:
-            evaluate_at(start_step - 1)
+    probing = probe_dataset is not None and dense_provider is None
+    if probing and ((start_step == 1 and not log["validation"]) or validation_interval_changed):
+        evaluate_at(start_step - 1)
     if start_step == 1:
         save_training_state(training_state, policy, optimizer, 0, rng, log)
     completed_step = start_step - 1
@@ -1043,7 +1025,7 @@ def train(
             }), flush=True)
         # Do not keep a completed training graph alive during the larger fixed probe.
         del losses, loss, input_entity_mask, obstacle_slots
-        if controller is not None and (step % validation_interval == 0 or step == steps):
+        if probing and (step % validation_interval == 0 or step == steps):
             evaluate_at(step)
         if (
             training_state is not None
@@ -1074,8 +1056,6 @@ def train(
     log["status"] = "stopped" if completed_step < steps else "completed"
     atomic_json(output / "sft_training.json", log)
     save_training_state(training_state, policy, optimizer, completed_step, rng, log)
-    if sim is not None:
-        sim.close()
     save_entity_checkpoint(
         output,
         policy,
