@@ -190,9 +190,11 @@ def _tests(rows):
             counts = row.get('counts') or {}
             found[row['update']] = dict(update=row['update'], counts=counts, regular_error=row.get('sft_error'), seconds={kind: count['success_s'] for kind, count in counts.items() if count.get('success_s') is not None}, tries=row.get('tries') or {})
     found = [found[update] for update in sorted(found)]
-    first = found[0]['tries'] if found else {}
+    def timed(row):
+        return {seed: seconds for seed, won, seconds in zip(row.get('seeds') or range(len(row['won'])), row['won'], row['seconds']) if won and seconds is not None}
+    first = {start: timed(row) for start, row in found[0]['tries'].items()} if found else {}
     for test in found:
-        both = [(before, now) for start, mine in test['tries'].items() if start in first for won, before, now in zip(zip(first[start]['won'], mine['won']), first[start]['seconds'], mine['seconds']) if all(won) and before is not None and now is not None]
+        both = [(first[start][seed], now) for start, row in test['tries'].items() if start in first for seed, now in timed(row).items() if seed in first[start]]
         test['paired'] = dict(tries=len(both), before=sum(before for before, _ in both) / len(both), now=sum(now for _, now in both) / len(both)) if both and test is not found[0] else None
     return [{key: value for key, value in test.items() if key != 'tries'} for test in found]
 

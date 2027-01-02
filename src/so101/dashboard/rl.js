@@ -198,13 +198,13 @@ function round(data) {
 
 function validation(data) {
   const tests = data.tests, kinds = [...new Set(tests.flatMap(test => Object.keys(test.counts)))];
-  const all = tests.length ? total(tests[0].counts)[1] : 0;
-  byId("rl-test-note").textContent = `The real score: the same ${data.style === "cycles" ? "tasks, which it never practises" : "grasps on piles it never trains on"}, without random variation, ${data.test_every ? `every ${data.test_every} rounds` : "now and then"}.${all ? ` Each test has ${all} attempts, so a change in the total of less than about ${Math.round(all * .13)} can be luck.` : ""}`;
+  const all = tests.length ? total(tests.at(-1).counts)[1] : 0, together = kinds.some(apart) ? "grasps and places" : "all together";
+  byId("rl-test-note").textContent = `The real score: the same ${data.style === "cycles" ? "tasks, which it never practises" : "grasps on piles it never trains on"}, without random variation, ${data.test_every ? `every ${data.test_every} rounds` : "now and then"}.${all ? ` The last test has ${all}${kinds.some(apart) ? " grasps and places" : " attempts"}, so a change in the total of less than about ${Math.round(all * .13)} can be luck.` : ""}`;
   const rate = (test, kind) => test.counts[kind] ? share(test.counts[kind].successes, test.counts[kind].episodes) : null;
   chart("rl-tests", {wide: true, top: 1, rounds: data.rounds, empty: "The first test has not finished yet.",
-    series: [{name: "all together", color: "#ffffff", strong: true, points: tests.map(test => [test.update, share(...total(test.counts))])},
+    series: [{name: together, color: "#ffffff", strong: true, points: tests.map(test => [test.update, share(...total(test.counts))])},
       ...kinds.map((kind, i) => ({name: startName(kind), color: TEST_COLORS[i % TEST_COLORS.length], points: tests.map(test => [test.update, rate(test, kind)]).filter(point => known(point[1]))}))],
-    tips: tests.map(test => [test.update, [test.update ? `After round ${test.update}` : "Before RL", `all together: ${total(test.counts).join(" of ")}`, ...kinds.filter(kind => test.counts[kind]).map(kind => `${startName(kind)}: ${test.counts[kind].successes} of ${test.counts[kind].episodes}`)].join("\n")])});
+    tips: tests.map(test => [test.update, [test.update ? `After round ${test.update}` : "Before RL", `${together}: ${total(test.counts).join(" of ")}`, ...kinds.filter(kind => test.counts[kind]).map(kind => `${startName(kind)}: ${test.counts[kind].successes} of ${test.counts[kind].episodes}`)].join("\n")])});
   if (!tests.length) return;
   const shown = tests.length > 7 ? [tests[0], ...tests.slice(-6)] : tests;
   const change = (now, before) => {
