@@ -19,6 +19,7 @@ import torch
 from so101.control_model.flow_rl import transition_distribution
 
 JOINTS = 6  # The model's other action values exist only while denoising.
+SOME = 17  # Gradients are compared at every 17th number of the weights. No divisor of a layer's width, or only a few columns would be looked at.
 
 
 def advantages(groups):
@@ -267,7 +268,7 @@ class Learner:
                 found.append(torch.stack([moved.abs().amax(0), moved.abs().mean(0), ((moved.exp() - 1).abs() > self.clip).float().mean(0)], 1).cpu())
         return torch.cat(found).numpy()
 
-    def several(self, groups, noise_scale, passes=3, parts=4, enough=.15, too_far=.2, least=None, most_apart=None):
+    def several(self, groups, noise_scale, passes=3, parts=4, enough=.15, too_far=.2, least=None, most_apart=None, halves=None):
         """Several steps on the same tries. The old probability is always the one a decision was drawn with, so the clip holds for all steps together.
 
         Every try counts the same, however long it is: its value is shared among its decisions. After each pass the
@@ -276,6 +277,7 @@ class Learner:
         or the tries would have been played for nothing. Each step has the SFT loss in it, as in ``update``.
         ``least``: no further pass once the mean change has reached this. ``most_apart``: a decision whose stored probability is further
         than this from what the weights that played give it now is left out (one batch of cycle 3 of grpo-1 was); ``left_out`` keeps them.
+        ``halves``: 0 or 1 for each group. Then ``halves_alike`` says how alike the gradients of the two halves are (cosine; 0: nothing in common). It changes nothing in what is learned.
         """
         values, mixed = advantages([[episode.success for episode in group] for group in groups])
         chosen = [(episode, float(value)) for group, some in zip(groups, values, strict=True) for episode, value in zip(group, some, strict=True) if value and len(episode.decisions)]
@@ -288,6 +290,10 @@ class Learner:
             own = sorted(self.rng.choice(len(here), most, replace=False))
             rows += [(here[i], value * usual / most) for i in own]
             names += [(episode.name, int(i)) for i in own]
+        group_of = {id(episode): g for g, group in enumerate(groups) for episode in group}
+        half = np.repeat([0 if halves is None else halves[group_of[id(episode)]] for episode, _ in chosen], [min(len(episode.decisions), self.most_decisions or len(episode.decisions)) for episode, _ in chosen])
+        apart_sums = [0., 0.]  # The gradients of the two halves of the starts, each at every ``SOME``-th number, over all steps of the first pass.
+        some = lambda: torch.cat([(torch.zeros_like(p.flatten()[::SOME]) if p.grad is None else p.grad.flatten()[::SOME]).detach().float() for p in self.parameters])
         self.phase('compare')
         self.left_out = []
         if most_apart is None:
@@ -300,6 +306,7 @@ class Learner:
             if (~good).mean() > self.most_stale:
                 return dict(report, decisions=len(rows), why=f'not applied: {(~good).mean():.0%} of the decisions do not fit the probabilities they were drawn with')
             rows = [row for row, fits in zip(rows, good, strict=True) if fits]
+            half = half[good]
             before = float(apart[good, 1].mean()), float(apart[good, 2].mean())
         report.update(decisions=len(rows))
         self.last_rows = rows
@@ -314,9 +321,15 @@ class Learner:
             for own in np.array_split(order, parts):
                 self.optimizer.zero_grad(set_to_none=True)
                 self.phase('gradient')
-                total = 0.
-                for velocity, path, steps, advantage in self._batches([rows[i] for i in own], noise_scale, self.between):
-                    total += policy_backward(velocity, path, steps, self.stored, advantage, self.clip, parts / len(chosen))[0]
+                total, before_it = 0., 0.
+                for which in ((None,) if halves is None else (0, 1)):  # The same rows and the same sum; only their order differs, so that each half can be read off.
+                    here = own if which is None else own[half[own] == which]
+                    for velocity, path, steps, advantage in self._batches([rows[i] for i in here], noise_scale, self.between):
+                        total += policy_backward(velocity, path, steps, self.stored, advantage, self.clip, parts / len(chosen))[0]
+                    if which is not None and not done and not halved:
+                        so_far = some()
+                        apart_sums[which] = apart_sums[which] + so_far - before_it
+                        before_it = so_far
                 policy_norm, gradients = self._norm(), [None if p.grad is None else p.grad.detach().clone() for p in self.parameters]
                 self.optimizer.zero_grad(set_to_none=True)
                 tidy(0)
@@ -361,6 +374,11 @@ class Learner:
             report.update(applied=True, change_mean=change, ratio_outside_clip=outside, steps=done * parts, sft_weight=weight)
             if outside >= enough or done == passes or least is not None and change >= least:
                 break
+        if halves is not None and 0 < half.sum() < len(half):
+            state = self.optimizer.state_dict()['state']
+            size = torch.cat([(state[i]['exp_avg_sq'].flatten()[::SOME].sqrt() if i in state else torch.zeros_like(p.flatten()[::SOME])).float() for i, p in enumerate(self.parameters)]).to(apart_sums[0].device)
+            units = dict(gradient=torch.ones_like(size), step=torch.where(size > 0, 1 / size.clamp(min=1e-12), torch.zeros_like(size)))  # ``step``: in the optimizer's units.
+            report['halves_alike'] = {name: round(float(torch.nn.functional.cosine_similarity(apart_sums[0] * unit, apart_sums[1] * unit, dim=0)), 5) for name, unit in units.items()}
         return report
 
     def _back(self, values, memory):
