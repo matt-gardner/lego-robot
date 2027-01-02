@@ -111,7 +111,10 @@ def test_no_gap_is_jumped_and_a_refused_start_goes():
     starts.plan(np.random.default_rng(0))
     a, b, c, d = starts.planned[:4]
     assert starts.ready({a: 'ready', b: 'asked', c: 'ready'}) == [a]
-    assert starts.ready({a: 'ready', b: 'refused: no', c: 'ready', d: 'asked'}) == [a, c] and b not in starts.planned
+    assert starts.ready({a: 'ready', b: 'refused: no', c: 'ready', d: 'asked'}) == [a] and b not in starts.planned
+    starts.plan(np.random.default_rng(1))
+    new = starts.planned[1]
+    assert starts.planned[:4] == [a, new, c, d] and starts.ready({a: 'ready', new: 'ready', c: 'ready', d: 'asked'}) == [a, new, c]
 
 
 def test_a_start_without_an_answer_gives_way_once_the_server_is_silent(monkeypatch, capsys):
@@ -179,6 +182,18 @@ def test_pushes_and_views_count_back_from_the_last_stroke_and_the_hold():
     assert asked[0]['late'] == dict(phase='push', offset_s=-2.5, occurrence=-1) and asked[0]['name'] == 'r0_2-5s'
     assert asked[1]['kind'] == 'whole'  # A view has no 3.5 s before its hold.
     assert [r['command'] for r in asked] == ['push', 'view'] and starts.words()['push'] == [2.5, 0, 0]
+
+
+def test_a_refused_start_is_replaced_by_the_next_of_its_kind_in_its_place():
+    rows = [row(i, 'push' if i % 5 == 2 else 'place') for i in range(60)]
+    starts, asked = filled(rows=rows)
+    starts.plan(np.random.default_rng(0))
+    names, asked[:] = list(starts.planned), []
+    said = {name: 'ready' for name in names} | {names[2]: 'refused: no', names[3]: 'refused: no'}
+    assert starts.ready(said) == names[:2]  # Nobody moves up into a gap before it is filled.
+    starts.plan(np.random.default_rng(1))
+    assert [r['command'] for r in asked] == ['push', 'place'] and starts.planned[2:4] == [r['name'] for r in asked] and starts.planned[4:] == names[4:]
+    assert starts.ready(said | {name: 'ready' for name in starts.planned}) == starts.planned and len(starts.planned) == 20
 
 
 def test_level_and_tries_survive_a_restart():
