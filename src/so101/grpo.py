@@ -52,7 +52,7 @@ class Settings:
     efficiency_if_mixed: float = .1  # The same among the successes of a mixed start, where success itself counts 1.
     # Learning
     image_layers: int = 12  # So many last layers of the image encoder learn too.
-    decisions_a_try: int = 10
+    decisions_a_try: int = 10  # So many by lot; 0: all. The outcome hangs on all of them, and the noise of those left out counts as chance. About .24 s of learning each.
     passes: int = 2  # Over one update's tries at most; a further one only while the change is below ``least_change``.
     least_change: float = .03
     steps_a_pass: int = 4
@@ -78,9 +78,11 @@ class Settings:
     most_busy_s: float = 300.  # A try whose slot has worked this long is withdrawn, at most 3% of them.
 
     def __post_init__(self):
-        for name in ('starts', 'tries', 'updates_ahead', 'decisions_a_try', 'passes', 'steps_a_pass', 'micro_batch', 'panel_every', 'keep_every', 'slots', 'render_workers'):
+        for name in ('starts', 'tries', 'updates_ahead', 'passes', 'steps_a_pass', 'micro_batch', 'panel_every', 'keep_every', 'slots', 'render_workers'):
             if getattr(self, name) < 1:
                 raise ValueError(f'{name} must be at least 1')
+        if self.decisions_a_try < 0:
+            raise ValueError('decisions_a_try: so many, or 0 for all')
         if not self.noise > 0 or self.tries < 2:
             raise ValueError('nothing to learn without noise or from a single try')
         if self.planner_plays and not self.engine_sha256:
@@ -204,7 +206,7 @@ class Trainer:
                 return decode_joints(decode_actions(chunk, encode_joints(previous_applied, limits).astype(np.float32), self.normalization), limits)[:ROWS]
         self.acting = Policy(loaded, sizes=(8, 12, 16, 24, 32))
         self.learner = rl_update.Learner(self.learns.values(), lambda samples: model._rl_velocity_function(self.acting.observation(samples)), lambda: torch.zeros(()), settings.rate, batch=settings.micro_batch, device='mps',
-                                         sft_share=0., most_decisions=settings.decisions_a_try, seed=settings.seed)
+                                         sft_share=0., most_decisions=settings.decisions_a_try or None, seed=settings.seed)
         if state:
             self.learner.restore(state['learner'])
         self.learner.between = self._between
@@ -329,7 +331,7 @@ class Trainer:
         from so101.rollout_policy import Episode, Renders, command_wobble, play_steps
 
         s, began, before = self.s, time.time(), gpu_seconds()
-        row = dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), starts=s.starts, tries_a_start=s.tries, mix=s.mix, noise=s.noise)
+        row = dict(update=self.update, at=time.strftime('%FT%TZ', time.gmtime()), starts=s.starts, tries_a_start=s.tries, decisions_a_try=s.decisions_a_try or 'all', mix=s.mix, noise=s.noise)
         renders = Renders(s.render_workers, self.config, self.normalization, kept=6, errors=Errors(), open_table=s.open_table)
         try:
             while len(ready := self._ready()) < s.starts:

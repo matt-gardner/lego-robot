@@ -141,3 +141,25 @@ def test_what_the_lessons_move_is_measured_on_the_same_decisions():
         policy.own.weight.add_(.05)
     found = learn.moved_since(before, .3)
     assert found['change_mean'] > .01 and found['ratio_outside_clip'] > 0
+
+
+def test_all_decisions_of_a_try_and_the_mean_of_many_draws_go_the_same_way():
+    """``most_decisions`` None: every decision once. A few by lot are right only on average; each try counts the same either way."""
+    policy = Follower(3)
+    groups = tries(policy, long=lambda g, e: 3 + 2 * (e % 3))
+    taught = [e for group in groups if 0 < sum(e.success for e in group) < 8 for e in group]
+
+    def gradient(most, seed=0):
+        learn, _ = learner(policy, rate=1e-3, batch=16)
+        learn.most_decisions, learn.rng, learn.gradient_clip, found = most, np.random.default_rng(seed), 1e9, {}
+        before = numbers(policy)
+        learn.optimizer.step = lambda: found.update(g=torch.cat([p.grad.flatten().clone() for p in learn.parameters if p.grad is not None]))
+        report = learn.several(groups, .3, passes=1, parts=1)
+        assert all(torch.equal(p, q) for p, q in zip(policy.parameters(), before, strict=True))
+        return found['g'], report['decisions']
+    whole, count = gradient(None)
+    assert count == sum(len(e.decisions) for e in taught)
+    few = [gradient(2, seed) for seed in range(60)]
+    assert all(n == 2 * len(taught) for _, n in few)
+    alike = lambda a, b: float(torch.nn.functional.cosine_similarity(a, b, dim=0))
+    assert alike(sum(g for g, _ in few), whole) > .97 and alike(few[0][0], whole) < alike(sum(g for g, _ in few), whole)
